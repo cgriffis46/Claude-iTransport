@@ -90,6 +90,13 @@ add_library(safety_transport STATIC
     UartLoopbackChannelSafeInput.cpp
     DualChannelLink.h
     DualChannelLink.cpp
+    WirelessSafetyFrame.h
+    WirelessSafetyFrame.cpp
+    EStop.h
+    EStop.cpp
+    LockoutTagout.h
+    LockoutTagout.cpp
+    AesCmacSafetyMac.h
     iTransportCan.h
     iTransportEthernet.h
 )
@@ -102,6 +109,14 @@ if(SENSOR_FW_BUILD_TESTS)
     add_executable(dual_channel_link_test test/dual_channel_link_test.cpp)
     target_link_libraries(dual_channel_link_test PRIVATE safety_transport)
     add_test(NAME dual_channel_link_test COMMAND dual_channel_link_test)
+
+    # The wireless e-stop and lockout/tagout over a simulated radio.
+    # AesCmacSafetyMac uses iRadio's header-only AES-CMAC.
+    add_executable(wireless_safety_test test/wireless_safety_test.cpp)
+    target_include_directories(wireless_safety_test PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/../iRadio/crypto/inc)
+    target_link_libraries(wireless_safety_test PRIVATE safety_transport)
+    add_test(NAME wireless_safety_test COMMAND wireless_safety_test)
 endif()
 
 # --- safezone_json -------------------------------------------------------

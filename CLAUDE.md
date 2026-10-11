@@ -386,7 +386,7 @@ GNSS receivers on a UART (`iTransport`): `nmea/` holds what they share,
   `xsx126x` at 1 kHz and 32768 Hz ticks, a LoRaWAN join with a downlink,
   MeshCore between an SX1262 and an RFM95; 18 deliberate breaks caught).
 
-### safeTransport (flat folder, builds on HOST; one test so far)
+### safeTransport (flat folder, builds on HOST; two tests so far)
 ```
 Safe (GetSafe1/2State, SetSafe1/2Callback)
  ├─ SafeInput  → TransportSafeInput, GpioSafeInput, UartLoopbackChannelSafeInput
@@ -441,6 +441,28 @@ SafeInterlock (static): evaluate() → Safe | Unsafe | Discrepancy; isFullySafe(
   For 4.17 ms at 1 ms ticks: poll and send every tick, timeout 3, link
   at ~1 Mbaud. Test: `test/dual_channel_link_test.cpp` (two simulated
   MCUs).
+- Wireless e-stop and lockout/tagout (`EStop.h`, `LockoutTagout.h`,
+  `WirelessSafetyFrame.h`, `AesCmacSafetyMac.h`). `EStop` is a
+  `SafeDevice` under its own name, like `LightCurtain`. Wireless: the
+  pendant's `WirelessEStopTransmitter` reads its two NC contacts; the
+  machine's `WirelessEStopReceiver` gives `channel1()`/`channel2()` for
+  an `EStop`. `LockoutTagout` is a `Safe` with up to 8 named points
+  (`addPoint(name, id, key)`), each Unknown, Applied (holder id; sticky
+  through silence: the lock on the hasp is the truth) or Released; safe
+  only when all are Released (none registered: unsafe), latched,
+  `reset()`. It is the second line behind the physical lock, not an
+  energy-isolating device. Frame (namespace `wsafe`): 26 bytes, kind,
+  flags (set bit = closed/released, so all zero is unsafe), deviceId,
+  boot counter (the transmitter keeps it in flash, +1 each start), seq,
+  holderId, 8 byte truncated AES-CMAC per paired device. Receivers take
+  only newer (boot, seq): repeats/replays ignored, gaps counted, a new
+  boot restarts trust (`framesToTrust`), silence over `timeoutTicks`
+  unsafe. Send on change and every `periodTicks`. Radio not chosen:
+  TX through an `iTransport` (one write = one packet), RX by
+  `onPacket()` in the safety task. Known gap: a just-started receiver
+  takes any authentic frame as its baseline (a replay then works);
+  closing it needs a two-way challenge. Pairing (getting keys in) is
+  not built. Test: `test/wireless_safety_test.cpp` (158 checks).
 - CRCs: `CrcS3` (CRC-S3) and `CipSafetyBaseFormatCrc` (see CIP facts
   below); `CipSafetyCodec` is a placeholder.
 - Also here: `Stm32L4SafetyRelay` (dual channel + IWDG), CAN
@@ -722,7 +744,7 @@ cmake -S <isensor|iTransport|iNetTransport> -B build \
       -DSENSOR_FW_HARDWARE=HOST -DITRANSPORT_BUILD_WIRINGPI=OFF -DSENSOR_FW_BUILD_TESTS=ON
 cmake --build build && ctest --test-dir build
 cmake -S safeTransport -B build -DSENSOR_FW_HARDWARE=HOST \
-      -DITRANSPORT_BUILD_WIRINGPI=OFF -DSENSOR_FW_BUILD_TESTS=ON   # dual_channel_link_test
+      -DITRANSPORT_BUILD_WIRINGPI=OFF -DSENSOR_FW_BUILD_TESTS=ON   # dual_channel_link_test, wireless_safety_test
 cmake -S PLCTransport -B build -DSENSOR_FW_BUILD_TESTS=ON \
       -DMBEDTLS_DIR=<mbedtls-3.6.2 source>                         # plc_tags, plc_web, 3 tests
 cmake -S iDisplay -B build -DSENSOR_FW_HARDWARE=HOST \
@@ -735,8 +757,8 @@ Last known results: isensor 26 tests (its 15 drivers plus nmea_parser_test, plus
 10), iTransport 10, iNetTransport 27 without the optional source
 trees (33 with LWIP_DIR, MBEDTLS_DIR, LITTLEFS_DIR, FATFS_DIR and
 WINC_REF_DIR: 32 before the Zephyr transport test, not re-run since),
-PLCTransport 3 (with MBEDTLS_DIR), safeTransport 11
-(dual_channel_link_test and itransport's 10),
+PLCTransport 3 (with MBEDTLS_DIR), safeTransport 12
+(dual_channel_link_test, wireless_safety_test and itransport's 10),
 iDisplay 13 (ssd1306_test,
 hd44780_test, gui_test and itransport's 10), iRadio 21 (davis_test,
 davis_rfm69_test, xdavis_rfm69_test, aes_cmac_test, rfm95_test,
@@ -913,6 +935,9 @@ STM32L432KC (L4).
     support (`ZephyrSpiBlockTransport`, `ZephyrSx126xPins`) and a
     MeshCore example for the RAK4631 (nRF52840), built against Zephyr
     v4.4.2; the radio loops' sleeps turned into kernel ticks.
+33. A wireless e-stop and lockout/tagout in safeTransport (`EStop`,
+    `LockoutTagout`, their transmitters and receivers, an authenticated
+    frame), tested over a simulated radio.
 
 ## Open items
 
@@ -976,7 +1001,10 @@ STM32L432KC (L4).
   - `DualChannelLink` has not run on chips: no UART at 1 Mbaud, no
     real response time measured, no chip yet chosen. Nothing yet
     reads the chip's UID for the id.
-  - Only `DualChannelLink` has a test (the original tests lived in
+  - Wireless e-stop / LOTO: no radio chosen, no pairing, nothing run on
+    a radio; the timeout and period are placeholders. The receiver
+    restart replay window above is open.
+  - Only `DualChannelLink` and the wireless e-stop/LOTO have tests (the original tests lived in
     `/tmp`). `Stm32HalCanTransport`
     needs a CubeMX project with CAN enabled; `SafeZoneJsonPersistence`
     needs nlohmann/json.

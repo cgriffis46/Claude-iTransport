@@ -10,6 +10,26 @@ pull request, newest first.
 ### 2026-10-11
 
 #### Added
+- A wireless emergency stop and lockout/tagout in safeTransport.
+  - `EStop`: a `SafeDevice` under its own name (two normally-closed
+    contacts, manual reset), wired or wireless.
+  - `WirelessEStopTransmitter` (the pendant) and `WirelessEStopReceiver`
+    (the machine; its `channel1()`/`channel2()` feed an `EStop`).
+  - `LockoutTagout`: a `Safe` for a `SafeZone` that watches up to 8
+    named lockout points. Each is Unknown, Applied (with the holder's
+    id, kept while the point is silent) or Released. It is safe only when
+    every point is Released, and needs `reset()` after any lock comes
+    off. `WirelessLockTransmitter` is the point's side.
+  - `WirelessSafetyFrame` (namespace `wsafe`): a 26 byte frame with a
+    boot counter, sequence number and an 8 byte MAC per paired device
+    (`AesCmacSafetyMac`, on iRadio's AES-CMAC). A silent transmitter is
+    unsafe; repeats, replays and forgeries are ignored; lost frames are
+    counted. The radio is not chosen (an `iTransport`, one write a packet).
+  - Tested in `wireless_safety_test` (158 checks: RFC 4493 for the MAC,
+    loss, silence, tick rollover, forged and replayed frames, transmitter
+    and controller restarts, a busy radio, disagreeing contacts, a
+    `SafeZone` with both). Compiled for Cortex-M0+; not run on hardware
+    or a radio.
 - An SX1262 LoRa radio driver, `sx126x<TTransport>` in `iRadio/sx126x`
   (also the SX1268), with `xsx126x` for CMSIS-RTOS2.
   - It is a `lora::iLoRaRadio`, so the LoRaWAN MAC and the MeshCore node

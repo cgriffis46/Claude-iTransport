@@ -103,7 +103,7 @@ pull request, newest first.
     are in that repository's CHANGELOG.
   - It builds against a checkout of this repository next to it.
   - CLAUDE.md and README.md here now point there; the CIP facts stay
-    here too.
+    here too ([#32](https://github.com/cgriffis46/Claude-iTransport/pull/32)).
 - `PLCTransport/` (the PLC tag database, the CIP tag codec and server,
   and the tags as JSON for the web server) moved, with its git history,
   to its own repository,

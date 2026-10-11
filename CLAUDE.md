@@ -57,9 +57,14 @@ iRadio/                  radios: the Davis ISS receiver on an RFM69, with
                          RFM95 (SX1276) and SX1262 (SX126x) LoRa radios;
                          a LoRaWAN Class A MAC; a MeshCore node; a Zephyr
                          example for the RAK4631
-safeTransport/           safety: Safe interface, devices, zones, relays, CAN,
-                         CIP Safety placeholders, events
 ```
+
+safeTransport (the Safe interface, safety devices and zones, the safety
+relay link, the networked e-stop and lockout/tagout, contactor
+monitoring, CIP Safety CRCs) has its own repository,
+cgriffis46/safeTransport, with its own CLAUDE.md. It builds on this one
+(itransport, iNetTransport's `NetSockets.h`, iRadio's `AesCmac.h`) from a
+checkout next to it: when changing those, run its tests too.
 
 Each module has the same shape: `inc/`, `src/`, `lib/` (build output,
 git-ignored), and `hw/<platform>/{inc,src}` for stm32, freertos,
@@ -386,187 +391,6 @@ GNSS receivers on a UART (`iTransport`): `nmea/` holds what they share,
   `xsx126x` at 1 kHz and 32768 Hz ticks, a LoRaWAN join with a downlink,
   MeshCore between an SX1262 and an RFM95; 18 deliberate breaks caught).
 
-### safeTransport (flat folder, builds on HOST; five tests so far)
-```
-Safe (GetSafe1/2State, SetSafe1/2Callback)
- ├─ SafeInput  → TransportSafeInput, GpioSafeInput, UartLoopbackChannelSafeInput
- ├─ SafeOutput → TransportSafeOutput, GpioSafeOutput
- ├─ SafeDevice (2 SafeInputs + SafeOutput [+ optional reset SafeInput])
- │    └─ LightCurtain (same constructor, a named domain type)
- ├─ SafeZone   (aggregates Safe*; AND only)
- └─ UartLoopbackSafe (dual-channel loopback, polled with nowTicks)
-SafeInterlock (static): evaluate() → Safe | Unsafe | Discrepancy; isFullySafe()
-```
-- `SafeDevice` starts latched unsafe. `reset()` clears the latch only if
-  both raw inputs agree safe now. A `resetInput` false→true edge calls
-  `reset()` (a button held at boot clears nothing). Output writes are
-  change-gated, plus one forced write at construction.
-- `SafeZone` holds `Safe*`, so zones nest and one signal (a light
-  curtain) can be in many zones: a breach cascades to every robot zone
-  while a robot's local fault stays in its own. `addMember(Safe&, name,
-  safetyCode)`. AND only: configurable logic (OR etc., as in commercial
-  zone controllers) is not built; the header marks where a `Logic` enum
-  would go. `DiscoverSafeDevices()` is a no-op.
-- `LightCurtain` keeps `SafeDevice`'s manual-reset latch (a bare
-  `SafeInput` would recover by itself when the beam clears). A
-  single-output curtain passes the same input twice, which is harmless
-  but means `SafeInterlock` can never see a Discrepancy.
-- `SafeZoneJsonPersistence` (Linux only, built when nlohmann/json is
-  found): `{zone_name, devices:[{name, safety_code}]}`, written via temp
-  file + rename. Reading gives a manifest only;
-  `verifyMembersMatchManifest()` reports drift. Bad JSON or schema
-  rejects the whole file. No schema version yet.
-- Events are separate from Safe: Safe = must act now, boolean, latched;
-  an Event is a graduated notice (e.g. nearing a no-fly zone). Don't
-  stretch `Safe` into levels. `EventCode` is an open `uint16_t` (0–1
-  reserved, ranges per domain such as 1000+ for drones); `Event` = code,
-  timestamp, ≤8 bytes. `SimpleEventQueue<N>` is a ring buffer, not
-  thread-safe, returns false when full. `SafeToEventBridge` pushes on
-  transitions and sets no timestamps.
-- Two-MCU relay: each MCU is one channel, with one UART as its own
-  loopback (`UartLoopbackChannelSafeInput`) and one UART to the other
-  MCU (TX to RX both ways) carrying a heartbeat. `DualChannelLink` is
-  that link, and a `SafeInput` for the partner's channel:
-  `SafeDevice(ownLoop, link, output, &resetButton)`. 11 byte frame
-  (`A5 5A`, seq, 32-bit id, flags, CRC-S3), sent on a timer from boot
-  whatever the partner does, saying only what this MCU measured, so
-  the old startup deadlock (each waiting on the other's "safe") can't
-  happen. The partner counts as safe while frames keep coming (under
-  `timeoutTicks`), each seq is the last + 1 (a repeat, gap or jump back
-  is a fault until `framesToTrust` in a row), the id isn't ours, and it
-  reports its loopback good and that it hears us (so a one-way break
-  trips both). Faults report unsafe at once, per frame. Lower id is
-  `Primary`, for reporting only; safety stays symmetric. Interrupt to
-  task through an SPSC ring (atomic load/store only, fine on an M0).
-  For 4.17 ms at 1 ms ticks: poll and send every tick, timeout 3, link
-  at ~1 Mbaud. Test: `test/dual_channel_link_test.cpp` (two simulated
-  MCUs).
-- Networked e-stop and lockout/tagout (`EStop.h`, `LockoutTagout.h`,
-  `WirelessSafetyFrame.h`, `AesCmacSafetyMac.h`). `EStop` is a
-  `SafeDevice` under its own name, like `LightCurtain`. The pendant's
-  `WirelessEStopTransmitter` reads its two NC contacts; the controller's
-  `WirelessEStopReceiver` gives `channel1()`/`channel2()` for an `EStop`.
-  `LockoutTagout` is a `Safe` with up to 8 named points (`addPoint(name,
-  id, key)`), each Unknown, Applied (holder id; sticky through silence:
-  the lock on the hasp is the truth) or Released; safe only when all are
-  Released (none registered: unsafe), latched, `reset()`. It is the
-  second line behind the physical lock, not an energy-isolating device.
-- Their protocol (namespace `wsafe`) treats the network as a black
-  channel (Wi-Fi, BLE, CAN, gateways, Ethernet; nothing between device
-  and controller trusted; gateways pass frames through unchanged, only
-  bundling them: `FrameBundle`, `forEachFrame`). The controller (`Peer`)
-  polls each device every `pollPeriodTicks` with its session (random,
-  nonzero, per boot) and its clock; the device (`Responder`) answers at
-  once echoing both, and also sends at once (`eventRepeats` frames,
-  `eventGapTicks` apart) when its state turns unsafe. A frame counts
-  toward safe only if it echoes this session and a poll under
-  `timeoutTicks` old ("fresh"); late authentic frames can only clear
-  flag bits. So a delayed (AP-buffered) or replayed frame, or one from
-  before a controller restart, can't keep anything safe. Polls carry the
-  device's MAC too (a forged future-time poll would let answers be
-  stockpiled). 34 byte frame, the same both ways: version 2, kind (1
-  e-stop, 2 lock, 0x81 poll), flags (set bit = closed/released), deviceId,
-  session, time, boot (device's, kept in flash), seq, holderId, 8 byte
-  truncated AES-CMAC. Only newer (boot, seq) taken; a new boot restarts
-  trust (`framesToTrust`); `rxBudgetPerPoll` frames a period per device,
-  the rest dropped before the MAC. Devices send nothing periodic of
-  their own: the controller's poll rate is the network load. Transport
-  is an injected `iSafetyLink` (`send(deviceId, frame)` copies;
-  `flush()` ends a round and is called by the application once a tick
-  after every owner's `poll()`, so one gateway gets one datagram). Worst
-  case response: timeout + controller cycle + output + contactor
-  drop-out; a press on a good network costs one packet. Classic CAN
-  needs CAN FD or segmenting for 34 bytes. Test:
-  `test/wireless_safety_test.cpp` (244 checks).
-- Decided: the safety zone controller is the F207 on Ethernet, reading
-  Wi-Fi/BLE/CAN devices (direct or through gateways). Its outputs drive
-  relays inside the enclosure through optical isolators, and the relays
-  the panel's safety contactors: off is safe all the way (opto dark,
-  relay open, contactor open). Planned: the controller learning and
-  saving its safety devices (a registry, building on
-  `SafeZoneJsonPersistence`), with pairing (keys, QR codes with the
-  device's X25519 public key, a phone app) after that.
-- `ContactorOutput` (a `SafeOutput`): two contactors in series, coils
-  through `SafeOutput`s (opto, relay), each one's mirror contact read
-  back through a `Safe` (true = mirror closed = contactor open; a broken
-  wire reads open, which faults). Off is immediate in
-  `setDesiredState(false)`; on only from Off with both mirrors closed.
-  `poll(now)` checks: pick-up within `pickUpTicks` (else NoPickUp),
-  drop-out within `dropOutTicks` (else Welded), no drop while on
-  (UnexpectedDrop: both coils off, so no restart when the supply
-  returns), no pull while off (UnexpectedPull). Any fault: coils off,
-  latched; `reset()` only with both mirrors closed, then it follows the
-  upstream command again (give it the SafeDevice's reset button). Starts
-  in a drop-out window (an MCU reset with the contactors on). Mirror
-  contacts/EDM are general knowledge (IEC 60947-4-1 Annex F, ISO 13849,
-  not checked); the times are placeholders for the datasheet's. Test:
-  `test/contactor_output_test.cpp` (165 checks).
-- `UdpSafetyLink<MaxDevices, MaxEndpoints, FramesPerDatagram>` (header
-  only, an `iSafetyLink`): routes device id -> address:port (the device,
-  or its gateway); `send()` collects into that address's bundle,
-  `flush()` sends one datagram per address (a full bundle goes at once;
-  a refused datagram is dropped, not kept). `receive(fn)` takes at most
-  `maxDatagramsPerPoll` datagrams, drops ones from addresses that are no
-  route's (a filter only; the MACs are what count) and ones that aren't
-  whole frames. Over `iDatagramPort` (`DatagramPort.h`, `Endpoint`,
-  `ipv4()`); `SocketDatagramPort` is it on a non-blocking BSD UDP socket
-  through iNetTransport's `NetSockets.h` (lwIP with `INET_SOCKETS_LWIP`
-  on the F207: the application compiles `SocketDatagramPort.cpp` with
-  lwIP's includes; OS sockets elsewhere, the `safety_udp` library).
-  Routes are set by the application for now. Test:
-  `test/udp_safety_link_test.cpp` (112 checks: a simulated port, then a
-  controller, pendant and gateway with two lockout points over
-  127.0.0.1), built again over lwIP 2.2.1 as `udp_safety_link_lwip_test`
-  with `-DLWIP_DIR` (113).
-- CRCs: `CrcS3` (CRC-S3) and `CipSafetyBaseFormatCrc` (see CIP facts
-  below); `CipSafetyCodec` is a placeholder.
-- Also here: `Stm32L4SafetyRelay` (dual channel + IWDG), CAN
-  (`Stm32HalCanTransport`, `Stm32CanSafetyBroadcaster`),
-  `LinuxUdpTransport`, `xBNO085` (a scaffold on native FreeRTOS stream
-  buffers; SHTP has no CRC check, reports not parsed).
-- Design intent for drones and robots (not code): isolated safety zones
-  per robot plus floor-wide shared zones; CAN safety relays inside each
-  drone. LoRa is not a safety data path (duty cycle, airtime ≫ ms), fine
-  for telemetry. ROS2's default middleware is DDS, whose Deadline and
-  Liveliness QoS fit "silence = unsafe". Electrical target: 1/4 cycle at
-  60 Hz ≈ 4.17 ms.
-
-### Safety relay (first sketched on the Nucleo-F207ZG)
-The `STM32F207ZG_SafeRelay` CubeIDE project was still a blank template;
-it was deleted to tidy this repo and will be recreated in a separate
-repository. The plan may change: the safety relay could go on a smaller
-STM32, with the F207 as the central zone controller or PLC. The notes
-below are from that template; `safeTransport/CipSafeRelay*.cpp` are the
-relay code written for it, and carry over to whichever chip it lands on
-(pins, UARTs and clock will change).
-- Clock: 120 MHz HCLK, APB1 30 MHz, APB2 60 MHz. The PLL runs from HSI
-  although the `.ioc` lists a 25 MHz HSE; switching to HSE is still to
-  do. Ethernet is MII with a LAN8742 PHY, lwIP with `WITH_RTOS 1`.
-- `CipSafeRelayUartLoopback.cpp` (written before the two-MCU design:
-  two loopbacks on one chip): UART4/UART5 loopbacks at 115200 8N1
-  need jumpers PA0↔PC11 and PC12↔PD2 (without them: unsafe forever).
-  CubeMX generates the IRQ handlers; don't add them by hand. Objects are
-  made with `new` in `InitUartSafetyLoopback()` from `USER CODE BEGIN 2`.
-  Its `HAL_UART_*CpltCallback`s must be `extern "C"`. Placeholders: the
-  pattern `{0xA5,0x5A,0x3C,0xC3}` (use the serial number) and
-  `timeoutTicks=50` (untuned). `UartSafetyLoopbackIsSafe()` is not yet
-  wired into a `SafeDevice`/`SafeZone`.
-- IWDG ÷4, reload 4095 ≈ 512 ms at a nominal 32 kHz LSI (LSI can be off
-  by 30–40%). `FeedIwdgIfSafe()` refreshes only while the loopbacks are
-  safe; call it right after `PollUartSafetyLoopback()`. WWDG is off (its
-  window was ~136 µs).
-- The IWDG is the last resort for a hung MCU, not what meets the 1/4
-  cycle response (that is `SafeOutput` following `SafeInterlock`). GPIOs
-  float through reset, so the output stage must be off-is-safe in
-  hardware (pull-down, energize to run). Under consideration: an
-  external watchdog IC (TPS3813, MAX6369/6370 as starting points only)
-  gating the output stage's power, kicked from a GPIO only while safe,
-  ideally by a timer in toggle mode. A bootloader that sets a
-  user-defined safe state is deferred; it's only needed if a site's safe
-  state is "on".
-- CubeMX workflow: the owner edits the `.ioc` and regenerates; our code
-  stays in `USER CODE` sections.
-
 ### PLCTransport (CIP tag server)
 1. `PlcTagRegistry` (+ `PlcDataType`, `PlcTagDescriptor`): register a
    variable or struct by name, type from `PlcTypeTraits<T>`
@@ -597,6 +421,7 @@ relay code written for it, and carry over to whichever chip it lands on
   "None" security first, on the KR260. STM32s speak CIP only.
 
 ### CIP facts (checked in ODVA Vol. 1 Ed. 3.3 and Vol. 5 Ed. 2.3)
+The CIP Safety ones are used by safeTransport, which keeps a copy.
 Vol. 5 is scanned (CRC chapter ≈ PDF pages 28–44, Appendix E from 489,
 Safety Supervisor ≈195+). Vol. 2 (EtherNet/IP) was not available.
 - CRC-S3: width 16, poly 0x080F, no reflection, XorOut 0; CRC of
@@ -719,17 +544,16 @@ exports; `tools/saleae/saleae_log.py` turns them into a timeline.
   (`DBG_FAULT`, `DBG_PIN`/`DBG_PULSE`), 2 + events (`DBG_EVENT`: state
   changes, configuration), 3 + per-transfer trace (`DBG_TRACE`). Define
   it the same in the libraries and the application (in CubeIDE, the
-  iTransport library project and the application): `DualChannelLink`'s
-  layout and the bus hooks depend on it. `dbg::begin()` pulls in about
+  iTransport library project and the application): the bus hooks (and
+  safeTransport's `DualChannelLink`) depend on it. `dbg::begin()` pulls in about
   1.3 KB of RAM even at 0; guard it with `#if ITRANSPORT_DEBUG`.
 - Hooks so far: `SensorStateMachine` (every driver: `st <from> <to>`,
   `fail`, `bus-err`, `issue-timeout`, `land-timeout`; tag "ssm" until
   `setDebugTag()`), `BusTransport` ("bus": start/done/mutex-busy/in-use/
   not-issued at 3, xfer-fail/irq-idle/irq-unknown/no-slot), ublox_gps
   and mtk3339 (cfg-send/ack/nak/reject/noanswer/done, module-start,
-  antenna, rx-overflow, silent; every sentence at 3), `DualChannelLink`
-  ("dcl": every fault, and `partner <safe> <healthy> <loopback>
-  <hears-us>` on change). `tools/saleae/saleae_log.py --faults` knows
+  antenna, rx-overflow, silent; every sentence at 3) (and
+  safeTransport's `DualChannelLink`, "dcl"). `tools/saleae/saleae_log.py --faults` knows
   the fault names; add new ones there.
 - Pins (`dbg::DbgPin`): 0 pulsed in the bus completion interrupt, 1 high
   while a bus transfer is in flight (one pin for every bus), 2 pulsed
@@ -798,8 +622,6 @@ Every module builds on its own on a PC. Use these flags for host tests:
 cmake -S <isensor|iTransport|iNetTransport> -B build \
       -DSENSOR_FW_HARDWARE=HOST -DITRANSPORT_BUILD_WIRINGPI=OFF -DSENSOR_FW_BUILD_TESTS=ON
 cmake --build build && ctest --test-dir build
-cmake -S safeTransport -B build -DSENSOR_FW_HARDWARE=HOST \
-      -DITRANSPORT_BUILD_WIRINGPI=OFF -DSENSOR_FW_BUILD_TESTS=ON   # + -DLWIP_DIR for the lwIP UDP test
 cmake -S PLCTransport -B build -DSENSOR_FW_BUILD_TESTS=ON \
       -DMBEDTLS_DIR=<mbedtls-3.6.2 source>                         # plc_tags, plc_web, 3 tests
 cmake -S iDisplay -B build -DSENSOR_FW_HARDWARE=HOST \
@@ -812,9 +634,7 @@ Last known results: isensor 26 tests (its 15 drivers plus nmea_parser_test, plus
 10), iTransport 10, iNetTransport 27 without the optional source
 trees (33 with LWIP_DIR, MBEDTLS_DIR, LITTLEFS_DIR, FATFS_DIR and
 WINC_REF_DIR: 32 before the Zephyr transport test, not re-run since),
-PLCTransport 3 (with MBEDTLS_DIR), safeTransport 14
-(dual_channel_link_test, wireless_safety_test, contactor_output_test,
-udp_safety_link_test and itransport's 10; 15 with LWIP_DIR),
+PLCTransport 3 (with MBEDTLS_DIR),
 iDisplay 13 (ssd1306_test,
 hd44780_test, gui_test and itransport's 10), iRadio 21 (davis_test,
 davis_rfm69_test, xdavis_rfm69_test, aes_cmac_test, rfm95_test,
@@ -826,8 +646,8 @@ has a one-line `g++` build command in its header.
 `SENSOR_FW_HARDWARE` is `STM32` (default; needs `CMSIS_RTOS_INCLUDE_DIR`,
 `STM32_HAL_INCLUDE_DIR`, `STM32_PROJECT_INCLUDE_DIR`), `ARDUINO`
 (`ARDUINO_CORE_INCLUDE_DIR`), `RP2040` (from a Pico SDK project, after
-`pico_sdk_init()`; builds `PicoTransportLibrary`) or `HOST`. `isensor`, `iNetTransport` and
-`safeTransport` find itransport through `ITRANSPORT_DIR` (default
+`pico_sdk_init()`; builds `PicoTransportLibrary`) or `HOST`. `isensor` and `iNetTransport`
+(and safeTransport, from its own repository) find itransport through `ITRANSPORT_DIR` (default
 `../iTransport/itransport`). PLCTransport options:
 `PLC_MUTEX_USE_CMSIS_RTOS2` (no `std::mutex` on the STM32 toolchain),
 `FREERTOS_INCLUDE_DIRS`, `LWIP_INCLUDE_DIRS` for `cip_tag_server`.
@@ -997,6 +817,8 @@ STM32L432KC (L4).
     network with a gateway; contactor feedback monitoring
     (`ContactorOutput`) and the protocol over UDP (`UdpSafetyLink`),
     tested over the PC's sockets and over lwIP.
+34. safeTransport moved to its own repository, cgriffis46/safeTransport,
+    with its history; it builds against a checkout of this one.
 
 ## Open items
 
@@ -1034,56 +856,10 @@ STM32L432KC (L4).
   no LOCUS logging, standby or firmware query (PMTK605).
 - The STM32CubeIDE projects were checked with arm-none-eabi-gcc using
   their `.cproject` settings, but have not been opened in CubeIDE.
-- CIP Safety, highest priority (the owner is getting official ODVA
-  editions to confirm):
-  1. The CRC seed 0x0000 before the PID is an inference, stated nowhere
-     in Vol. 1 or 5 (Appendix E uses 0xFFFF only for its self-test). It
-     is isolated in `CipSafetyBaseFormatCrc::kAssumedInitialSeed`; look
-     there first if a real device disagrees.
-  2. FRS45 says "Producer Identifier *byte*" for the time stamp CRC-S1;
-     FRS42/43 just say PID. Only the CRC-S3 Base Format (3–250 bytes)
-     is implemented.
-  3. `CipSafetyCodec` returns false: no frame assembly, Extended Format
-     (CRC-S5 split across the timestamp), time coordination/correction.
-  4. Whether CIP Safety may run over Wi-Fi, LoRa or MQTT is unknown.
-- `safeTransport`:
-  - These still include `stm32f4xx_hal.h` instead of `main.h`:
-    `Stm32HalCanTransport`, `Stm32_Safe_Relay`, `Stm32L4SafetyRelay`,
-    `Stm32SafeUartTransport`, `GpioSafeInput`, `GpioSafeOutput`. Fix
-    before using them on the F207 or L4.
-  - `CipSafeRelayUartLoopback.cpp` defines `HAL_UART_TxCpltCallback`/
-    `RxCpltCallback`, as does itransport's `Stm32UartItCallbacks.cpp`: an
-    application can't link both until one dispatches to the other.
-  - `UartLoopbackSafe` and `UartLoopbackChannelSafeInput` share state
-    between the interrupt and the task with no volatile or critical
-    section (`DualChannelLink` uses a ring for this).
-  - `DualChannelLink` has not run on chips: no UART at 1 Mbaud, no
-    real response time measured, no chip yet chosen. Nothing yet
-    reads the chip's UID for the id.
-  - Networked e-stop / LOTO: no pairing (keys and boot counters), no
-    device registry (routes and devices are set in code), no gateway
-    firmware or CAN FD carrier yet; the UDP link has run only on a PC
-    (OS sockets and lwIP's loopback), and `SocketDatagramPort` was only
-    compiled for Cortex-M3 against lwIP 2.2.1's headers with a stand-in
-    `cc.h`/`sys_arch.h`, not in a CubeMX project. The poll period and
-    timeout are placeholders to be measured on the real Wi-Fi.
-  - `ContactorOutput`: not run with real contactors; the pick-up and
-    drop-out times need the datasheet's values. No mirror debounce. A device doesn't rate-limit polls
-    (forged ones cost it a MAC each). The session needs the F207's RNG.
-  - Only `DualChannelLink`, the e-stop/LOTO, `ContactorOutput` and the
-    UDP link have tests (the original tests lived in
-    `/tmp`). `Stm32HalCanTransport`
-    needs a CubeMX project with CAN enabled; `SafeZoneJsonPersistence`
-    needs nlohmann/json.
-- Deferred, roughly in order: choose the safety relay's chip (a smaller
-  STM32, or the F207) and recreate its CubeIDE project in its own
-  repository; HSE clock, loopback timeout and serial number; wiring the loopbacks into a `SafeDevice`; the external
-  watchdog; `iTransportWifi` and `PlcTagClient`; FreeRTOS and Linux
-  `EventQueue`s (ISR-safe push); real EtherNet/IP encapsulation;
-  `SafeZone` logic blocks and JSON schema versions; CAN/Ethernet
-  `DiscoverSafeDevices()`; OPC-UA; BNO085 reports, `pBNO085`, a ROS2
-  altitude publisher from `pBMP280` (RPi5), the KR260 zone controller,
-  openSAFETY.
+- Deferred, roughly in order (safety items: see safeTransport's
+  CLAUDE.md): `iTransportWifi` and `PlcTagClient`; real EtherNet/IP
+  encapsulation; OPC-UA; a ROS2 altitude publisher from `pBMP280` (RPi5),
+  the KR260 zone controller.
 - `iDisplay`: the HD44780 driver covers the I2C backpacks only (not
   direct GPIO, not the 74HC595/SPI side). No inactivity timeout back to home (post `Home` from an
   application timer). FeatherM0_Davis_ISS_Ethernet's screens have not
@@ -1134,5 +910,3 @@ STM32L432KC (L4).
   CMSIS-RTOS2 (FreeRtosTransport's timeouts are given in ticks already).
 - `iTransport/itransport/REMOVED.txt` is left over from the zip import;
   the files it names are already gone.
-- `safeTransport/sensor_fw.zip` and its `*.html` files are old reference
-  material.

@@ -10,61 +10,6 @@ pull request, newest first.
 ### 2026-10-11
 
 #### Added
-- `ContactorOutput` in safeTransport: the panel's two safety contactors
-  with their mirror contacts read back (external device monitoring).
-  - Coils through `SafeOutput`s (opto, relay); off at once, on only when
-    both mirrors show the contactors open.
-  - Faults, latched with both coils off: didn't pull in, didn't let go
-    (welded), dropped out by itself (no restart when the supply returns),
-    pulled in by itself. A broken feedback wire blocks the start.
-  - `reset()` only with both contactors seen open.
-  - Tested in `contactor_output_test` (165 checks, simulated contactors,
-    with an `EStop` driving them). Not run with real contactors; the
-    pick-up and drop-out times are placeholders.
-- `UdpSafetyLink` in safeTransport: the e-stop/lockout protocol over UDP.
-  - Routes device ids to the device's or its gateway's address; frames
-    for one address go in one datagram a round.
-  - `receive()` takes a bounded number of datagrams a call and drops
-    ones from unknown addresses or that aren't whole frames.
-  - `SocketDatagramPort` puts it on a BSD UDP socket through
-    iNetTransport's `NetSockets.h`: lwIP on the F207, the operating
-    system's elsewhere.
-  - Tested in `udp_safety_link_test` (112 checks: a simulated port, then
-    a controller, a pendant and a gateway with two lockout points over
-    127.0.0.1), and over lwIP 2.2.1 as `udp_safety_link_lwip_test` (with
-    `LWIP_DIR`). Compiled for Cortex-M3 against lwIP's headers; not run
-    on an F207.
-- A networked emergency stop and lockout/tagout in safeTransport.
-  - `EStop`: a `SafeDevice` under its own name (two normally-closed
-    contacts, manual reset), wired or networked.
-  - `WirelessEStopTransmitter` (the pendant) and `WirelessEStopReceiver`
-    (the zone controller; its `channel1()`/`channel2()` feed an `EStop`).
-  - `LockoutTagout`: a `Safe` for a `SafeZone` that watches up to 8
-    named lockout points. Each is Unknown, Applied (with the holder's
-    id, kept while the point is silent) or Released. It is safe only when
-    every point is Released, and needs `reset()` after any lock comes
-    off. `WirelessLockTransmitter` is the point's side.
-  - Their protocol (`WirelessSafetyFrame.h`, namespace `wsafe`):
-    - The controller polls each device with its session and clock; the
-      device answers at once, echoing both, and sends at once when it
-      turns unsafe (a press, a lock applied).
-    - A frame keeps a device safe only if it echoes a poll of this
-      session under the timeout old, so frames held up by the network,
-      replayed, or from before a controller restart can't. Late frames
-      can only make things less safe.
-    - 34 byte frames both ways with an 8 byte AES-CMAC per paired
-      device (`AesCmacSafetyMac`, on iRadio's AES-CMAC); repeats and
-      forgeries are ignored, lost frames counted, floods dropped before
-      the MAC is checked.
-    - Gateways pass frames through unchanged; `FrameBundle` and
-      `forEachFrame` put a round's frames in one datagram.
-    - The network is injected (`iSafetyLink`).
-  - Tested in `wireless_safety_test` (244 checks): RFC 4493 for the MAC;
-    loss, silence, delay, tick rollover; forged and replayed frames and
-    polls; device and controller restarts; flooding and chatter; and a
-    gateway carrying an e-stop and a lockout point. 20 deliberate breaks
-    are caught. Compiled for Cortex-M0+ and M3. Not run on a network or
-    hardware.
 - An SX1262 LoRa radio driver, `sx126x<TTransport>` in `iRadio/sx126x`
   (also the SX1268), with `xsx126x` for CMSIS-RTOS2.
   - It is a `lora::iLoRaRadio`, so the LoRaWAN MAC and the MeshCore node
@@ -131,6 +76,16 @@ pull request, newest first.
   - frequencies match within an eighth of the bandwidth ([#30](https://github.com/cgriffis46/Claude-iTransport/pull/30)).
 - The bring-up firmware's build takes exactly one of `BRINGUP_ETH`,
   `BRINGUP_WIFI` and `BRINGUP_WINC`. `board_reset_pin()` drives PA3 ([#28](https://github.com/cgriffis46/Claude-iTransport/pull/28)).
+
+#### Removed
+- `safeTransport/`: moved to its own repository,
+  [cgriffis46/safeTransport](https://github.com/cgriffis46/safeTransport),
+  with its git history.
+  - The networked e-stop and lockout/tagout, `ContactorOutput` and
+    `UdpSafetyLink`, written on this branch, went with it; their entries
+    are in that repository's CHANGELOG.
+  - It builds against a checkout of this repository next to it.
+  - CLAUDE.md here now points there; the CIP facts stay here too.
 
 ### 2026-10-10
 

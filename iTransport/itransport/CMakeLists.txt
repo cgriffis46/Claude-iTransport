@@ -24,7 +24,8 @@ set(ITRANSPORT_LIB_DIR ${CMAKE_CURRENT_SOURCE_DIR}/lib)
 #               a plain AVR Uno/Mega/Nano with no RTOS at all. Derives from
 #               I2CTransport directly, not FreeRtosTransport<I2CTransport>; its
 #               busy-wait/delay(1) fallback is what makes that possible.
-#   RP2040   -> PicoI2CTransport, PicoSPITransport, PicoUartTransport, for a
+#   RP2040   -> PicoI2CTransport, PicoSPITransport, PicoSpiBlockTransport,
+#               PicoUartTransport, for a
 #               Raspberry Pi Pico or Pico 2 (RP2040, or RP2350 on its Arm or
 #               RISC-V cores), on the Pico SDK. Interrupt and DMA driven,
 #               no RTOS needed. The including project must have called
@@ -264,8 +265,12 @@ elseif(SENSOR_FW_HARDWARE STREQUAL "RP2040")
         hw/rp2040/inc/PicoSyncTransport.h
         hw/rp2040/inc/PicoI2CTransport.h
         hw/rp2040/src/PicoI2CTransport.cpp
+        hw/rp2040/inc/PicoSpiDma.h
+        hw/rp2040/src/PicoSpiDma.cpp
         hw/rp2040/inc/PicoSPITransport.h
         hw/rp2040/src/PicoSPITransport.cpp
+        hw/rp2040/inc/PicoSpiBlockTransport.h
+        hw/rp2040/src/PicoSpiBlockTransport.cpp
         hw/rp2040/inc/PicoUartTransport.h
         hw/rp2040/src/PicoUartTransport.cpp
     )
@@ -414,7 +419,9 @@ if(SENSOR_FW_BUILD_TESTS)
         test/rp2040/pico_transport_test.cpp
         test/rp2040/sim/pico_sim.cpp
         hw/rp2040/src/PicoI2CTransport.cpp
+        hw/rp2040/src/PicoSpiDma.cpp
         hw/rp2040/src/PicoSPITransport.cpp
+        hw/rp2040/src/PicoSpiBlockTransport.cpp
         hw/rp2040/src/PicoUartTransport.cpp
     )
     target_include_directories(pico_transport_test PRIVATE
@@ -430,7 +437,9 @@ if(SENSOR_FW_BUILD_TESTS)
         test/rp2040/pico_transport_test.cpp
         test/rp2040/sim/pico_sim.cpp
         hw/rp2040/src/PicoI2CTransport.cpp
+        hw/rp2040/src/PicoSpiDma.cpp
         hw/rp2040/src/PicoSPITransport.cpp
+        hw/rp2040/src/PicoSpiBlockTransport.cpp
         hw/rp2040/src/PicoUartTransport.cpp
     )
     target_compile_definitions(pico_transport_test_rp2350 PRIVATE SIM_RP2350)

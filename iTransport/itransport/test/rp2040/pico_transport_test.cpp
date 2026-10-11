@@ -1,12 +1,13 @@
 // Host test for the RP2040 transports: PicoI2CTransport,
-// PicoSPITransport and PicoUartTransport, unchanged, over a simulation
+// PicoSPITransport, PicoSpiBlockTransport and PicoUartTransport, unchanged, over a simulation
 // of the RP2040's I2C controller, SPI, UART and DMA (sim/). Build as
 // one line, from this folder (add -DSIM_RP2350 to simulate the RP2350):
 //
 //   g++ -std=c++17 -Wall -Wextra -Isim -I../../inc -I../../hw/rp2040/inc pico_transport_test.cpp
 //       sim/pico_sim.cpp ../../src/BusTransport.cpp ../../src/I2CTransport.cpp ../../src/SPITransport.cpp
+//       ../../src/SpiBlockTransport.cpp ../../hw/rp2040/src/PicoSpiDma.cpp
 //       ../../hw/rp2040/src/PicoI2CTransport.cpp ../../hw/rp2040/src/PicoSPITransport.cpp
-//       ../../hw/rp2040/src/PicoUartTransport.cpp -o pico_transport_test
+//       ../../hw/rp2040/src/PicoSpiBlockTransport.cpp ../../hw/rp2040/src/PicoUartTransport.cpp -o pico_transport_test
 #include <cstdio>
 #include <cstring>
 #include <string>
@@ -19,6 +20,7 @@
 #include "hardware/uart.h"
 #include "PicoI2CTransport.h"
 #include "PicoSPITransport.h"
+#include "PicoSpiBlockTransport.h"
 #include "PicoUartTransport.h"
 
 static int g_failures = 0;
@@ -243,6 +245,112 @@ static void spiTests() {
     }
 }
 
+// ---------------------------------------------------- SPI block (header + data)
+
+// A stream device that records each chip-select frame and answers
+// reads with a counting pattern from `next`.
+struct Frames {
+    std::vector<std::vector<uint8_t>> frames;
+    std::vector<uint8_t> cur;
+    bool selected = false;
+    uint8_t next = 0xA0;
+    sim::SpiStream dev;
+    Frames() {
+        dev.select = [this] { selected = true; cur.clear(); };
+        dev.xfer = [this](uint8_t b) { cur.push_back(b); return next++; };
+        dev.deselect = [this] { selected = false; frames.push_back(cur); };
+    }
+};
+
+static void spiBlockTests() {
+    std::printf("PicoSpiBlockTransport: header then data under one chip-select\n");
+    {
+        sim::reset();
+        Frames f;
+        sim::spi[1].streams[13] = &f.dev;
+        PicoSpiBlockTransport t(spi1, 13);
+        check(sim::gpioOut[13] && sim::gpioLevel[13] == 1, "chip-select is an output, high");
+        const uint8_t hdr[3] = {0x0D, 0x07, 0x40};
+        const uint8_t data[2] = {0x14, 0x24};
+        check(t.beginWrite(hdr, 3, data, 2), "beginWrite() starts");
+        check(f.selected && t.isBusy(), "chip-select low, busy");
+        check(land(t) && !t.lastOpFailed(), "lands");
+        check(!f.selected && f.frames.size() == 1, "one frame: chip-select stayed low between header and data");
+        check(bytes(f.frames[0].data(), f.frames[0].size()) == "0D07401424", "the header, then the caller's data");
+
+        const uint8_t rh[4] = {0x1D, 0x03, 0x20, 0x00};
+        uint8_t r[6] = {0xEE, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE};   // what's in the buffer must not go out
+        f.next = 0x10;
+        check(t.beginRead(rh, 4, r, 6) && land(t), "beginRead() lands");
+        check(f.frames.size() == 2 && bytes(f.frames[1].data(), f.frames[1].size()) == "1D032000000000000000",
+              "the header, then 0x00 clocked out for each byte read");
+        check(bytes(r, 6) == "141516171819", "the bytes after the header land in the buffer; the header's are dropped");
+
+        // A command with no data, and a long block (one DMA count).
+        const uint8_t c[1] = {0xC0};
+        check(t.beginWrite(c, 1, nullptr, 0) && land(t) && f.frames.back().size() == 1, "a header alone is a frame of its own");
+        std::vector<uint8_t> big(255);
+        for (size_t i = 0; i < big.size(); ++i) big[i] = (uint8_t)i;
+        const uint8_t wb[2] = {0x0E, 0x00};
+        check(t.beginWrite(wb, 2, big.data(), big.size()) && land(t), "a 255 byte block lands");
+        check(f.frames.back().size() == 257 && f.frames.back()[256] == 254, "all of it, in one frame");
+        std::vector<uint8_t> in(2000, 0xEE);
+        const uint8_t rb[3] = {0x1E, 0x00, 0x00};
+        check(t.beginRead(rb, 3, in.data(), in.size()) && land(t) && f.frames.back().size() == 2003, "and 2000 bytes read");
+        bool allNop = true;
+        for (size_t i = 3; i < f.frames.back().size(); ++i) allNop &= f.frames.back()[i] == 0x00;
+        check(allNop, "with 0x00 going out for every one of them");
+        check(!t.beginRead(rb, 3, nullptr, 4) && !t.beginWrite(nullptr, 0, nullptr, 0), "nothing to do is refused");
+    }
+
+    std::printf("PicoSpiBlockTransport: sharing a bus and the DMA interrupt with PicoSPITransport\n");
+    {
+        sim::reset();
+        Frames f;
+        sim::RegDevice reg;
+        sim::spi[0].streams[13] = &f.dev;
+        sim::spi[0].devices[5] = &reg;
+        PicoSpiBlockTransport blk(spi0, 13);
+        PicoSPITransport plain(spi0, 5);
+        reg.reg[0x02] = 0x77;
+        const uint8_t hdr[2] = {0x12, 0x00};
+        uint8_t irq[2] = {0};
+        check(blk.beginRead(hdr, 2, irq, 2), "the block transport starts");
+        uint8_t r = 0;
+        check(!plain.readRegs(0x02, &r, 1), "the other device on the bus waits its turn");
+        check(land(blk) && plain.readRegs(0x02, &r, 1) && land(plain) && r == 0x77, "then has its own");
+        check(f.frames.size() == 1 && f.frames[0].size() == 4, "and the block frame was not disturbed");
+        check(sim::handlers[DMA_IRQ_0].size() == 1, "one DMA interrupt handler serves both");
+    }
+
+    std::printf("PicoSpiBlockTransport: a mutex for a bus both cores use\n");
+    {
+        sim::reset();
+        Frames f;
+        sim::spi[0].streams[8] = &f.dev;
+        mutex_t m;
+        mutex_init(&m);
+        PicoSpiBlockTransport t(spi0, 8, &m);
+        const uint8_t c[1] = {0xC0};
+        mutex_try_enter(&m, nullptr);   // the other core has the bus
+        check(!t.beginWrite(c, 1, nullptr, 0), "refused while the mutex is held, not waited for");
+        mutex_exit(&m);
+        check(t.beginWrite(c, 1, nullptr, 0) && land(t), "and fine once it is free");
+        check(mutex_try_enter(&m, nullptr), "the mutex is released when the transfer lands");
+        mutex_exit(&m);
+    }
+
+    std::printf("PicoSpiBlockTransport: DMA channels\n");
+    {
+        sim::reset();
+        sim::dmaChannelsAvailable = 1;
+        PicoSpiBlockTransport starved(spi0, 3);
+        const uint8_t c[1] = {0xC0};
+        check(!starved.beginWrite(c, 1, nullptr, 0), "no channels: transfers refused");
+        check(sim::gpioLevel[3] == 1, "and chip-select left high");
+    }
+}
+
 // --------------------------------------------------------------- UART
 
 struct Sink : iTransportRxSink {
@@ -304,6 +412,7 @@ static void uartTests() {
 int main() {
     i2cTests();
     spiTests();
+    spiBlockTests();
     uartTests();
     std::printf("\n%s\n", g_failures ? "FAILED" : "all passed");
     return g_failures ? 1 : 0;

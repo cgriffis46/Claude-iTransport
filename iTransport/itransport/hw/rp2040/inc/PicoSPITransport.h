@@ -4,6 +4,7 @@
 #include "pico/mutex.h"
 #include "SPITransport.h"
 #include "PicoSyncTransport.h"
+#include "PicoSpiDma.h"
 
 // SPI on the RP2040, through the Pico SDK, without blocking.
 //
@@ -13,11 +14,11 @@
 //   ...
 //   static PicoSPITransport bus(spi0, 17);          // chip-select on GPIO 17
 //
-// Each transfer runs on two DMA channels, one feeding the SPI transmit
-// FIFO and one emptying the receive FIFO (into a scratch byte for a
-// write), and finishes in the receive channel's interrupt: by then
-// every byte has been clocked both ways. The channels are claimed by
-// the constructor, and given back by the destructor.
+// Each transfer runs on two DMA channels (PicoSpiDma), one feeding the
+// SPI transmit FIFO and one emptying the receive FIFO (into a scratch
+// byte for a write), and finishes in the receive channel's interrupt:
+// by then every byte has been clocked both ways. The channels are
+// claimed by the constructor, and given back by the destructor.
 //
 // Chip-select is a plain GPIO, driven here: low before the transfer,
 // high once it has landed. The constructor sets the pin up as an
@@ -35,10 +36,10 @@ public:
     // dmaIrq: which DMA interrupt line the channels use: 0 or 1, and on
     // the RP2350 also 2 or 3. Anything else means 0.
     PicoSPITransport(spi_inst_t* spi, unsigned csPin, mutex_t* busMutex = nullptr, unsigned dmaIrq = 0);
-    ~PicoSPITransport() override;
+    ~PicoSPITransport() override = default;
 
-    // The DMA interrupt for line `dmaIrq`. Installed by the
-    // constructor; public for a test to call.
+    // The DMA interrupt for line `dmaIrq` (PicoSpiDma's, for every SPI
+    // transport). Installed by the constructor; public for a test to call.
     static void handleDmaIrq(unsigned dmaIrq);
 
 protected:
@@ -48,11 +49,5 @@ protected:
     void halCsHigh() override;
 
 private:
-    spi_inst_t* spi() const { return static_cast<spi_inst_t*>(busHandle_); }
-    bool start(const uint8_t* tx, uint8_t* rx, uint16_t len);
-
-    int      txChan_ = -1;
-    int      rxChan_ = -1;
-    unsigned dmaIrq_;
-    uint8_t  rxScratch_ = 0;   // where a write's received bytes go
+    PicoSpiDma dma_;
 };

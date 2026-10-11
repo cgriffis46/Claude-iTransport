@@ -80,7 +80,7 @@ flags STM32CubeIDE uses.
 | Platform | Transports |
 | --- | --- |
 | STM32 (HAL, FreeRTOS / CMSIS-RTOS2) | I2C, SPI, SPI block (DMA), UART, 1-Wire over UART, RTC clock |
-| Raspberry Pi Pico / Pico 2 (Pico SDK, RP2040 and RP2350 Arm or RISC-V, no RTOS needed) | I2C (interrupt-driven FIFOs), SPI (DMA), UART (interrupt RX, DMA TX) |
+| Raspberry Pi Pico / Pico 2 (Pico SDK, RP2040 and RP2350 Arm or RISC-V, no RTOS needed) | I2C (interrupt-driven FIFOs), SPI (DMA), SPI block (DMA, used by the SX1262 radio), UART (interrupt RX, DMA TX) |
 | nRF52 and others under Zephyr | SPI block (asynchronous SPI API), used by the SX1262 radio |
 | Arduino | I2C over `Wire` |
 | Linux (Raspberry Pi, Kria KR260) | I2C through WiringPi or `/dev/i2c-*` |
@@ -93,9 +93,8 @@ flags STM32CubeIDE uses.
 | `iTransport/itransport/` | the interfaces, the bus classes and the platform transports above |
 | `isensor/` | sensor drivers: AHT20, BME280, BMP280, DS18B20, HMC6352, HTU21DF, LPS35HW, LSM303DLHC, MMC56x3, MPL3115A2, PMS5003 PM2.5 (over a UART), SHT31, Si7021, and u-blox and MediaTek MT3339 GNSS receivers with an NMEA parser |
 | `iDisplay/` | SSD1306 OLED and HD44780 character LCD drivers, and a small GUI (screens, menus, fields, debounced buttons) |
-| `iRadio/` | a Davis Instruments weather station (ISS) receiver on an RFM69 radio, RFM95W / SX1276 and SX1262 (SX126x) LoRa radio drivers, a LoRaWAN 1.0.4 Class A end device (US915, The Things Network), a MeshCore mesh node (group channels, signed adverts), and a Zephyr example for the RAK4631 (nRF52840) |
+| `iRadio/` | a Davis Instruments weather station (ISS) receiver on an RFM69 radio, RFM95W / SX1276 and SX1262 (SX126x) LoRa radio drivers, a LoRaWAN 1.0.4 Class A end device (US915, The Things Network), a MeshCore mesh node (group channels, signed adverts), and examples for the RAK4631 (nRF52840, Zephyr) and RAK11310 (RP2040, Pico SDK) |
 | `iNetTransport/` | W5500 Ethernet and ESP-AT Wi-Fi, lwIP sockets, DHCP, DNS, SNTP, MQTT and HTTP clients, an HTTP(S) server with logins, and SPI flash / SD card storage |
-| `PLCTransport/` | a PLC tag database served over CIP and as JSON for a web UI |
 | `safeTransport/` | dual-channel safety inputs, outputs, devices and zones, and the link between the two MCUs of a safety relay |
 
 STM32CubeIDE static libraries built from this code are in
@@ -142,8 +141,10 @@ cmake -S isensor -B build -DSENSOR_FW_HARDWARE=HOST \
 cmake --build build && ctest --test-dir build
 ```
 
-The same works for `iTransport`, `iNetTransport`, `iDisplay`, `iRadio`,
-`safeTransport` and `PLCTransport`. For a target, set
+The same works for `iTransport`, `iNetTransport`, `iDisplay`, `iRadio` and
+`safeTransport`. The PLC tag database, served over CIP and as JSON for a web UI, is
+now its own repository, [cgriffis46/PLCTransport](https://github.com/cgriffis46/PLCTransport),
+built on iNetTransport from here. For a target, set
 `SENSOR_FW_HARDWARE` to `STM32`, `ARDUINO` or `RP2040` (from a Pico SDK
 project); a Zephyr application compiles the sources it needs itself (see
 `iRadio/examples/zephyr`). [CLAUDE.md](CLAUDE.md) has the full build options and the

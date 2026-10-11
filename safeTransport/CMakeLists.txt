@@ -3,7 +3,8 @@ project(safe_transport LANGUAGES CXX)
 
 # safeTransport: the Safe interface, safety devices and zones, CIP
 # Safety codecs, events, and the STM32 safety relays. The PLC tag
-# database and CIP tag server are in ../PLCTransport.
+# database and CIP tag server are in the cgriffis46/PLCTransport
+# repository.
 #
 # The transports (iTransport.h, Stm32HalUartTransport, ...) are no
 # longer copied into this folder. They come from

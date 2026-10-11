@@ -226,4 +226,20 @@ if(SENSOR_FW_BUILD_TESTS)
     )
     target_link_libraries(sx126x_test PRIVATE sx126x lorawan meshcore)
     add_test(NAME sx126x_test COMMAND sx126x_test)
+
+    # The RAK11310's radio path: sx126x over itransport's real
+    # PicoSpiBlockTransport, over its simulated RP2040 (test/rp2040/sim).
+    add_executable(sx126x_pico_test
+        test/sx126x_pico_test.cpp
+        ${ITRANSPORT_DIR}/test/rp2040/sim/pico_sim.cpp
+        ${ITRANSPORT_DIR}/hw/rp2040/src/PicoSpiDma.cpp
+        ${ITRANSPORT_DIR}/hw/rp2040/src/PicoSpiBlockTransport.cpp
+    )
+    target_include_directories(sx126x_pico_test PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/test/sim
+        ${ITRANSPORT_DIR}/test/rp2040/sim
+        ${ITRANSPORT_DIR}/hw/rp2040/inc
+    )
+    target_link_libraries(sx126x_pico_test PRIVATE sx126x meshcore)
+    add_test(NAME sx126x_pico_test COMMAND sx126x_pico_test)
 endif()

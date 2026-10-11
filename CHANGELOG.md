@@ -10,6 +10,12 @@ pull request, newest first.
 ### 2026-10-11
 
 #### Added
+- `EspIdfUartTransport` (itransport `hw/esp32`): an `iTransport` on
+  ESP-IDF's UART driver, for any ESP32. `write()` never waits: it queues
+  the bytes for a writer task. A reader task hands received bytes to the
+  sink. Checked against ESP-IDF v5.3.2's headers and built with it for
+  the ESP32-C6 (safeTransport's Wi-Fi e-stop). Tested in `esp32_uart_test`
+  behind stand-in ESP-IDF headers; not run on a chip.
 - `PicoSpiBlockTransport` (itransport `hw/rp2040`): an `iBlockTransport`
   on the RP2040 / RP2350's SPI and DMA.
   - The header and the data go as two DMA transfers under one

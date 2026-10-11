@@ -10,26 +10,37 @@ pull request, newest first.
 ### 2026-10-11
 
 #### Added
-- A wireless emergency stop and lockout/tagout in safeTransport.
+- A networked emergency stop and lockout/tagout in safeTransport.
   - `EStop`: a `SafeDevice` under its own name (two normally-closed
-    contacts, manual reset), wired or wireless.
+    contacts, manual reset), wired or networked.
   - `WirelessEStopTransmitter` (the pendant) and `WirelessEStopReceiver`
-    (the machine; its `channel1()`/`channel2()` feed an `EStop`).
+    (the zone controller; its `channel1()`/`channel2()` feed an `EStop`).
   - `LockoutTagout`: a `Safe` for a `SafeZone` that watches up to 8
     named lockout points. Each is Unknown, Applied (with the holder's
     id, kept while the point is silent) or Released. It is safe only when
     every point is Released, and needs `reset()` after any lock comes
     off. `WirelessLockTransmitter` is the point's side.
-  - `WirelessSafetyFrame` (namespace `wsafe`): a 26 byte frame with a
-    boot counter, sequence number and an 8 byte MAC per paired device
-    (`AesCmacSafetyMac`, on iRadio's AES-CMAC). A silent transmitter is
-    unsafe; repeats, replays and forgeries are ignored; lost frames are
-    counted. The radio is not chosen (an `iTransport`, one write a packet).
-  - Tested in `wireless_safety_test` (158 checks: RFC 4493 for the MAC,
-    loss, silence, tick rollover, forged and replayed frames, transmitter
-    and controller restarts, a busy radio, disagreeing contacts, a
-    `SafeZone` with both). Compiled for Cortex-M0+; not run on hardware
-    or a radio.
+  - Their protocol (`WirelessSafetyFrame.h`, namespace `wsafe`):
+    - The controller polls each device with its session and clock; the
+      device answers at once, echoing both, and sends at once when it
+      turns unsafe (a press, a lock applied).
+    - A frame keeps a device safe only if it echoes a poll of this
+      session under the timeout old, so frames held up by the network,
+      replayed, or from before a controller restart can't. Late frames
+      can only make things less safe.
+    - 34 byte frames both ways with an 8 byte AES-CMAC per paired
+      device (`AesCmacSafetyMac`, on iRadio's AES-CMAC); repeats and
+      forgeries are ignored, lost frames counted, floods dropped before
+      the MAC is checked.
+    - Gateways pass frames through unchanged; `FrameBundle` and
+      `forEachFrame` put a round's frames in one datagram.
+    - The network is injected (`iSafetyLink`).
+  - Tested in `wireless_safety_test` (244 checks): RFC 4493 for the MAC;
+    loss, silence, delay, tick rollover; forged and replayed frames and
+    polls; device and controller restarts; flooding and chatter; and a
+    gateway carrying an e-stop and a lockout point. 20 deliberate breaks
+    are caught. Compiled for Cortex-M0+ and M3. Not run on a network or
+    hardware.
 - An SX1262 LoRa radio driver, `sx126x<TTransport>` in `iRadio/sx126x`
   (also the SX1268), with `xsx126x` for CMSIS-RTOS2.
   - It is a `lora::iLoRaRadio`, so the LoRaWAN MAC and the MeshCore node

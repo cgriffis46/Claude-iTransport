@@ -23,22 +23,28 @@
 // point's id and paired key, and is a Safe for a SafeZone:
 //
 //   AesCmacSafetyMac keyA(keyForPointA), keyB(keyForPointB);
-//   LockoutTagout    loto;
+//   LockoutTagout    loto(link, session);
 //   loto.addPoint("Press 3 main disconnect", pointAId, keyA);
 //   loto.addPoint("Press 3 air supply",      pointBId, keyB);
 //   zone.addMember(loto, "Press 3 LOTO", code);
 //   // safety task, every tick:
-//   //   for each packet from the radio: loto.onPacket(data, len, now);
-//   //   loto.poll(now);
+//   //   for each frame that came in: loto.onPacket(frame, wsafe::kFrameLen, now);
+//   //   loto.poll(now);   // judges the points, polls them when due
+//   //   link.flush();     // after every owner's poll(): one round
+//
+// Each point is polled every pollPeriodTicks (all in the same tick, so
+// a link can put the polls for points behind one gateway, and other
+// owners' devices there, in one datagram, sent at flush()) and answers
+// each poll; a point sends at once when a lock goes on.
 //
 // Each point is in one of three states:
-//   Unknown   not heard since the controller or the point started, or
-//             silent too long while released: unsafe
+//   Unknown   no fresh answer since the controller or the point
+//             started, or none for timeoutTicks while released: unsafe
 //   Applied   a lock is on (either switch says so): unsafe. Sticky:
 //             a point that goes silent while Applied stays Applied,
-//             with its holder, until it is heard again saying released.
+//             with its holder, until a fresh answer says released.
 //             The truth is the lock on the hasp, not the radio.
-//   Released  heard recently, both switches say no lock: safe
+//   Released  a fresh answer, both switches say no lock: safe
 // The controller is safe only when every point is Released, at least
 // one point is registered (an empty LockoutTagout watches nothing, so
 // it is unsafe), and it has been reset since it last went unsafe.
@@ -82,7 +88,10 @@ public:
     // index (pointCount() order).
     using ChangeCallback = void (*)(LockoutTagout& loto, size_t index, void* context);
 
-    explicit LockoutTagout(const wsafe::Peer::Config& config = wsafe::Peer::Config());
+    // link must outlive this. session: the controller's, random and
+    // nonzero at each boot (see WirelessSafetyFrame.h).
+    LockoutTagout(wsafe::iSafetyLink& link, uint32_t session,
+                  const wsafe::Peer::Config& config = wsafe::Peer::Config());
 
     // Registers a point. False if the name is empty, the id is already
     // registered, or kMaxPoints are. mac (the point's paired key) and
@@ -94,10 +103,11 @@ public:
     // controller latched if it was; never makes it safe by itself.
     bool removePoint(uint32_t deviceId);
 
-    // A whole packet from the radio, in the safety task.
+    // A whole frame, in the safety task.
     wsafe::Peer::Result onPacket(const uint8_t* data, size_t len, uint32_t nowTicks);
 
-    // Call every tick: points silent too long stop counting as released.
+    // Call every tick: polls the points when due; points without a
+    // fresh answer for timeoutTicks stop counting as released.
     void poll(uint32_t nowTicks);
 
     // Clears the latch if every registered point is Released now
@@ -112,11 +122,9 @@ public:
     PointState  pointState(size_t i) const { return i < count_ ? points_[i].state : PointState::Unknown; }
     // Who applied the lock (0: not given). Kept while Applied.
     uint32_t    pointHolder(size_t i) const { return i < count_ ? points_[i].holder : 0; }
-    // The point is not being heard (any state).
+    // No fresh answers from the point (any state).
     bool        pointSilent(size_t i) const { return i < count_ ? !points_[i].peer.trusted() : true; }
-    const wsafe::Peer::Stats* pointStats(size_t i) const {
-        return i < count_ ? &points_[i].peer.stats() : nullptr;
-    }
+    const wsafe::Peer* pointPeer(size_t i) const { return i < count_ ? &points_[i].peer : nullptr; }
 
     void setChangeCallback(ChangeCallback callback, void* context = nullptr) {
         changeCallback_        = callback;
@@ -142,6 +150,8 @@ private:
         uint32_t    holder = 0;
         bool        released1 = false;   // trusted and switch 1 says no lock
         bool        released2 = false;
+        bool        lateApplied = false;   // a late frame said a lock is on
+        uint32_t    lateHolder = 0;
     };
 
     int  find(uint32_t deviceId) const;
@@ -149,6 +159,8 @@ private:
     void update();
     void reportState(bool& field, SafeCallback callback, void* context, bool value);
 
+    wsafe::iSafetyLink& link_;
+    uint32_t            session_;
     wsafe::Peer::Config config_;
     Point               points_[kMaxPoints];
     size_t              count_ = 0;
@@ -165,7 +177,8 @@ private:
 };
 
 // A lockout point's side: two switches that see a lock in place, and
-// the holder's id. Sends every periodTicks, and at once on a change.
+// the holder's id. Answers the controller's polls, and sends at once
+// when a lock goes on.
 class WirelessLockTransmitter {
 public:
     // Flag bits: set = that switch sees no lock. An all-zero frame is
@@ -176,24 +189,29 @@ public:
 
     // All references must outlive this. switch1/switch2: safe = no
     // lock seen by that switch. boot: see WirelessSafetyFrame.h.
-    WirelessLockTransmitter(iTransport& radio, const Safe& switch1, const Safe& switch2,
+    WirelessLockTransmitter(wsafe::iSafetyLink& link, const Safe& switch1, const Safe& switch2,
                             uint32_t deviceId, uint16_t boot, const wsafe::iSafetyMac& mac,
-                            const wsafe::Sender::Config& config = wsafe::Sender::Config())
+                            const wsafe::Responder::Config& config = wsafe::Responder::Config())
         : switch1_(switch1), switch2_(switch2),
-          sender_(radio, wsafe::Kind::Lock, deviceId, boot, mac, config) {}
+          responder_(link, wsafe::Kind::Lock, deviceId, boot, mac, config) {}
 
     // Who is applying the lock (a badge read at the point); 0 for none.
-    // Sent with every frame; a change is sent at once.
+    // Sent with every frame.
     void setHolder(uint32_t holderId) { holder_ = holderId; }
 
-    // Call every tick.
+    // A whole frame from the controller (a poll).
+    wsafe::Responder::PollResult onPacket(const uint8_t* data, size_t len, uint32_t nowTicks) {
+        return responder_.onPacket(data, len, nowTicks);
+    }
+
+    // Call every tick, after onPacket() for what came in.
     void poll(uint32_t nowTicks);
 
-    uint32_t framesSent() const { return sender_.framesSent(); }
+    const wsafe::Responder& responder() const { return responder_; }
 
 private:
-    const Safe&   switch1_;
-    const Safe&   switch2_;
-    wsafe::Sender sender_;
-    uint32_t      holder_ = 0;
+    const Safe&      switch1_;
+    const Safe&      switch2_;
+    wsafe::Responder responder_;
+    uint32_t         holder_ = 0;
 };

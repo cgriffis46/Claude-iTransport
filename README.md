@@ -95,7 +95,6 @@ flags STM32CubeIDE uses.
 | `iDisplay/` | SSD1306 OLED and HD44780 character LCD drivers, and a small GUI (screens, menus, fields, debounced buttons) |
 | `iRadio/` | a Davis Instruments weather station (ISS) receiver on an RFM69 radio, RFM95W / SX1276 and SX1262 (SX126x) LoRa radio drivers, a LoRaWAN 1.0.4 Class A end device (US915, The Things Network), a MeshCore mesh node (group channels, signed adverts), and examples for the RAK4631 (nRF52840, Zephyr) and RAK11310 (RP2040, Pico SDK) |
 | `iNetTransport/` | W5500 Ethernet and ESP-AT Wi-Fi, lwIP sockets, DHCP, DNS, SNTP, MQTT and HTTP clients, an HTTP(S) server with logins, and SPI flash / SD card storage |
-| `safeTransport/` | dual-channel safety inputs, outputs, devices and zones, and the link between the two MCUs of a safety relay |
 
 STM32CubeIDE static libraries built from this code are in
 [cgriffis46/STM32_Static_Lib_Src](https://github.com/cgriffis46/STM32_Static_Lib_Src).
@@ -141,10 +140,14 @@ cmake -S isensor -B build -DSENSOR_FW_HARDWARE=HOST \
 cmake --build build && ctest --test-dir build
 ```
 
-The same works for `iTransport`, `iNetTransport`, `iDisplay`, `iRadio` and
-`safeTransport`. The PLC tag database, served over CIP and as JSON for a web UI, is
-now its own repository, [cgriffis46/PLCTransport](https://github.com/cgriffis46/PLCTransport),
-built on iNetTransport from here. For a target, set
+The same works for `iTransport`, `iNetTransport`, `iDisplay` and `iRadio`.
+Two libraries built on this code have their own repositories, each
+building against a checkout of this one next to it:
+[cgriffis46/PLCTransport](https://github.com/cgriffis46/PLCTransport) (the PLC
+tag database, served over CIP and as JSON for a web UI, on iNetTransport) and
+[cgriffis46/safeTransport](https://github.com/cgriffis46/safeTransport)
+(dual-channel safety inputs, outputs, devices and zones, the safety relay
+link, a networked e-stop and lockout/tagout, monitored contactors). For a target, set
 `SENSOR_FW_HARDWARE` to `STM32`, `ARDUINO` or `RP2040` (from a Pico SDK
 project); a Zephyr application compiles the sources it needs itself (see
 `iRadio/examples/zephyr`). [CLAUDE.md](CLAUDE.md) has the full build options and the

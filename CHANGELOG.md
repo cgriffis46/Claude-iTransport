@@ -94,6 +94,16 @@ pull request, newest first.
   `BRINGUP_WIFI` and `BRINGUP_WINC`. `board_reset_pin()` drives PA3 ([#28](https://github.com/cgriffis46/Claude-iTransport/pull/28)).
 
 #### Removed
+- `safeTransport/`: moved to its own repository,
+  [cgriffis46/safeTransport](https://github.com/cgriffis46/safeTransport),
+  with its git history
+  ([safeTransport#1](https://github.com/cgriffis46/safeTransport/pull/1)).
+  - The networked e-stop and lockout/tagout, `ContactorOutput` and
+    `UdpSafetyLink`, written on this branch, went with it; their entries
+    are in that repository's CHANGELOG.
+  - It builds against a checkout of this repository next to it.
+  - CLAUDE.md and README.md here now point there; the CIP facts stay
+    here too ([#32](https://github.com/cgriffis46/Claude-iTransport/pull/32)).
 - `PLCTransport/` (the PLC tag database, the CIP tag codec and server,
   and the tags as JSON for the web server) moved, with its git history,
   to its own repository,

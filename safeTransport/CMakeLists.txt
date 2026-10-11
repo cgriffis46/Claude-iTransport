@@ -97,6 +97,10 @@ add_library(safety_transport STATIC
     LockoutTagout.h
     LockoutTagout.cpp
     AesCmacSafetyMac.h
+    ContactorOutput.h
+    ContactorOutput.cpp
+    DatagramPort.h
+    UdpSafetyLink.h
     iTransportCan.h
     iTransportEthernet.h
 )
@@ -117,6 +121,57 @@ if(SENSOR_FW_BUILD_TESTS)
         ${CMAKE_CURRENT_SOURCE_DIR}/../iRadio/crypto/inc)
     target_link_libraries(wireless_safety_test PRIVATE safety_transport)
     add_test(NAME wireless_safety_test COMMAND wireless_safety_test)
+
+    # Contactors with mirror-contact feedback.
+    add_executable(contactor_output_test test/contactor_output_test.cpp)
+    target_link_libraries(contactor_output_test PRIVATE safety_transport)
+    add_test(NAME contactor_output_test COMMAND contactor_output_test)
+endif()
+
+# --- safety_udp ----------------------------------------------------------
+# SocketDatagramPort: UdpSafetyLink's port on BSD sockets, through
+# iNetTransport's NetSockets.h. Here: the operating system's sockets. On
+# the F207 the application compiles SocketDatagramPort.cpp itself with
+# INET_SOCKETS_LWIP defined and lwIP's include folders (CubeMX's lwIP
+# with FreeRTOS and LWIP_SOCKET 1).
+set(INET_SOCKETS_INC ${CMAKE_CURRENT_SOURCE_DIR}/../iNetTransport/sockets/inc)
+if(UNIX AND NOT SENSOR_FW_HARDWARE STREQUAL "STM32")
+    add_library(safety_udp STATIC SocketDatagramPort.h SocketDatagramPort.cpp)
+    target_include_directories(safety_udp PUBLIC ${INET_SOCKETS_INC})
+    target_link_libraries(safety_udp PUBLIC safety_transport)
+endif()
+
+if(SENSOR_FW_BUILD_TESTS AND TARGET safety_udp)
+    set(RADIO_CRYPTO_INC ${CMAKE_CURRENT_SOURCE_DIR}/../iRadio/crypto/inc)
+    # The zone controller, a pendant and a gateway over real UDP sockets.
+    add_executable(udp_safety_link_test test/udp_safety_link_test.cpp)
+    target_include_directories(udp_safety_link_test PRIVATE ${RADIO_CRYPTO_INC})
+    target_link_libraries(udp_safety_link_test PRIVATE safety_udp)
+    add_test(NAME udp_safety_link_test COMMAND udp_safety_link_test)
+
+    # The same over lwIP itself, built for the PC (its Unix port,
+    # loopback only), when LWIP_DIR points at an lwIP source tree
+    # (git clone --branch STABLE-2_2_1_RELEASE https://github.com/lwip-tcpip/lwip).
+    set(LWIP_DIR "" CACHE PATH "An lwIP source tree, to build udp_safety_link_lwip_test")
+    if(NOT LWIP_DIR STREQUAL "")
+        enable_language(C)
+        file(GLOB SAFE_LWIP_SOURCES
+            ${LWIP_DIR}/src/core/*.c ${LWIP_DIR}/src/core/ipv4/*.c ${LWIP_DIR}/src/api/*.c
+            ${LWIP_DIR}/src/netif/ethernet.c ${LWIP_DIR}/contrib/ports/unix/port/sys_arch.c)
+        add_library(safe_lwip_host STATIC ${SAFE_LWIP_SOURCES})
+        target_include_directories(safe_lwip_host PUBLIC
+            ${LWIP_DIR}/src/include
+            ${LWIP_DIR}/contrib/ports/unix/port/include
+            ${CMAKE_CURRENT_SOURCE_DIR}/../iNetTransport/sockets/test/lwip)
+        find_package(Threads REQUIRED)
+        target_link_libraries(safe_lwip_host PUBLIC Threads::Threads)
+
+        add_executable(udp_safety_link_lwip_test test/udp_safety_link_test.cpp SocketDatagramPort.cpp)
+        target_compile_definitions(udp_safety_link_lwip_test PRIVATE INET_SOCKETS_LWIP)
+        target_include_directories(udp_safety_link_lwip_test PRIVATE ${INET_SOCKETS_INC} ${RADIO_CRYPTO_INC})
+        target_link_libraries(udp_safety_link_lwip_test PRIVATE safety_transport safe_lwip_host)
+        add_test(NAME udp_safety_link_lwip_test COMMAND udp_safety_link_lwip_test)
+    endif()
 endif()
 
 # --- safezone_json -------------------------------------------------------

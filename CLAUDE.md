@@ -149,7 +149,7 @@ arduino, linux, rp2040, zephyr and esp32. Sources use flat `#include "Foo.h"`; e
   `IDF_PYTHON_CHECK_CONSTRAINTS=no` and `IDF_COMPONENT_MANAGER=0`).
 
 ### isensor drivers
-`aht20 bme280 bmp280 DS18B20 HMC6352 htu21df lps35hw lsm303dlhc mmc56x3
+`aht20 bme280 bmp280 ds1307 DS18B20 HMC6352 htu21df lps35hw lsm303dlhc mmc56x3
 mpl3115a2 PM25 sht31 si7021 ublox_gps mtk3339`, plus `nmea` (what the
 GNSS drivers share), `SensorBase`/`BMP280Sensor` (the older style) and
 `SensorStateMachine`.
@@ -202,6 +202,20 @@ GNSS receivers on a UART (`iTransport`): `nmea/` holds what they share,
   PMTK001 flags from MediaTek's manual (3 = success seen in one other
   source only). `mtk3339_test`: a simulated module that ignores input
   while booting, announces itself, applies and ACKs, can answer late.
+
+- `ds1307<TTransport>` (DS1307 real-time clock, I2C 0x68): writes the
+  control register (`ds1307_sqw_t`, the SQW/OUT pin), then reads the seven
+  time registers in one transfer every `period_ms` (the chip latches them
+  on START). `setTime()` queues all seven in one write (24 hour, CH clear,
+  so it also starts a stopped oscillator) and reads back at once;
+  `setStatus()` None/Pending/Done/Failed, and a set that fails is dropped,
+  not written late. `running()` is the CH bit; a stopped chip is never
+  started by itself. 12 hour mode is read. Junk BCD or an impossible date
+  reports no time. Weekday from the date (0 Sunday), written 1..7. Date
+  helpers `ds1307_weekday/valid/to_unix/from_unix` (2000..2099, Hinnant's
+  civil algorithms; the test checks them by counting days). No NVRAM.
+  `xds1307` sleeps with osDelay (at most 100 ms). Registers and START
+  latching from the DS1307 datasheet (Maxim 19-5215); not run on a chip.
 
 ### iDisplay
 - `display_core` (`inc/`, `src/`): `iTextSurface` (character cells and
@@ -649,7 +663,7 @@ cmake -S iRadio -B build -DSENSOR_FW_HARDWARE=HOST \
       -DITRANSPORT_BUILD_WIRINGPI=OFF -DSENSOR_FW_BUILD_TESTS=ON   # davis, rfm95, sx126x, aes_cmac, lorawan, meshcore tests
 ```
 
-Last known results: isensor 27 tests (its 15 drivers plus nmea_parser_test, plus itransport's
+Last known results: isensor 28 tests (its 16 drivers plus nmea_parser_test, plus itransport's
 11), iTransport 11, iNetTransport 28 without the optional source
 trees (34 with LWIP_DIR, MBEDTLS_DIR, LITTLEFS_DIR, FATFS_DIR and
 WINC_REF_DIR: 32 before the Zephyr and ESP32 transport tests, not re-run since),

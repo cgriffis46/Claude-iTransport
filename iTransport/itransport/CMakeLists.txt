@@ -2,7 +2,7 @@
 #
 # Pulled in with add_subdirectory() — by iTransport's own
 # top-level CMakeLists.txt, or by another project that wants the
-# transports, e.g. isensor/ or safeTransport:
+# transports, e.g. isensor/ or the safeTransport repository:
 #
 #   add_subdirectory(../iTransport/itransport itransport)
 #

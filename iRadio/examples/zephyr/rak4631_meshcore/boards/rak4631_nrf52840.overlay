@@ -1,0 +1,30 @@
+/*
+ * The RAK4631's SX1262 as this application drives it. The board's
+ * devicetree (Zephyr v4.4.2) gives the SPI bus, chip-select (P1.10), BUSY
+ * (P1.14), DIO1 (P1.15) and NRESET (P1.06) in its `lora` node, which
+ * src/main.cpp reads; two things are changed here.
+ */
+
+/ {
+	zephyr,user {
+		/* P1.05: the board's devicetree calls it the antenna switch's RX
+		 * enable, active low. MeshCore (SX126X_POWER_EN) and RAK's
+		 * SX126x-Arduino library instead drive it high and leave it high,
+		 * as the RF switch's supply; the RF switch itself follows DIO2.
+		 * Done here as they do (not checked against RAK's schematic).
+		 */
+		lora-power-gpios = <&gpio1 5 GPIO_ACTIVE_HIGH>;
+	};
+};
+
+&lora {
+	/delete-property/ rx-enable-gpios;
+};
+
+/* While reading, the SPI sends its overrun character: 0x00 is the
+ * SX126x's NOP (Semtech's and RadioLib's drivers send 0x00); the nRF's
+ * default is 0xFF.
+ */
+&spi1 {
+	overrun-character = <0x00>;
+};

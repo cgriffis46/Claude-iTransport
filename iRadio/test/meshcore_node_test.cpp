@@ -295,7 +295,7 @@ static void testRepeater() {
 	w.reps = {&r};
 	// A hears R; B hears R; A and B don't hear each other. R2 joins later.
 	bool useR2 = false;
-	w.air.inRange = [&](const sim::Sx1276& from, const sim::Sx1276& to) {
+	w.air.inRange = [&](const sim::Radio& from, const sim::Radio& to) {
 		const bool ab = (&from == &a.chip && &to == &b.chip) || (&from == &b.chip && &to == &a.chip);
 		const bool viaR2 = &from == &r2.chip || &to == &r2.chip;
 		return !ab && (useR2 || !viaR2);
@@ -325,7 +325,7 @@ static void testRepeater() {
 	Repeater rr(w2.air, 0x3C);
 	w2.devs = {&c, &d};
 	w2.reps = {&rr};
-	w2.air.inRange = [&](const sim::Sx1276& from, const sim::Sx1276& to) {
+	w2.air.inRange = [&](const sim::Radio& from, const sim::Radio& to) {
 		return !((&from == &c.chip && &to == &d.chip) || (&from == &d.chip && &to == &c.chip));
 	};
 	c.node->addChannel(kPublicChannelKey, 16);

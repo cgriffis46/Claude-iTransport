@@ -16,6 +16,7 @@ pull request, newest first.
   sink. Checked against ESP-IDF v5.3.2's headers and built with it for
   the ESP32-C6 (safeTransport's Wi-Fi e-stop). Tested in `esp32_uart_test`
   behind stand-in ESP-IDF headers; not run on a chip.
+  ([#33](https://github.com/cgriffis46/Claude-iTransport/pull/33))
 - `PicoSpiBlockTransport` (itransport `hw/rp2040`): an `iBlockTransport`
   on the RP2040 / RP2350's SPI and DMA.
   - The header and the data go as two DMA transfers under one

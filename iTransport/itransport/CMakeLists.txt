@@ -32,6 +32,10 @@ set(ITRANSPORT_LIB_DIR ${CMAKE_CURRENT_SOURCE_DIR}/lib)
 #   HOST     -> no hardware transport at all: only the platform-independent
 #               libraries, e.g. for building the host tests on a PC.
 #
+# Zephyr has no value here: a Zephyr application compiles what it needs
+# from hw/zephyr itself (ZephyrSpiBlockTransport; see
+# iRadio/examples/zephyr). Its host test is built below.
+#
 #   cmake -B build -DSENSOR_FW_HARDWARE=ARDUINO ...
 #
 # Every hardware-specific source file carries its platform in the
@@ -436,4 +440,17 @@ if(SENSOR_FW_BUILD_TESTS)
     )
     target_link_libraries(pico_transport_test_rp2350 PRIVATE sensor_transport)
     add_test(NAME pico_transport_test_rp2350 COMMAND pico_transport_test_rp2350)
+
+    # The real ZephyrSpiBlockTransport behind stand-in Zephyr headers
+    # (test/zephyr/sim/).
+    add_executable(zephyr_spi_block_test
+        test/zephyr/zephyr_spi_block_test.cpp
+        hw/zephyr/src/ZephyrSpiBlockTransport.cpp
+    )
+    target_include_directories(zephyr_spi_block_test PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/test/zephyr/sim
+        ${CMAKE_CURRENT_SOURCE_DIR}/hw/zephyr/inc
+    )
+    target_link_libraries(zephyr_spi_block_test PRIVATE sensor_transport)
+    add_test(NAME zephyr_spi_block_test COMMAND zephyr_spi_block_test)
 endif()

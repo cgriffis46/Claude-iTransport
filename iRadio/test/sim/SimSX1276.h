@@ -6,14 +6,9 @@
  * bare ISensorTransport, and itransport's real SPITransport with the HAL
  * faked, which checks the write-high address bit).
  *
- * A transmission takes its time on air (LoRaPhy's formula). Another
- * radio receives it if it was in RX when the packet began, or entered RX
- * while enough of the preamble was left to lock on (kLockSymbols of the
- * preamble's 8 + 4.25 symbols: an approximation of the SX1276, the same
- * minimum LoRaMac-node assumes), and stays in RX without retuning until it ends, with the same
- * frequency, bandwidth, spreading factor, low data rate setting and sync
- * word, and the matching I/Q polarity (the transmitter's TX inversion is
- * the receiver's RX inversion, with RegInvertIq2 set to match). An RX
+ * The air they share, and what a receiver must match to hear a packet,
+ * are SimAir.h's; here the I/Q polarity is the transmitter's TX inversion
+ * as the receiver's RX inversion, with RegInvertIq2 set to match. An RX
  * single gives up (RxTimeout) when no packet has begun within its symbol
  * timeout. So a driver that writes a setting wrongly, or tunes late,
  * misses the packet, as it would on the air.
@@ -27,12 +22,11 @@
 #include "SPITransport.h"
 #include "SX1276Regs.h"
 #include "LoRaPhy.h"
+#include "SimAir.h"
 
 namespace sim {
 
-struct Air;
-
-struct Sx1276 {
+struct Sx1276 : Radio {
 	uint8_t reg[0x80];
 	uint8_t fifo[256];
 	bool present = true;        // answers at all
@@ -43,22 +37,14 @@ struct Sx1276 {
 	uint8_t rssiRaw = 100;      // what a received packet reads: -157 + 100 + 6 = -51 dBm
 	uint8_t snrRaw = 40;        // 10 dB
 	int corruptNext = 0;        // the next n packets received fail their CRC
-	uint32_t now = 0;
 	std::function<void()> dio0, dio1;
-	Air* air = nullptr;
-
-	// What happened.
-	struct Sent { std::vector<uint8_t> data; uint32_t freqHz; uint8_t sf, bw, paConfig, paDac; bool invertIq, crc; uint32_t start, end; uint16_t preamble = 8; };
-	std::vector<Sent> sent;
-	int received = 0, timeouts = 0, writes = 0;
+	int writes = 0;
 
 	// State.
-	uint32_t gen = 0;           // counts mode and tuning changes
 	uint32_t rxSince = 0;
 	uint8_t rxWriteAddr = 0;    // where RX continuous puts the next packet
 	bool txOn = false;
 	uint32_t txEnd = 0;
-	struct Incoming { bool on = false; uint32_t gen = 0; bool collided = false; uint32_t headerAt = 0; bool header = false; } incoming;
 
 	Sx1276() {
 		std::memset(reg, 0, sizeof reg);
@@ -73,13 +59,18 @@ struct Sx1276 {
 
 	uint8_t mode() const { return reg[sx1276::kRegOpMode] & sx1276::kOpModeMask; }
 	bool lora() const { return reg[sx1276::kRegOpMode] & sx1276::kOpLoRa; }
-	bool inRx() const { return lora() && (mode() == sx1276::kOpRxSingle || mode() == sx1276::kOpRxContinuous); }
-	uint32_t freqHz() const {
+	bool inRx() const override { return lora() && (mode() == sx1276::kOpRxSingle || mode() == sx1276::kOpRxContinuous); }
+	uint32_t freqHz() const override {
 		return lora::freqFromFrf(((uint32_t)reg[0x06] << 16) | ((uint32_t)reg[0x07] << 8) | reg[0x08]);
 	}
-	uint8_t sf() const { return reg[sx1276::kRegModemConfig2] >> 4; }
-	uint8_t bw() const { return reg[sx1276::kRegModemConfig1] >> 4; }
-	bool ldro() const { return reg[sx1276::kRegModemConfig3] & sx1276::kLdro; }
+	uint8_t sf() const override { return reg[sx1276::kRegModemConfig2] >> 4; }
+	uint8_t bw() const override { return reg[sx1276::kRegModemConfig1] >> 4; }
+	bool ldro() const override { return reg[sx1276::kRegModemConfig3] & sx1276::kLdro; }
+	uint16_t syncWord() const override { return syncWordFromByte(reg[sx1276::kRegSyncWord]); }
+	bool rxIqMatches(bool txInverted) const override {
+		return rxInverted() == txInverted &&
+		       reg[sx1276::kRegInvertIq2] == (txInverted ? sx1276::kInvertIq2Inverted : sx1276::kInvertIq2Normal);
+	}
 	bool crcOn() const { return reg[sx1276::kRegModemConfig2] & sx1276::kCrcOn; }
 	bool txInverted() const { return !(reg[sx1276::kRegInvertIq] & 0x01); }
 	bool rxInverted() const { return reg[sx1276::kRegInvertIq] & 0x40; }
@@ -92,80 +83,7 @@ struct Sx1276 {
 		return reg[r & 0x7F];
 	}
 	void tick(uint32_t t);
-	void deliver(const Sent& p);   // the end of a packet this radio locked onto
-};
-
-// The air: every radio, and the packets on it.
-struct Air {
-	std::vector<Sx1276*> radios;
-	struct OnAir { Sx1276* from; Sx1276::Sent p; std::vector<Sx1276*> listeners; };
-	std::vector<OnAir> flying;
-	// A gateway: hears every packet whole when it ends, whatever its
-	// channel or spreading factor (it filters for itself), collisions aside.
-	std::function<void(const Sx1276& from, const Sx1276::Sent& p)> sniff;
-	// Who hears whom (unset: everyone hears everyone).
-	std::function<bool(const Sx1276& from, const Sx1276& to)> inRange;
-
-	void add(Sx1276& r) { radios.push_back(&r); r.air = this; }
-
-	// RegIrqFlags' ValidHeader goes up once the preamble (+ 4.25 symbols of
-	// sync) and the explicit header (taken as 8 symbols) have been heard.
-	static void armHeader(Sx1276& r, const Sx1276::Sent& p) {
-		const uint64_t us = (uint64_t)lora::symbolUs(p.sf, (lora::Bw)p.bw) * (4u * p.preamble + 17u + 32u) / 4u;
-		r.incoming.headerAt = p.start + (uint32_t)((us + 999) / 1000);
-		r.incoming.header = false;
-	}
-
-	static constexpr uint32_t kLockSymbols = 6;   // of preamble a receiver needs to lock on
-	// A radio just entered RX: a packet already under way can still be
-	// caught while kLockSymbols of its preamble (programmed + 4.25) are left.
-	void catchUp(Sx1276& r) {
-		for (OnAir& a : flying) {
-			if (a.from == &r || !matches(*a.from, a.p, r) || r.incoming.on) continue;
-			if (inRange && !inRange(*a.from, r)) continue;
-			const uint32_t symUs = lora::symbolUs(a.p.sf, (lora::Bw)a.p.bw);
-			const uint32_t lateUs = (uint32_t)((uint64_t)symUs * (8 * 4 + 17 - 4 * kLockSymbols) / 4);   // (8 + 4.25 - 6) symbols
-			if ((r.now - a.p.start) * 1000u > lateUs) continue;
-			r.incoming.on = true;
-			r.incoming.gen = r.gen;
-			r.incoming.collided = false;
-			armHeader(r, a.p);
-			a.listeners.push_back(&r);
-		}
-	}
-
-	bool matches(const Sx1276& tx, const Sx1276::Sent& p, const Sx1276& rx) const {
-		return rx.inRx() && rx.freqHz() == p.freqHz && rx.sf() == p.sf && rx.bw() == p.bw &&
-		       rx.ldro() == tx.ldro() && rx.reg[sx1276::kRegSyncWord] == tx.reg[sx1276::kRegSyncWord] &&
-		       rx.rxInverted() == p.invertIq &&
-		       rx.reg[sx1276::kRegInvertIq2] == (p.invertIq ? sx1276::kInvertIq2Inverted : sx1276::kInvertIq2Normal);
-	}
-	void start(Sx1276& from, const Sx1276::Sent& p) {
-		OnAir a{&from, p, {}};
-		for (Sx1276* r : radios) {
-			if (r == &from || !matches(from, p, *r)) continue;
-			if (inRange && !inRange(from, *r)) continue;
-			if (r->incoming.on) { r->incoming.collided = true; continue; }
-			r->incoming.on = true;
-			r->incoming.gen = r->gen;
-			r->incoming.collided = false;
-			armHeader(*r, p);
-			a.listeners.push_back(r);
-		}
-		flying.push_back(a);
-	}
-	void tick(uint32_t now) {
-		for (Sx1276* r : radios) r->now = now;   // a delivery's DIO0 is stamped with this ms
-		for (size_t i = 0; i < flying.size();) {
-			if ((int32_t)(now - flying[i].p.end) < 0) { ++i; continue; }
-			if (sniff) sniff(*flying[i].from, flying[i].p);
-			for (Sx1276* r : flying[i].listeners) {
-				if (r->incoming.on && r->incoming.gen == r->gen && !r->incoming.collided && r->inRx()) r->deliver(flying[i].p);
-				r->incoming.on = false;
-			}
-			flying.erase(flying.begin() + (long)i);
-		}
-	}
+	void deliver(const Sent& p) override;
 };
 
 inline void Sx1276::write(uint8_t r, uint8_t v) {
@@ -187,6 +105,7 @@ inline void Sx1276::write(uint8_t r, uint8_t v) {
 			for (uint8_t i = 0; i < len; ++i) p.data.push_back(fifo[a++]);
 			p.freqHz = freqHz(); p.sf = sf(); p.bw = bw(); p.crc = crcOn(); p.invertIq = txInverted();
 			p.paConfig = reg[kRegPaConfig]; p.paDac = reg[kRegPaDac];
+			p.ldro = ldro(); p.syncWord = syncWord();
 			lora::Config c = lora::defaultConfig(p.freqHz);
 			c.sf = p.sf; c.bw = (lora::Bw)p.bw; c.crc = p.crc;
 			c.cr = (uint8_t)((reg[kRegModemConfig1] >> 1) & 7);

@@ -1,9 +1,10 @@
 # iRadio
 
 Radio transceivers and the protocols spoken over them: a receiver for the Davis
-Vantage Pro2 / Vue ISS on an RFM69 (SX1231), a LoRa radio driver for the RFM95W
-(SX1276), and on top of it either a LoRaWAN 1.0.4 Class A end device (US915, The Things
-Network) or a MeshCore mesh node.
+Vantage Pro2 / Vue ISS on an RFM69 (SX1231), LoRa radio drivers for the RFM95W
+(SX1276) and the SX1262 (SX126x), and on top of either one a LoRaWAN 1.0.4 Class A end
+device (US915, The Things Network) or a MeshCore mesh node. An example runs the MeshCore
+node on a RAK4631 (nRF52840 + SX1262) under Zephyr.
 
 ```
 rfm69/inc/        RFM69Regs.h: the SX1231 / RFM69 registers used here
@@ -17,14 +18,21 @@ hw/freertos/      xdavis_rfm69: the receiver in its own FreeRTOS task, with a pa
 rfm95/            rfm95<TTransport>: the RFM95W / SX1276 in LoRa mode (header only),
                   xrfm95 (CMSIS-RTOS2), SX1276Regs.h, LoRaPhy.h (FRF, time on air,
                   RSSI and SNR)
+sx126x/           sx126x<TTransport>: the SX1262 / SX1268 in LoRa mode over an
+                  iBlockTransport (header only), xsx126x (CMSIS-RTOS2), SX126xCmds.h
+                  (opcodes, registers, frequency steps, sync word, image calibration)
 crypto/           Aes128 (both ways), AesCmac, Sha256 and HmacSha256 (header only)
 lorawan/          LoRaWAN: Mac (Class A, OTAA, MAC commands, ADR), LoRaWanFrame (frames,
                   keys, MIC), Region / RegionUS915, xLoRaWanMac (CMSIS-RTOS2 loop)
 meshcore/         MeshCore: Node (channels, adverts, flood sending), MeshPacket,
                   MeshCrypto, MeshIdentity (Ed25519), MeshMessages, xMeshNode
 third_party/      Monocypher 4.0.2 (Ed25519; BSD-2 / CC0, vendored unchanged)
+hw/zephyr/        ZephyrSx126xPins: an SX126x's BUSY, NRESET, DIO1 (and power) pins on
+                  Zephyr GPIOs (header only)
+examples/zephyr/  rak4631_meshcore: a MeshCore node on a RAK4631 under Zephyr
 test/             host tests, a simulated RFM69 and simulated ISS stations (sim/),
-                  simulated SX1276 radios sharing an air (sim/SimSX1276.h), a
+                  simulated SX1276 and SX1262 radios sharing an air (sim/SimAir.h,
+                  sim/SimSX1276.h, sim/SimSX126x.h), a
                   simulated TTN gateway and network server (sim/SimLoRaWanServer.h),
                   radio ranges and ValidHeader for mesh tests,
                   and single threaded FreeRTOS and CMSIS-RTOS2 stand-ins (stub/)
@@ -246,6 +254,71 @@ void radioTask(void*) {
 `Aes128` (encrypt only, which is all LoRaWAN needs) and `AesCmac` (RFC 4493) are table
 based and small; they are not hardened against timing or power analysis.
 
+## The SX1262 (SX126x) LoRa radio
+
+`sx126x<TTransport>` is the same kind of radio driver as `rfm95`, for Semtech's newer
+chip: the SX1262 on most current LoRa boards (RAK4631, Heltec V3, LilyGO T-Beam Supreme,
+Seeed T1000-E, Ebyte E22 modules), and the SX1268 or LLCC68 within its spreading factors.
+It is a `lora::iLoRaRadio` too, so the LoRaWAN MAC and the MeshCore node run on it as they
+are. It talks over an `iBlockTransport` (the SX126x is driven by commands: an opcode and
+an address, then data), and is told about the board through `sx126::iPins`:
+
+```cpp
+#include "Stm32HalSpiBlockTransport.h"
+#include "xsx126x.h"
+
+struct Pins : sx126::iPins {                      // BUSY and NRESET on GPIOs
+    bool busy() const override { return HAL_GPIO_ReadPin(LORA_BUSY_GPIO_Port, LORA_BUSY_Pin); }
+    bool canReset() const override { return true; }
+    void reset(bool on) override { HAL_GPIO_WritePin(LORA_RST_GPIO_Port, LORA_RST_Pin, on ? GPIO_PIN_RESET : GPIO_PIN_SET); }
+};
+static Pins pins;
+
+sx126x_param_t p = sx126x_default_param(&pins);
+p.tcxo = sx126::Tcxo::V1_8;       // a TCXO powered from DIO3 (most modules); None for a crystal
+p.dio2RfSwitch = true;            // DIO2 drives the RF switch (else iPins::rfSwitch())
+p.dio1Interrupt = true;           // EXTI on DIO1: radio.onDio1(HAL_GetTick())
+static xsx126x<Stm32HalSpiBlockTransport> radio(p, &hspi1, LORA_CS_GPIO_Port, LORA_CS_Pin, spi1Mutex);
+// then exactly as rfm95: transmit(), receive(), standby(), powerDown(), takeEvent()
+```
+
+- The sync word is the SX1276's byte (`0x12` MeshCore, `0x34` LoRaWAN), written as the
+  SX126x's two bytes (`0x1424`, `0x3444`): an RFM95 and an SX1262 given the same value
+  hear each other (the test checks it both ways).
+- BUSY is read before every command; startup resets the chip, checks its version string,
+  configures the TCXO, calibrates, and checks there are no device errors (a TCXO at the
+  wrong voltage shows up as XOSC_START_ERR, a fault, rather than a radio that never
+  hears anything).
+- With a TCXO, each TX and RX starts its start time late (the chip starts it on leaving
+  standby): give the LoRaWAN MAC `radioWakeMs` = 3 + `tcxoStartMs`.
+- The RX single timeout is at most 248 symbols (LoRaMac-node's limit for the SX126x).
+- Three of the datasheet's workarounds read a register and write it back changed (TX
+  clamping, 500 kHz modulation, inverted IQ), as Semtech's and RadioLib's code do.
+- `powerDown()` is a cold sleep; the next request wakes the chip and starts it again.
+- About 1.8 KB of RAM; about 10 KB of code (Cortex-M0+, -O2).
+- Commands and values from Semtech's LoRaMac-node v4.7.0 and RadioLib, which agree; not
+  checked against the datasheet itself (it couldn't be downloaded here).
+
+### On Zephyr: the RAK4631
+
+`examples/zephyr/rak4631_meshcore` is a MeshCore node on a RAK4631: `sx126x` on
+itransport's `ZephyrSpiBlockTransport` (Zephyr's asynchronous SPI API), the pins from the
+board's devicetree through `ZephyrSx126xPins`, and `meshcore::Node` in a CMSIS-RTOS2
+thread (`xMeshNode`). It sends an advert and prints what it hears on the Public channel.
+
+```
+west build -b rak4631/nrf52840 iRadio/examples/zephyr/rak4631_meshcore
+```
+
+It builds against Zephyr v4.4.2 with the GNU Arm toolchain (60 KB of flash, 21.5 KB of
+RAM). Two settings follow MeshCore rather than Zephyr's devicetree for the board: the
+TCXO at 1.8 V (Zephyr says 3.3 V) and P1.05 held high as the RF switch's supply (Zephyr
+calls it an active-low RX enable). The identity is made new at each start and there is no
+clock; see `src/main.cpp`.
+
+The thread loops (`xrfm95`, `xsx126x`, `xLoRaWanMac`, `xMeshNode`) turn their ms into
+kernel ticks, since Zephyr's CMSIS-RTOS2 counts in its own (32768 a second on the nRF52).
+
 ## LoRaWAN (Class A, US915, The Things Network)
 
 `lorawan::Mac` is a LoRaWAN 1.0.4 Class A end device, written here (not LMIC or
@@ -370,9 +443,9 @@ cmake -S iRadio -B build -DSENSOR_FW_HARDWARE=HOST -DITRANSPORT_BUILD_WIRINGPI=O
 cmake --build build && ctest --test-dir build
 ```
 
-There are ten tests: `davis_test`, `davis_rfm69_test`, `xdavis_rfm69_test`,
+There are eleven tests: `davis_test`, `davis_rfm69_test`, `xdavis_rfm69_test`,
 `aes_cmac_test`, `rfm95_test`, `lorawan_frame_test`, `lorawan_mac_test`,
-`meshcore_crypto_test`, `meshcore_packet_test` and `meshcore_node_test`.
+`meshcore_crypto_test`, `meshcore_packet_test`, `meshcore_node_test` and `sx126x_test`.
 
 - **`stm32_rtc_clock_test`** (in itransport) runs the real `Stm32RtcClock.cpp` against a
   simulated RTC. It covers the calendar arithmetic, counting across seconds, midnight,
@@ -463,6 +536,20 @@ There are ten tests: `davis_test`, `davis_rfm69_test`, `xdavis_rfm69_test`,
   listen-before-talk (waits, and gives up after `lbtMaxMs`), the airtime budget, the queue,
   dropped events, radio faults while sending and listening, and `xMeshNode`. 38 deliberate
   breaks of the MeshCore code and crypto are each caught.
+- **`sx126x_test`** runs the driver against simulated SX1262s (`sim/SimSX126x.h`, answering
+  SPI byte by byte, with BUSY, sleep, NRESET, the TCXO and DIO2 switch) on the same air as
+  the SX1276s. It covers the command arithmetic (frequency steps, sync words, bandwidth
+  codes, image calibration, symbol timeouts), startup (a RAK4631-like board, a crystal
+  board, a TCXO left unconfigured or at the wrong voltage, no chip, the wrong chip, BUSY
+  stuck, no NRESET), links of 1 to 255 bytes, RX continuous reading each packet from where
+  the chip put it, an SX1262 and an RFM95 both ways at two sync words and SF11 (LDRO), IQ
+  inversion and its workaround, RX single timeouts (cut at 248 symbols), long packets, CRC
+  and header errors, channelBusy, DIO1 time stamps, power and OCP, image calibration only
+  on a band change, sleep and wake, faults (a stuck TX, a stuck or refusing bus), full event
+  slots, the real `SpiBlockTransport`, the tick rollover, `xsx126x` at 1 kHz and 32768 Hz
+  kernel ticks, a LoRaWAN join with a downlink against the simulated TTN server, and
+  MeshCore texts and an advert between an SX1262 node and an RFM95 node. No command is ever
+  sent while BUSY is high. 18 deliberate breaks of the driver are each caught.
 
 The Davis tests also build as `-std=gnu++14 -fno-exceptions -fno-rtti` with `-Wpedantic -Wshadow`.
 The `iRadio` sources, the transport and an example application compile with
@@ -473,8 +560,12 @@ Cortex-M0+.
 STM32L432's HAL and CMSIS-RTOS2 headers, at `ITRANSPORT_DEBUG` 0 and 3, and `rfm95` for
 Cortex-M0+. So do the `lorawan` sources and an application with `xLoRaWanMac` over
 `rfm95<Stm32HalSPITransport>`, and the `meshcore` sources, Monocypher (C99) and an
-application with `xMeshNode` over `rfm95<Stm32HalSPITransport>`.
+application with `xMeshNode` over `rfm95<Stm32HalSPITransport>`. An application with
+`xsx126x`, `xMeshNode` and `xLoRaWanMac` over `sx126x<Stm32HalSpiBlockTransport>` compiles
+without warnings against the L432 and F407 HAL and FreeRTOS headers at `ITRANSPORT_DEBUG`
+0 and 3, and `sx126x` for Cortex-M0+. The RAK4631 example builds against Zephyr v4.4.2.
 
-**Not yet run** against a real RFM69, ISS or RFM95, nor joined to The Things Network: the
+**Not yet run** against a real RFM69, ISS, RFM95 or SX1262 (nor on a RAK4631), nor joined
+to The Things Network: the
 LoRaWAN side has only met the simulated server here, and the MeshCore node only MeshCore's
 code on a PC and the simulated repeater.

@@ -20,11 +20,13 @@ struct SimRtos {
     int      blocks = 0;                         // times a thread actually had to block
     int      sets = 0;                           // times an interrupt set a thread's flags
     uint32_t lastTimeout = 0;
+    uint32_t tickFreq = 1000;                     // osKernelGetTickFreq()
     std::function<void()> whileBlocked;          // runs "during" a block: an interrupt arriving
 };
 inline SimRtos g_rtos;
 
 inline osThreadId_t osThreadGetId(void) { return g_rtos.current; }
+inline uint32_t osKernelGetTickFreq(void) { return g_rtos.tickFreq; }
 
 inline osStatus_t osMutexAcquire(osMutexId_t m, uint32_t) {
     if (m == nullptr) return osErrorParameter;

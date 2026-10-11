@@ -16,13 +16,15 @@
  *  thread wake() wakes), and make requests from that thread too. The DIO
  *  interrupts must be allowed to call FreeRTOS (priority numerically at
  *  or above configLIBRARY_MAX_SYSCALL_INTERRUPT_PRIORITY). sleep() is in
- *  ms; at the usual 1 kHz tick that is the same as ticks.
+ *  ms, turned into kernel ticks (RadioOsTicks.h), so it also suits a
+ *  kernel whose tick isn't 1 ms (Zephyr's CMSIS-RTOS2 layer).
  */
 
 #ifndef XRFM95_H_
 #define XRFM95_H_
 
 #include "cmsis_os2.h"
+#include "RadioOsTicks.h"
 #include "rfm95.h"
 
 template <typename TTransport>
@@ -37,7 +39,7 @@ protected:
 	void sleep(uint32_t ms) override {
 		_thread = osThreadGetId();
 		if (!this->irqPending()) {
-			osThreadFlagsWait(xrfm95_wake_flag, osFlagsWaitAny, ms);
+			osThreadFlagsWait(xrfm95_wake_flag, osFlagsWaitAny, radioMsToTicks(ms));
 		}
 	}
 

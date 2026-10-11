@@ -72,7 +72,7 @@ flags STM32CubeIDE uses.
 | `ISensorTransport` | register and command chips (most sensors) | `writeReg`, `writeRegs`, `readRegs`, `writeBytes`, `readBytes`, `isBusy`, `lastOpFailed`, `checkDevice` |
 | `iTransport` | byte streams (UART) | `write`, `setRxSink` (bytes are pushed to a sink from the interrupt) |
 | `iTransportOneWire` | 1-Wire (DS18B20), over a UART | reset, bit and byte slots |
-| `iBlockTransport` | large SPI blocks by DMA (W5500 Ethernet, SPI flash) | header plus data block under one chip-select |
+| `iBlockTransport` | large SPI blocks by DMA (W5500 Ethernet, SPI flash, SX126x radios) | header plus data block under one chip-select |
 | `iClock` | a free-running time base (e.g. the STM32 RTC) | `now`, `ticksPerSecond` |
 
 ## Platforms
@@ -81,6 +81,7 @@ flags STM32CubeIDE uses.
 | --- | --- |
 | STM32 (HAL, FreeRTOS / CMSIS-RTOS2) | I2C, SPI, SPI block (DMA), UART, 1-Wire over UART, RTC clock |
 | Raspberry Pi Pico / Pico 2 (Pico SDK, RP2040 and RP2350 Arm or RISC-V, no RTOS needed) | I2C (interrupt-driven FIFOs), SPI (DMA), UART (interrupt RX, DMA TX) |
+| nRF52 and others under Zephyr | SPI block (asynchronous SPI API), used by the SX1262 radio |
 | Arduino | I2C over `Wire` |
 | Linux (Raspberry Pi, Kria KR260) | I2C through WiringPi or `/dev/i2c-*` |
 | PC | mocks and simulations for the host tests |
@@ -92,7 +93,7 @@ flags STM32CubeIDE uses.
 | `iTransport/itransport/` | the interfaces, the bus classes and the platform transports above |
 | `isensor/` | sensor drivers: AHT20, BME280, BMP280, DS18B20, HMC6352, HTU21DF, LPS35HW, LSM303DLHC, MMC56x3, MPL3115A2, PMS5003 PM2.5 (over a UART), SHT31, Si7021, and u-blox and MediaTek MT3339 GNSS receivers with an NMEA parser |
 | `iDisplay/` | SSD1306 OLED and HD44780 character LCD drivers, and a small GUI (screens, menus, fields, debounced buttons) |
-| `iRadio/` | a Davis Instruments weather station (ISS) receiver on an RFM69 radio, an RFM95W / SX1276 LoRa radio driver, a LoRaWAN 1.0.4 Class A end device (US915, The Things Network), and a MeshCore mesh node (group channels, signed adverts) |
+| `iRadio/` | a Davis Instruments weather station (ISS) receiver on an RFM69 radio, RFM95W / SX1276 and SX1262 (SX126x) LoRa radio drivers, a LoRaWAN 1.0.4 Class A end device (US915, The Things Network), a MeshCore mesh node (group channels, signed adverts), and a Zephyr example for the RAK4631 (nRF52840) |
 | `iNetTransport/` | W5500 Ethernet and ESP-AT Wi-Fi, lwIP sockets, DHCP, DNS, SNTP, MQTT and HTTP clients, an HTTP(S) server with logins, and SPI flash / SD card storage |
 | `PLCTransport/` | a PLC tag database served over CIP and as JSON for a web UI |
 | `safeTransport/` | dual-channel safety inputs, outputs, devices and zones, and the link between the two MCUs of a safety relay |
@@ -144,12 +145,13 @@ cmake --build build && ctest --test-dir build
 The same works for `iTransport`, `iNetTransport`, `iDisplay`, `iRadio`,
 `safeTransport` and `PLCTransport`. For a target, set
 `SENSOR_FW_HARDWARE` to `STM32`, `ARDUINO` or `RP2040` (from a Pico SDK
-project). [CLAUDE.md](CLAUDE.md) has the full build options and the
+project); a Zephyr application compiles the sources it needs itself (see
+`iRadio/examples/zephyr`). [CLAUDE.md](CLAUDE.md) has the full build options and the
 design notes, and [CHANGELOG.md](CHANGELOG.md) the history.
 
 ## Status
 
-Everything here is tested on a PC, and the STM32 and Pico code is
+Everything here is tested on a PC, and the STM32, Pico and Zephyr code is
 compiled with the real vendor toolchains and headers. **None of it has
 yet run on real hardware**; the chip sequences come from datasheets.
 Treat it as a well-tested starting point, not proven firmware, and

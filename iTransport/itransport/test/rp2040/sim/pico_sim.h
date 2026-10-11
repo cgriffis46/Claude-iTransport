@@ -84,10 +84,23 @@ struct I2cBlock {
     void step();
 };
 
+// A chip that takes SPI a byte at a time between chip-select edges
+// (an SX126x, a W5500): select() when its chip-select GPIO goes low,
+// xfer() for each byte (what goes out; it returns what comes back),
+// deselect() when it goes high. A DMA transfer is not a frame here: a
+// header and a data block in two transfers stay one frame if
+// chip-select stays low.
+struct SpiStream {
+    std::function<void()>               select;
+    std::function<uint8_t(uint8_t)>     xfer;
+    std::function<void()>               deselect;
+};
+
 // ---- SPI ----
 struct SpiBlock {
     std::deque<uint8_t> rx;              // the receive FIFO, outside DMA
-    RegDevice* devices[32] = {};         // by chip-select GPIO
+    RegDevice* devices[32] = {};         // by chip-select GPIO: each DMA transfer is a frame
+    SpiStream* streams[32] = {};         // by chip-select GPIO: frames follow chip-select
     bool       overrunCleared = false;
 };
 
@@ -115,6 +128,7 @@ extern int        gpioLevel[32];        // -1 until driven
 extern int        dmaChannelsAvailable; // to test running out
 extern unsigned   isrCalls;
 
+void gpioPut(unsigned gpio, bool value); // drives the pin; a stream device sees its chip-select edges
 void reset();                            // peripherals, DMA and GPIO; not interrupt handlers
 void step();                             // one tick: peripherals, then interrupts
 void steps(unsigned n);

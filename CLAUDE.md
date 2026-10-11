@@ -47,16 +47,13 @@ iNetTransport/           network interfaces (W5500 Ethernet, ESP-AT Wi-Fi,
                          ATWINC1500 Wi-Fi, lwIP or OS sockets, DHCP, DNS, SNTP), MQTT and HTTP
                          clients, a web server that serves files, and
                          storage/ for them (SPI flash + LittleFS, FatFs)
-PLCTransport/            PLC tag database, CIP tag codec, CIP tag TCP server,
-                         the tags as JSON for the web server (writes over
-                         HTTPS with logins)
 iDisplay/                displays (SSD1306) and a GUI: screens, menus,
                          fields, buttons, a CMSIS-RTOS2 GUI task
 iRadio/                  radios: the Davis ISS receiver on an RFM69, with
                          a FreeRTOS task (queues, stream buffer); the
                          RFM95 (SX1276) and SX1262 (SX126x) LoRa radios;
-                         a LoRaWAN Class A MAC; a MeshCore node; a Zephyr
-                         example for the RAK4631
+                         a LoRaWAN Class A MAC; a MeshCore node; examples
+                         for the RAK4631 (Zephyr) and RAK11310 (Pico SDK)
 ```
 
 safeTransport (the Safe interface, safety devices and zones, the safety
@@ -101,13 +98,20 @@ arduino, linux, rp2040 and zephyr. Sources use flat `#include "Foo.h"`; each fol
   controller's 16 entry FIFOs: register byte, repeated start, reads,
   NACK through TX_ABRT, finished on STOP_DET), `PicoSPITransport` (two
   DMA channels a transfer, finished by the DMA interrupt, GPIO
-  chip-select), `PicoUartTransport` (the `iTransport` stream: RX from
+  chip-select), `PicoSpiBlockTransport` (an `iBlockTransport` for the
+  SX126x: `SpiBlockTransport`'s header then data, each part one DMA
+  transfer, the data started from the header's interrupt, chip-select
+  low across both, 0x00 sent while reading; the RAK11310's radio). Both
+  SPI transports run on `PicoSpiDma` (the two channels, a fill byte, one
+  shared handler per DMA line, completion by bus handle), `PicoUartTransport` (the `iTransport` stream: RX from
   the UART interrupt, TX by DMA). Each installs its own shared
   interrupt handler, so there is no callbacks file. `PicoSyncTransport<TBus>`
   takes an optional `mutex_t*` for a bus used from both cores, tried
   but never waited on. Host test `test/rp2040/pico_transport_test.cpp`
   runs them over a simulation of the RP2040 peripherals behind
-  stand-in Pico SDK headers (`test/rp2040/sim/`); built again with
+  stand-in Pico SDK headers (`test/rp2040/sim/`, where an `SpiStream`
+  device follows chip-select edges from `gpio_put()`, so a header and a
+  data block are one frame); built again with
   `SIM_RP2350` as `pico_transport_test_rp2350`. Size per-chip tables
   from the SDK's `NUM_DMA_CHANNELS`/`NUM_DMA_IRQS`/`NUM_I2CS`/`NUM_UARTS`
   (12/2 DMA on the RP2040, 16/4 on the RP2350), never a literal.
@@ -355,6 +359,18 @@ GNSS receivers on a UART (`iTransport`): `nmea/` holds what they share,
   xPack GCC, modules hal_nordic, cmsis_6 and cmsis (no west needed:
   `-DZEPHYR_MODULES=...`; pip's docopt wheel fails here, so docopt.py
   was copied in by hand for pykwalify).
+- `examples/pico/rak11310_meshcore`: a MeshCore node on the RAK11310
+  (RP2040 + SX1262), Pico SDK, no RTOS: `sx126x<PicoSpiBlockTransport>`
+  on SPI1 (10/11/12), NSS 13, NRESET 14, BUSY 15, DIO1 29 (pins and
+  settings from MeshCore's variants/rak11310, itself from RAK's
+  SX126x-Arduino), the node in the main loop sleeping with WFE for
+  `sleepHintMs()`. Adds `iRadio/` (which adds itransport with
+  `SENSOR_FW_HARDWARE=RP2040`). Built with Pico SDK 2.1.1,
+  `PICO_BOARD=pico` (no RAK11300 board file in the SDK), UART0 console
+  (USB needs the SDK's tinyusb submodule): 202 KB code, 7 KB RAM.
+  `test/sx126x_pico_test`: sx126x over the real PicoSpiBlockTransport
+  over itransport's RP2040 simulation, to a simulated SX1262, with an
+  SX1262 on a plain bus, an RFM95 and MeshCore on the same air.
 - The radio thread loops (`xrfm95`, `xsx126x`, `xLoRaWanMac`,
   `xMeshNode`) turn ms into kernel ticks (`rfm95/inc/RadioOsTicks.h`,
   `osKernelGetTickFreq()`): Zephyr's CMSIS-RTOS2 counts in its own ticks
@@ -389,36 +405,20 @@ GNSS receivers on a UART (`iTransport`): `nmea/` holds what they share,
   startup variants, links, SX1276 interop both ways, IQ, timeouts,
   header/CRC errors, power, sleep, faults, the real SpiBlockTransport,
   `xsx126x` at 1 kHz and 32768 Hz ticks, a LoRaWAN join with a downlink,
-  MeshCore between an SX1262 and an RFM95; 18 deliberate breaks caught).
+  MeshCore between an SX1262 and an RFM95; 18 deliberate breaks caught),
+  `sx126x_pico_test` (26, over the simulated RP2040).
 
-### PLCTransport (CIP tag server)
-1. `PlcTagRegistry` (+ `PlcDataType`, `PlcTagDescriptor`): register a
-   variable or struct by name, type from `PlcTypeTraits<T>`
-   (`registerStructTag()` for structs). Live pointers, one mutex.
-   Rejects duplicate names, writes to read-only tags and wrong sizes.
-2. `CipTagMessageCodec::handleRequest()`: a Message Router request in, a
-   response out; Get/Set_Attribute_Single on one symbolic segment only.
-   Always answers (with an error status if need be). Not a general router.
-   Uses `std::vector`, so it needs a heap.
-3. `hw/freertos/CipTagTcpServer` (lwIP raw API): callbacks run in
-   `tcpip_thread` and must not block, so `tcp_recv` fills a per-slot
-   accumulator, whole frames go to that slot's stream buffer and
-   `{slot, generation}` to one shared queue; one worker task runs the
-   codec; `tcpip_callback()` sends the reply from `tcpip_thread`. 8 fixed
-   slots (extra connections `tcp_abort()`ed in `onAccept`). `tcp_arg` is
-   the slot's own address, because `tcp_err_fn` gets no pcb. The
-   generation counter stops a reply landing on a reused slot. One
-   request in flight per connection (a pipelining client is aborted).
-   Start it from `MX_LWIP_Init()`'s `USER CODE BEGIN 3`. Checked only
-   with `-fsyntax-only` against the real F207 headers.
-4. Not started: `PlcTagClient<TTransport>` limited to Ethernet/Wi-Fi
-   transports (needs an `iTransportWifi` marker).
-- `CipFrame` (2-byte LE length prefix) only delimits messages on TCP; it
-  is not EtherNet/IP encapsulation (that needs ODVA Vol. 2).
-- `PlcMutex` is an `osMutex` with `PLC_MUTEX_USE_CMSIS_RTOS2`, else
-  `std::mutex` (the ARM toolchain is "Thread model: single").
-- OPC-UA is deferred: open62541 with a thin adapter over the registry,
-  "None" security first, on the KR260. STM32s speak CIP only.
+### PLCTransport: its own repository now
+The PLC tag database (`PlcTagRegistry`), the CIP tag codec and TCP
+server, and the tags as JSON for the web server (`PlcTagWebApi`, writes
+over HTTPS with logins) moved to
+[cgriffis46/PLCTransport](https://github.com/cgriffis46/PLCTransport)
+with their history; its CLAUDE.md has their notes. Its `plc_web` is
+built on iNetTransport here, found through its `INET_DIR` (default
+`../Claude-iTransport/iNetTransport`, a clone next to it): a change to
+iNetTransport's `http/` or `tls/` can break it, so build PLCTransport
+against it before merging such a change. CIP Safety (CRC-S3, the Base
+Format CRC, `CipSafetyCodec`) stays in safeTransport.
 
 ### CIP facts (checked in ODVA Vol. 1 Ed. 3.3 and Vol. 5 Ed. 2.3)
 The CIP Safety ones are used by safeTransport, which keeps a copy.
@@ -498,7 +498,7 @@ Safety Supervisor ≈195+). Vol. 2 (EtherNet/IP) was not available.
   interfaces, web server and clients run on it through
   `sockets/SocketNetDevice` built with `INET_SOCKETS_LWIP`, with
   `hw/lwip/LwipNetif` reading the netif. The PLC tag database
-  (`PLCTransport`) and its web API live on this board.
+  (cgriffis46/PLCTransport) and its web API live on this board.
 - `NetSockets.h` undoes lwIP's `LWIP_COMPAT_SOCKETS` macros (`connect`,
   `poll`, `close`...), which otherwise rewrite our methods of those names.
 - `Lwip_test` builds lwIP 2.2.1 for the PC (its Unix port, loopback netif)
@@ -507,11 +507,11 @@ Safety Supervisor ≈195+). Vol. 2 (EtherNet/IP) was not available.
 - HTTPS (`tls/MbedTlsServer`, mbedTLS 3.6, `-DMBEDTLS_DIR`) and logins
   (`http/WebAuth`, PBKDF2 via `tls/WebPassword`). PLC tag writes need an
   operator's session, the CSRF token and an allow-list entry
-  (`PlcTagWebApi::Config`). Two locks matter: the TLS server's and
+  (PLCTransport's `PlcTagWebApi::Config`). Two locks matter: the TLS server's and
   WebAuth's (`TlsFreeRtosLock`). mbedTLS's ticket code gets the raw
   generator, because it already runs under the TLS lock.
-- `Tls_test` needs curl and openssl; `PlcWebSecure_test --serve 120` plus
-  `NODE_PATH=$(npm root -g) node PLCTransport/web/test/ui_test.cjs` drives
+- `Tls_test` needs curl and openssl. PLCTransport's
+  `PlcWebSecure_test --serve 120` plus its `web/test/ui_test.cjs` drives
   the built-in page in headless Chromium.
 - The UI's files: `storage/` has `SpiNorFlash` (blocking, on an
   `iBlockTransport`), `LittleFsNor` (LittleFS v2.9, `-DLITTLEFS_DIR`,
@@ -622,8 +622,6 @@ Every module builds on its own on a PC. Use these flags for host tests:
 cmake -S <isensor|iTransport|iNetTransport> -B build \
       -DSENSOR_FW_HARDWARE=HOST -DITRANSPORT_BUILD_WIRINGPI=OFF -DSENSOR_FW_BUILD_TESTS=ON
 cmake --build build && ctest --test-dir build
-cmake -S PLCTransport -B build -DSENSOR_FW_BUILD_TESTS=ON \
-      -DMBEDTLS_DIR=<mbedtls-3.6.2 source>                         # plc_tags, plc_web, 3 tests
 cmake -S iDisplay -B build -DSENSOR_FW_HARDWARE=HOST \
       -DITRANSPORT_BUILD_WIRINGPI=OFF -DSENSOR_FW_BUILD_TESTS=ON   # ssd1306_test, gui_test
 cmake -S iRadio -B build -DSENSOR_FW_HARDWARE=HOST \
@@ -634,12 +632,12 @@ Last known results: isensor 26 tests (its 15 drivers plus nmea_parser_test, plus
 10), iTransport 10, iNetTransport 27 without the optional source
 trees (33 with LWIP_DIR, MBEDTLS_DIR, LITTLEFS_DIR, FATFS_DIR and
 WINC_REF_DIR: 32 before the Zephyr transport test, not re-run since),
-PLCTransport 3 (with MBEDTLS_DIR),
 iDisplay 13 (ssd1306_test,
-hd44780_test, gui_test and itransport's 10), iRadio 21 (davis_test,
+hd44780_test, gui_test and itransport's 10), iRadio 22 (davis_test,
 davis_rfm69_test, xdavis_rfm69_test, aes_cmac_test, rfm95_test,
 lorawan_frame_test, lorawan_mac_test, meshcore_crypto_test,
-meshcore_packet_test, meshcore_node_test, sx126x_test and itransport's 10), all passing,
+meshcore_packet_test, meshcore_node_test, sx126x_test, sx126x_pico_test
+and itransport's 10), all passing,
 at ITRANSPORT_DEBUG 0 and 3. `python3 tools/saleae/test_saleae_log.py`: 5. Each test file also
 has a one-line `g++` build command in its header.
 
@@ -648,9 +646,7 @@ has a one-line `g++` build command in its header.
 (`ARDUINO_CORE_INCLUDE_DIR`), `RP2040` (from a Pico SDK project, after
 `pico_sdk_init()`; builds `PicoTransportLibrary`) or `HOST`. `isensor` and `iNetTransport`
 (and safeTransport, from its own repository) find itransport through `ITRANSPORT_DIR` (default
-`../iTransport/itransport`). PLCTransport options:
-`PLC_MUTEX_USE_CMSIS_RTOS2` (no `std::mutex` on the STM32 toolchain),
-`FREERTOS_INCLUDE_DIRS`, `LWIP_INCLUDE_DIRS` for `cip_tag_server`.
+`../iTransport/itransport`).
 
 For ARM checks, an xPack `arm-none-eabi-gcc` can be downloaded from
 GitHub releases; compile with the CubeIDE flags above plus
@@ -811,14 +807,17 @@ STM32L432KC (L4).
     support (`ZephyrSpiBlockTransport`, `ZephyrSx126xPins`) and a
     MeshCore example for the RAK4631 (nRF52840), built against Zephyr
     v4.4.2; the radio loops' sleeps turned into kernel ticks.
-33. A networked e-stop and lockout/tagout in safeTransport (`EStop`,
-    `LockoutTagout`, their transmitters and receivers), on a polled,
-    timestamp-echoed, authenticated protocol, tested over a simulated
-    network with a gateway; contactor feedback monitoring
-    (`ContactorOutput`) and the protocol over UDP (`UdpSafetyLink`),
-    tested over the PC's sockets and over lwIP.
-34. safeTransport moved to its own repository, cgriffis46/safeTransport,
-    with its history; it builds against a checkout of this one.
+33. `PicoSpiBlockTransport` (and `PicoSpiDma`, now shared with
+    `PicoSPITransport`) for the SX1262 on the RP2040, and a MeshCore
+    example for the RAK11310 built with the Pico SDK.
+34. `PLCTransport/` moved, with its history, to its own repository,
+    cgriffis46/PLCTransport.
+35. `safeTransport/` moved, with its history, to its own repository,
+    cgriffis46/safeTransport, together with what was written for it just
+    before: a networked e-stop and lockout/tagout on a polled,
+    timestamp-echoed, authenticated protocol, contactor feedback
+    monitoring (`ContactorOutput`) and the protocol over UDP
+    (`UdpSafetyLink`).
 
 ## Open items
 
@@ -843,8 +842,8 @@ STM32L432KC (L4).
 - `SocketNetDevice` has not run on an F207 or an ESP32: compiled for
   Cortex-M3 against lwIP 2.2.1 with CubeMX-like options, and run over lwIP
   on a PC. No Xtensa toolchain was used for the ESP32.
-- `PlcTagRegistry`'s lock doesn't cover the control program's own writes:
-  64-bit values and structs can be read half-updated.
+- PLCTransport's open items (the registry's lock, `PlcTagClient`,
+  EtherNet/IP encapsulation, OPC-UA) are in its own repository.
 
 - None of the drivers or libraries has run on hardware. The MMC56x3,
   LSM303DLHC and HMC6352 sequences come from datasheets only.
@@ -857,7 +856,7 @@ STM32L432KC (L4).
 - The STM32CubeIDE projects were checked with arm-none-eabi-gcc using
   their `.cproject` settings, but have not been opened in CubeIDE.
 - Deferred, roughly in order (safety items: see safeTransport's
-  CLAUDE.md): `iTransportWifi` and `PlcTagClient`; real EtherNet/IP
+  CLAUDE.md): `iTransportWifi` (for PLCTransport's `PlcTagClient`); real EtherNet/IP
   encapsulation; OPC-UA; a ROS2 altitude publisher from `pBMP280` (RPi5),
   the KR260 zone controller.
 - `iDisplay`: the HD44780 driver covers the I2C backpacks only (not
@@ -895,9 +894,14 @@ STM32L432KC (L4).
   general knowledge) is covered only by re-reading BUSY. No FSK, CAD,
   RX duty cycle, LR-FHSS, SX1261 low power PA, or warm sleep; the STM32WL
   needs a SUBGHZSPI transport and `iPins` on its RFBUSYS flag (not
-  written). The RAK11310 (RP2040 + SX1262) needs a Pico `iBlockTransport`
-  (`PicoSPITransport` is an `ISensorTransport`). The STM32_Static_Lib_Src
-  iRadio projects don't carry `sx126x/` yet.
+  written).
+- RAK11310: not run on the board; pins and settings from MeshCore (and
+  through it RAK's library), not RAK's schematic; built for the `pico`
+  board (the RAK11300's flash chip and boot stage not checked). Its
+  identity is new at every start and it has no clock.
+  `PicoSpiBlockTransport` has run only on the simulated RP2040/RP2350
+  (the simulation runs a DMA transfer in one step; real timing and FIFO
+  behaviour are the Pico SDK's).
 - RAK4631: two settings disagree between Zephyr's devicetree and
   MeshCore/Meshtastic/RAK's library: the TCXO voltage (3.3 V vs 1.8 V)
   and P1.05 (active-low RX enable vs a supply held high). The example

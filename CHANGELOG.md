@@ -7,6 +7,18 @@ pull request, newest first.
 
 ## Unreleased
 
+### 2026-10-12
+
+#### Added
+- A DS1307 real-time clock driver, `isensor/ds1307`: `ds1307<TTransport>`
+  on `SensorStateMachine` (and `xds1307` for CMSIS-RTOS2), non-blocking
+  over any `ISensorTransport`, so it shares an I2C bus and its mutex with
+  the other drivers. Reads the time once per `period_ms` in one transfer,
+  `setTime()` in one write with read-back, `running()` (CH bit), the
+  SQW/OUT pin, 12 hour mode read, and date helpers to and from Unix time.
+  Tested in `ds1307_test` (a simulated chip behind a bare transport and
+  the real `I2CTransport`).
+
 ### 2026-10-11
 
 #### Added

@@ -4,7 +4,8 @@ Radio transceivers and the protocols spoken over them: a receiver for the Davis
 Vantage Pro2 / Vue ISS on an RFM69 (SX1231), LoRa radio drivers for the RFM95W
 (SX1276) and the SX1262 (SX126x), and on top of either one a LoRaWAN 1.0.4 Class A end
 device (US915, The Things Network) or a MeshCore mesh node. An example runs the MeshCore
-node on a RAK4631 (nRF52840 + SX1262) under Zephyr.
+node on a RAK4631 (nRF52840 + SX1262) under Zephyr, another on a RAK11310 (RP2040 +
+SX1262) with the Pico SDK.
 
 ```
 rfm69/inc/        RFM69Regs.h: the SX1231 / RFM69 registers used here
@@ -30,6 +31,7 @@ third_party/      Monocypher 4.0.2 (Ed25519; BSD-2 / CC0, vendored unchanged)
 hw/zephyr/        ZephyrSx126xPins: an SX126x's BUSY, NRESET, DIO1 (and power) pins on
                   Zephyr GPIOs (header only)
 examples/zephyr/  rak4631_meshcore: a MeshCore node on a RAK4631 under Zephyr
+examples/pico/    rak11310_meshcore: a MeshCore node on a RAK11310 with the Pico SDK
 test/             host tests, a simulated RFM69 and simulated ISS stations (sim/),
                   simulated SX1276 and SX1262 radios sharing an air (sim/SimAir.h,
                   sim/SimSX1276.h, sim/SimSX126x.h), a
@@ -316,6 +318,22 @@ TCXO at 1.8 V (Zephyr says 3.3 V) and P1.05 held high as the RF switch's supply 
 calls it an active-low RX enable). The identity is made new at each start and there is no
 clock; see `src/main.cpp`.
 
+### On the RP2040: the RAK11310
+
+`examples/pico/rak11310_meshcore` runs the same node on a RAK11310 with the Pico SDK and
+no RTOS: `sx126x` over itransport's `PicoSpiBlockTransport` (the header and the data as
+two DMA transfers under one chip-select), the pins MeshCore uses for this board (SPI1 on
+GPIO 10-12, NSS 13, NRESET 14, BUSY 15, DIO1 29), and the main loop sleeping with WFE as
+long as `Node::sleepHintMs()` allows.
+
+```
+cmake -B build -DPICO_SDK_PATH=<pico-sdk> -DPICO_BOARD=pico iRadio/examples/pico/rak11310_meshcore
+cmake --build build      # rak11310_meshcore.uf2
+```
+
+It builds with Pico SDK 2.1.1 (202 KB of code, 7 KB of RAM). The SDK has no RAK11300
+board file, so it builds for the `pico` board; the console is UART0.
+
 The thread loops (`xrfm95`, `xsx126x`, `xLoRaWanMac`, `xMeshNode`) turn their ms into
 kernel ticks, since Zephyr's CMSIS-RTOS2 counts in its own (32768 a second on the nRF52).
 
@@ -443,9 +461,10 @@ cmake -S iRadio -B build -DSENSOR_FW_HARDWARE=HOST -DITRANSPORT_BUILD_WIRINGPI=O
 cmake --build build && ctest --test-dir build
 ```
 
-There are eleven tests: `davis_test`, `davis_rfm69_test`, `xdavis_rfm69_test`,
+There are twelve tests: `davis_test`, `davis_rfm69_test`, `xdavis_rfm69_test`,
 `aes_cmac_test`, `rfm95_test`, `lorawan_frame_test`, `lorawan_mac_test`,
-`meshcore_crypto_test`, `meshcore_packet_test`, `meshcore_node_test` and `sx126x_test`.
+`meshcore_crypto_test`, `meshcore_packet_test`, `meshcore_node_test`, `sx126x_test` and
+`sx126x_pico_test`.
 
 - **`stm32_rtc_clock_test`** (in itransport) runs the real `Stm32RtcClock.cpp` against a
   simulated RTC. It covers the calendar arithmetic, counting across seconds, midnight,
@@ -550,6 +569,10 @@ There are eleven tests: `davis_test`, `davis_rfm69_test`, `xdavis_rfm69_test`,
   kernel ticks, a LoRaWAN join with a downlink against the simulated TTN server, and
   MeshCore texts and an advert between an SX1262 node and an RFM95 node. No command is ever
   sent while BUSY is high. 18 deliberate breaks of the driver are each caught.
+- **`sx126x_pico_test`**: the driver over itransport's real `PicoSpiBlockTransport`, over
+  its simulated RP2040 (SPI, DMA, interrupts), to a simulated SX1262 on the chip-select
+  GPIO: startup, 255 byte packets both ways with an SX1262 on a plain bus, RX continuous
+  and single, sleep and wake, no DMA channels, and MeshCore texts with an RFM95 node.
 
 The Davis tests also build as `-std=gnu++14 -fno-exceptions -fno-rtti` with `-Wpedantic -Wshadow`.
 The `iRadio` sources, the transport and an example application compile with
@@ -563,9 +586,10 @@ Cortex-M0+. So do the `lorawan` sources and an application with `xLoRaWanMac` ov
 application with `xMeshNode` over `rfm95<Stm32HalSPITransport>`. An application with
 `xsx126x`, `xMeshNode` and `xLoRaWanMac` over `sx126x<Stm32HalSpiBlockTransport>` compiles
 without warnings against the L432 and F407 HAL and FreeRTOS headers at `ITRANSPORT_DEBUG`
-0 and 3, and `sx126x` for Cortex-M0+. The RAK4631 example builds against Zephyr v4.4.2.
+0 and 3, and `sx126x` for Cortex-M0+. The RAK4631 example builds against Zephyr v4.4.2,
+and the RAK11310 example with Pico SDK 2.1.1.
 
-**Not yet run** against a real RFM69, ISS, RFM95 or SX1262 (nor on a RAK4631), nor joined
+**Not yet run** against a real RFM69, ISS, RFM95 or SX1262 (nor on a RAK4631 or RAK11310), nor joined
 to The Things Network: the
 LoRaWAN side has only met the simulated server here, and the MeshCore node only MeshCore's
 code on a PC and the simulated repeater.

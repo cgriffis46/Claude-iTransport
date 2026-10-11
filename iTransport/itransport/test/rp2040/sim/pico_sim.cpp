@@ -131,6 +131,19 @@ void reset() {
 // device's chip-select is low. Bytes already in the receive FIFO come
 // out ahead of the new ones, as on the chip.
 static void runSpi(unsigned k, DmaChannel& tx, DmaChannel& rx) {
+    SpiStream* stream = nullptr;
+    for (int g = 0; g < 32; ++g) if (spi[k].streams[g] && gpioLevel[g] == 0) stream = spi[k].streams[g];
+    if (stream) {
+        const uint8_t* src = (const uint8_t*)tx.read;
+        std::deque<uint8_t> in(spi[k].rx.begin(), spi[k].rx.end());
+        spi[k].rx.clear();
+        for (uint32_t i = 0; i < tx.count; ++i) in.push_back(stream->xfer(tx.readInc ? src[i] : src[0]));
+        uint8_t* dst = (uint8_t*)rx.write;
+        for (uint32_t i = 0; i < rx.count; ++i) { dst[rx.writeInc ? i : 0] = in.front(); in.pop_front(); }
+        tx.busy = rx.busy = false;
+        for (unsigned l = 0; l < NUM_DMA_IRQS; ++l) if (rx.irqLine[l]) rx.status[l] = true;
+        return;
+    }
     RegDevice* dev = nullptr;
     for (int g = 0; g < 32; ++g) if (spi[k].devices[g] && gpioLevel[g] == 0) dev = spi[k].devices[g];
     const uint8_t* src = (const uint8_t*)tx.read;
@@ -153,6 +166,17 @@ static void runSpi(unsigned k, DmaChannel& tx, DmaChannel& rx) {
     for (uint32_t i = 0; i < rx.count; ++i) { dst[rx.writeInc ? i : 0] = in.front(); in.pop_front(); }
     tx.busy = rx.busy = false;
     for (unsigned l = 0; l < NUM_DMA_IRQS; ++l) if (rx.irqLine[l]) rx.status[l] = true;
+}
+
+void gpioPut(unsigned gpio, bool value) {
+    const int before = gpioLevel[gpio];
+    gpioLevel[gpio] = value ? 1 : 0;
+    for (unsigned k = 0; k < 2; ++k) {
+        SpiStream* d = spi[k].streams[gpio];
+        if (!d) continue;
+        if (!value && before != 0 && d->select) d->select();
+        if (value && before == 0 && d->deselect) d->deselect();
+    }
 }
 
 static void stepDma() {

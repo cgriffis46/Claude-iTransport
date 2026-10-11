@@ -386,7 +386,7 @@ GNSS receivers on a UART (`iTransport`): `nmea/` holds what they share,
   `xsx126x` at 1 kHz and 32768 Hz ticks, a LoRaWAN join with a downlink,
   MeshCore between an SX1262 and an RFM95; 18 deliberate breaks caught).
 
-### safeTransport (flat folder, builds on HOST; two tests so far)
+### safeTransport (flat folder, builds on HOST; five tests so far)
 ```
 Safe (GetSafe1/2State, SetSafe1/2Callback)
  ├─ SafeInput  → TransportSafeInput, GpioSafeInput, UartLoopbackChannelSafeInput
@@ -478,15 +478,46 @@ SafeInterlock (static): evaluate() → Safe | Unsafe | Discrepancy; isFullySafe(
   drop-out; a press on a good network costs one packet. Classic CAN
   needs CAN FD or segmenting for 34 bytes. Test:
   `test/wireless_safety_test.cpp` (244 checks).
-- Decided (not built): the safety zone controller is the F207 on
-  Ethernet, reading Wi-Fi/BLE/CAN devices (direct or through gateways).
-  Its outputs drive relays inside the enclosure through optical
-  isolators, and the relays the panel's safety contactor: off is safe
-  all the way (opto dark, relay open, contactor open). Planned: contactor
-  feedback monitoring (two contactors, mirror contacts read back,
-  latched fault on disagreement after the drop-out time), devices added
-  by QR code (the device's X25519 public key in the code, the key
-  derived; a phone app for the admin, later).
+- Decided: the safety zone controller is the F207 on Ethernet, reading
+  Wi-Fi/BLE/CAN devices (direct or through gateways). Its outputs drive
+  relays inside the enclosure through optical isolators, and the relays
+  the panel's safety contactors: off is safe all the way (opto dark,
+  relay open, contactor open). Planned: the controller learning and
+  saving its safety devices (a registry, building on
+  `SafeZoneJsonPersistence`), with pairing (keys, QR codes with the
+  device's X25519 public key, a phone app) after that.
+- `ContactorOutput` (a `SafeOutput`): two contactors in series, coils
+  through `SafeOutput`s (opto, relay), each one's mirror contact read
+  back through a `Safe` (true = mirror closed = contactor open; a broken
+  wire reads open, which faults). Off is immediate in
+  `setDesiredState(false)`; on only from Off with both mirrors closed.
+  `poll(now)` checks: pick-up within `pickUpTicks` (else NoPickUp),
+  drop-out within `dropOutTicks` (else Welded), no drop while on
+  (UnexpectedDrop: both coils off, so no restart when the supply
+  returns), no pull while off (UnexpectedPull). Any fault: coils off,
+  latched; `reset()` only with both mirrors closed, then it follows the
+  upstream command again (give it the SafeDevice's reset button). Starts
+  in a drop-out window (an MCU reset with the contactors on). Mirror
+  contacts/EDM are general knowledge (IEC 60947-4-1 Annex F, ISO 13849,
+  not checked); the times are placeholders for the datasheet's. Test:
+  `test/contactor_output_test.cpp` (165 checks).
+- `UdpSafetyLink<MaxDevices, MaxEndpoints, FramesPerDatagram>` (header
+  only, an `iSafetyLink`): routes device id -> address:port (the device,
+  or its gateway); `send()` collects into that address's bundle,
+  `flush()` sends one datagram per address (a full bundle goes at once;
+  a refused datagram is dropped, not kept). `receive(fn)` takes at most
+  `maxDatagramsPerPoll` datagrams, drops ones from addresses that are no
+  route's (a filter only; the MACs are what count) and ones that aren't
+  whole frames. Over `iDatagramPort` (`DatagramPort.h`, `Endpoint`,
+  `ipv4()`); `SocketDatagramPort` is it on a non-blocking BSD UDP socket
+  through iNetTransport's `NetSockets.h` (lwIP with `INET_SOCKETS_LWIP`
+  on the F207: the application compiles `SocketDatagramPort.cpp` with
+  lwIP's includes; OS sockets elsewhere, the `safety_udp` library).
+  Routes are set by the application for now. Test:
+  `test/udp_safety_link_test.cpp` (112 checks: a simulated port, then a
+  controller, pendant and gateway with two lockout points over
+  127.0.0.1), built again over lwIP 2.2.1 as `udp_safety_link_lwip_test`
+  with `-DLWIP_DIR` (113).
 - CRCs: `CrcS3` (CRC-S3) and `CipSafetyBaseFormatCrc` (see CIP facts
   below); `CipSafetyCodec` is a placeholder.
 - Also here: `Stm32L4SafetyRelay` (dual channel + IWDG), CAN
@@ -768,7 +799,7 @@ cmake -S <isensor|iTransport|iNetTransport> -B build \
       -DSENSOR_FW_HARDWARE=HOST -DITRANSPORT_BUILD_WIRINGPI=OFF -DSENSOR_FW_BUILD_TESTS=ON
 cmake --build build && ctest --test-dir build
 cmake -S safeTransport -B build -DSENSOR_FW_HARDWARE=HOST \
-      -DITRANSPORT_BUILD_WIRINGPI=OFF -DSENSOR_FW_BUILD_TESTS=ON   # dual_channel_link_test, wireless_safety_test
+      -DITRANSPORT_BUILD_WIRINGPI=OFF -DSENSOR_FW_BUILD_TESTS=ON   # + -DLWIP_DIR for the lwIP UDP test
 cmake -S PLCTransport -B build -DSENSOR_FW_BUILD_TESTS=ON \
       -DMBEDTLS_DIR=<mbedtls-3.6.2 source>                         # plc_tags, plc_web, 3 tests
 cmake -S iDisplay -B build -DSENSOR_FW_HARDWARE=HOST \
@@ -781,8 +812,9 @@ Last known results: isensor 26 tests (its 15 drivers plus nmea_parser_test, plus
 10), iTransport 10, iNetTransport 27 without the optional source
 trees (33 with LWIP_DIR, MBEDTLS_DIR, LITTLEFS_DIR, FATFS_DIR and
 WINC_REF_DIR: 32 before the Zephyr transport test, not re-run since),
-PLCTransport 3 (with MBEDTLS_DIR), safeTransport 12
-(dual_channel_link_test, wireless_safety_test and itransport's 10),
+PLCTransport 3 (with MBEDTLS_DIR), safeTransport 14
+(dual_channel_link_test, wireless_safety_test, contactor_output_test,
+udp_safety_link_test and itransport's 10; 15 with LWIP_DIR),
 iDisplay 13 (ssd1306_test,
 hd44780_test, gui_test and itransport's 10), iRadio 21 (davis_test,
 davis_rfm69_test, xdavis_rfm69_test, aes_cmac_test, rfm95_test,
@@ -962,7 +994,9 @@ STM32L432KC (L4).
 33. A networked e-stop and lockout/tagout in safeTransport (`EStop`,
     `LockoutTagout`, their transmitters and receivers), on a polled,
     timestamp-echoed, authenticated protocol, tested over a simulated
-    network with a gateway.
+    network with a gateway; contactor feedback monitoring
+    (`ContactorOutput`) and the protocol over UDP (`UdpSafetyLink`),
+    tested over the PC's sockets and over lwIP.
 
 ## Open items
 
@@ -1027,11 +1061,17 @@ STM32L432KC (L4).
     real response time measured, no chip yet chosen. Nothing yet
     reads the chip's UID for the id.
   - Networked e-stop / LOTO: no pairing (keys and boot counters), no
-    UDP/lwIP link, gateway or CAN FD carrier yet, nothing run on a
-    network; the poll period and timeout are placeholders to be
-    measured on the real Wi-Fi. A device doesn't rate-limit polls
+    device registry (routes and devices are set in code), no gateway
+    firmware or CAN FD carrier yet; the UDP link has run only on a PC
+    (OS sockets and lwIP's loopback), and `SocketDatagramPort` was only
+    compiled for Cortex-M3 against lwIP 2.2.1's headers with a stand-in
+    `cc.h`/`sys_arch.h`, not in a CubeMX project. The poll period and
+    timeout are placeholders to be measured on the real Wi-Fi.
+  - `ContactorOutput`: not run with real contactors; the pick-up and
+    drop-out times need the datasheet's values. No mirror debounce. A device doesn't rate-limit polls
     (forged ones cost it a MAC each). The session needs the F207's RNG.
-  - Only `DualChannelLink` and the wireless e-stop/LOTO have tests (the original tests lived in
+  - Only `DualChannelLink`, the e-stop/LOTO, `ContactorOutput` and the
+    UDP link have tests (the original tests lived in
     `/tmp`). `Stm32HalCanTransport`
     needs a CubeMX project with CAN enabled; `SafeZoneJsonPersistence`
     needs nlohmann/json.

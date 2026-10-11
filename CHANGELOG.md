@@ -10,6 +10,30 @@ pull request, newest first.
 ### 2026-10-11
 
 #### Added
+- `ContactorOutput` in safeTransport: the panel's two safety contactors
+  with their mirror contacts read back (external device monitoring).
+  - Coils through `SafeOutput`s (opto, relay); off at once, on only when
+    both mirrors show the contactors open.
+  - Faults, latched with both coils off: didn't pull in, didn't let go
+    (welded), dropped out by itself (no restart when the supply returns),
+    pulled in by itself. A broken feedback wire blocks the start.
+  - `reset()` only with both contactors seen open.
+  - Tested in `contactor_output_test` (165 checks, simulated contactors,
+    with an `EStop` driving them). Not run with real contactors; the
+    pick-up and drop-out times are placeholders.
+- `UdpSafetyLink` in safeTransport: the e-stop/lockout protocol over UDP.
+  - Routes device ids to the device's or its gateway's address; frames
+    for one address go in one datagram a round.
+  - `receive()` takes a bounded number of datagrams a call and drops
+    ones from unknown addresses or that aren't whole frames.
+  - `SocketDatagramPort` puts it on a BSD UDP socket through
+    iNetTransport's `NetSockets.h`: lwIP on the F207, the operating
+    system's elsewhere.
+  - Tested in `udp_safety_link_test` (112 checks: a simulated port, then
+    a controller, a pendant and a gateway with two lockout points over
+    127.0.0.1), and over lwIP 2.2.1 as `udp_safety_link_lwip_test` (with
+    `LWIP_DIR`). Compiled for Cortex-M3 against lwIP's headers; not run
+    on an F207.
 - A networked emergency stop and lockout/tagout in safeTransport.
   - `EStop`: a `SafeDevice` under its own name (two normally-closed
     contacts, manual reset), wired or networked.

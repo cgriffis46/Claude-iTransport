@@ -19,7 +19,7 @@ pull request, newest first.
     DC-DC or LDO, RX boosted gain, the current limit and the maximum power.
   - The sync word is given as the SX1276's byte, so an RFM95 and an SX1262
     with the same value hear each other.
-  - Commands and values come from Semtech's LoRaMac-node and RadioLib. ([#30](https://github.com/cgriffis46/Claude-iTransport/pull/30))
+  - Commands and values come from Semtech's LoRaMac-node and RadioLib ([#30](https://github.com/cgriffis46/Claude-iTransport/pull/30)).
   - Tested in `sx126x_test` (275 checks) against a simulated SX1262 that
     shares the air with the simulated SX1276s:
     - the two kinds of radio talking both ways;
@@ -32,7 +32,7 @@ pull request, newest first.
   - `ZephyrSx126xPins` (iRadio `hw/zephyr`).
   - A MeshCore node example for the RAK4631 (nRF52840 + SX1262) in
     `iRadio/examples/zephyr/rak4631_meshcore`, built against Zephyr v4.4.2.
-  - None of it has run on hardware. ([#30](https://github.com/cgriffis46/Claude-iTransport/pull/30))
+  - None of it has run on hardware ([#30](https://github.com/cgriffis46/Claude-iTransport/pull/30)).
 - `xTimeHHMM` and `xTimeHHMMSS` in iDisplay's GUI (`gui/inc/xTime.h`): a
   time of day shown as "HH:MM" or "HH:MM:SS" at a fixed column and row.
   `update(surface)` writes it there from a screen's `render()`; dashes
@@ -69,11 +69,11 @@ pull request, newest first.
 - The radio thread loops (`xrfm95`, `xLoRaWanMac`, `xMeshNode`) turn their
   sleeps from ms into kernel ticks (`RadioOsTicks.h`). Zephyr's CMSIS-RTOS2
   counts 32768 ticks a second on the nRF52, so a 1 ms sleep had been no
-  wait at all. Nothing changes at FreeRTOS's 1 kHz tick. ([#30](https://github.com/cgriffis46/Claude-iTransport/pull/30))
+  wait at all. Nothing changes at FreeRTOS's 1 kHz tick ([#30](https://github.com/cgriffis46/Claude-iTransport/pull/30)).
 - The iRadio simulations share one air (`test/sim/SimAir.h`) for every
   simulated chip:
   - sync words are compared in the SX126x's two-byte form;
-  - frequencies match within an eighth of the bandwidth. ([#30](https://github.com/cgriffis46/Claude-iTransport/pull/30))
+  - frequencies match within an eighth of the bandwidth ([#30](https://github.com/cgriffis46/Claude-iTransport/pull/30)).
 - The bring-up firmware's build takes exactly one of `BRINGUP_ETH`,
   `BRINGUP_WIFI` and `BRINGUP_WINC`. `board_reset_pin()` drives PA3 ([#28](https://github.com/cgriffis46/Claude-iTransport/pull/28)).
 

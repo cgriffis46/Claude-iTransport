@@ -93,6 +93,14 @@ pull request, newest first.
 - The bring-up firmware's build takes exactly one of `BRINGUP_ETH`,
   `BRINGUP_WIFI` and `BRINGUP_WINC`. `board_reset_pin()` drives PA3 ([#28](https://github.com/cgriffis46/Claude-iTransport/pull/28)).
 
+#### Removed
+- `PLCTransport/` (the PLC tag database, the CIP tag codec and server,
+  and the tags as JSON for the web server) moved, with its git history,
+  to its own repository,
+  [cgriffis46/PLCTransport](https://github.com/cgriffis46/PLCTransport).
+  There it builds its web part against this repository's iNetTransport.
+  CIP Safety stays in safeTransport.
+
 ### 2026-10-10
 
 #### Added

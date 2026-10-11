@@ -65,7 +65,7 @@ checkout next to it: when changing those, run its tests too.
 
 Each module has the same shape: `inc/`, `src/`, `lib/` (build output,
 git-ignored), and `hw/<platform>/{inc,src}` for stm32, freertos,
-arduino, linux, rp2040 and zephyr. Sources use flat `#include "Foo.h"`; each folder's
+arduino, linux, rp2040, zephyr and esp32. Sources use flat `#include "Foo.h"`; each folder's
 `CMakeLists.txt` puts the right `inc/` folders on the include path.
 
 ### itransport
@@ -126,6 +126,27 @@ arduino, linux, rp2040 and zephyr. Sources use flat `#include "Foo.h"`; each fol
   `iRadio/examples/zephyr`). Host test `test/zephyr/zephyr_spi_block_test`
   behind stand-in Zephyr headers (`test/zephyr/sim/`). No Zephyr I2C,
   UART or `ISensorTransport` SPI yet.
+
+- `hw/esp32/` (ESP-IDF, checked against v5.3.2): `EspIdfUartTransport`,
+  an `iTransport` on ESP-IDF's UART driver for any ESP32 (C6, S3, C3...).
+  Installed without a TX ring buffer (`uart_write_bytes()` with one can
+  wait for ever: its free-size count is data bytes, the ring's items
+  carry headers); `write()` copies into a FreeRTOS queue without waiting
+  (64 bytes at most, false when full) and a writer task calls
+  `uart_write_bytes()`. A reader task waits for the first byte, takes
+  what else is buffered, and hands bytes to the sink (from a task, not an
+  interrupt: the driver has no per-byte callback). `pumpRx()`/`pumpTx()`
+  are the tasks' loop bodies, public for the test. ESP-IDF stacks are in
+  bytes (`portSTACK_TYPE` is `uint8_t`). UART counts from ESP-IDF's
+  `soc_caps.h`: ESP32 3, S3 3, C3 2, C6 2 HP + 1 LP. No SENSOR_FW_HARDWARE
+  value: the ESP-IDF application compiles the source (safeTransport's
+  `examples/esp32/wifi_estop`). Host test `test/esp32/esp32_uart_test`
+  behind stand-in ESP-IDF headers (`test/esp32/sim/`). ESP-IDF here: v5.3.2
+  cloned from GitHub with its submodules, the RISC-V toolchain from
+  GitHub releases (`idf_tools.py install`), and its Python packages from
+  PyPI with `pip install -r tools/requirements/requirements.core.txt`
+  (dl.espressif.com, and so its own PyPI mirror, is blocked here; set
+  `IDF_PYTHON_CHECK_CONSTRAINTS=no` and `IDF_COMPONENT_MANAGER=0`).
 
 ### isensor drivers
 `aht20 bme280 bmp280 DS18B20 HMC6352 htu21df lps35hw lsm303dlhc mmc56x3
@@ -628,16 +649,16 @@ cmake -S iRadio -B build -DSENSOR_FW_HARDWARE=HOST \
       -DITRANSPORT_BUILD_WIRINGPI=OFF -DSENSOR_FW_BUILD_TESTS=ON   # davis, rfm95, sx126x, aes_cmac, lorawan, meshcore tests
 ```
 
-Last known results: isensor 26 tests (its 15 drivers plus nmea_parser_test, plus itransport's
-10), iTransport 10, iNetTransport 27 without the optional source
-trees (33 with LWIP_DIR, MBEDTLS_DIR, LITTLEFS_DIR, FATFS_DIR and
-WINC_REF_DIR: 32 before the Zephyr transport test, not re-run since),
-iDisplay 13 (ssd1306_test,
-hd44780_test, gui_test and itransport's 10), iRadio 22 (davis_test,
+Last known results: isensor 27 tests (its 15 drivers plus nmea_parser_test, plus itransport's
+11), iTransport 11, iNetTransport 28 without the optional source
+trees (34 with LWIP_DIR, MBEDTLS_DIR, LITTLEFS_DIR, FATFS_DIR and
+WINC_REF_DIR: 32 before the Zephyr and ESP32 transport tests, not re-run since),
+iDisplay 14 (ssd1306_test,
+hd44780_test, gui_test and itransport's 11), iRadio 23 (davis_test,
 davis_rfm69_test, xdavis_rfm69_test, aes_cmac_test, rfm95_test,
 lorawan_frame_test, lorawan_mac_test, meshcore_crypto_test,
 meshcore_packet_test, meshcore_node_test, sx126x_test, sx126x_pico_test
-and itransport's 10), all passing,
+and itransport's 11), all passing,
 at ITRANSPORT_DEBUG 0 and 3. `python3 tools/saleae/test_saleae_log.py`: 5. Each test file also
 has a one-line `g++` build command in its header.
 

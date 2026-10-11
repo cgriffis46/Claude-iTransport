@@ -16,10 +16,10 @@ pull request, newest first.
     chip-select, and 0x00 is sent while reading.
   - With it the SX1262 driver runs on a Pico.
   - Tested in `pico_transport_test`, end to end with the SX1262 driver in
-    `sx126x_pico_test`, and with Pico SDK 2.1.1.
+    `sx126x_pico_test`, and with Pico SDK 2.1.1 ([#31](https://github.com/cgriffis46/Claude-iTransport/pull/31)).
 - A MeshCore node example for the RAK11310 (RP2040 + SX1262):
   `iRadio/examples/pico/rak11310_meshcore`, using the pins and settings
-  MeshCore uses for this board. Not run on hardware.
+  MeshCore uses for this board. Not run on hardware ([#31](https://github.com/cgriffis46/Claude-iTransport/pull/31)).
 
 - An SX1262 LoRa radio driver, `sx126x<TTransport>` in `iRadio/sx126x`
   (also the SX1268), with `xsx126x` for CMSIS-RTOS2.
@@ -79,9 +79,9 @@ pull request, newest first.
 #### Changed
 - `PicoSPITransport`'s DMA engine is now `PicoSpiDma`, shared with
   `PicoSpiBlockTransport`, so both SPI transports use one DMA interrupt
-  handler.
+  handler ([#31](https://github.com/cgriffis46/Claude-iTransport/pull/31)).
 - The Pico simulation has SPI devices that follow chip-select
-  (`sim::SpiStream`).
+  (`sim::SpiStream`) ([#31](https://github.com/cgriffis46/Claude-iTransport/pull/31)).
 - The radio thread loops (`xrfm95`, `xLoRaWanMac`, `xMeshNode`) turn their
   sleeps from ms into kernel ticks (`RadioOsTicks.h`). Zephyr's CMSIS-RTOS2
   counts 32768 ticks a second on the nRF52, so a 1 ms sleep had been no
@@ -97,9 +97,10 @@ pull request, newest first.
 - `PLCTransport/` (the PLC tag database, the CIP tag codec and server,
   and the tags as JSON for the web server) moved, with its git history,
   to its own repository,
-  [cgriffis46/PLCTransport](https://github.com/cgriffis46/PLCTransport).
+  [cgriffis46/PLCTransport](https://github.com/cgriffis46/PLCTransport)
+  ([PLCTransport#1](https://github.com/cgriffis46/PLCTransport/pull/1)).
   There it builds its web part against this repository's iNetTransport.
-  CIP Safety stays in safeTransport.
+  CIP Safety stays in safeTransport ([#31](https://github.com/cgriffis46/Claude-iTransport/pull/31)).
 
 ### 2026-10-10
 

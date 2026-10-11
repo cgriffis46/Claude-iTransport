@@ -37,6 +37,7 @@
 #define XLORAWANMAC_H_
 
 #include "cmsis_os2.h"
+#include "RadioOsTicks.h"
 #include "LoRaWanMac.h"
 
 namespace lorawan {
@@ -54,7 +55,7 @@ public:
 		_thread = osThreadGetId();
 		_mac.main(nowMs);
 		const uint32_t ms = _mac.sleepHintMs(nowMs);
-		if (ms) osThreadFlagsWait(kWakeFlag, osFlagsWaitAny, ms);
+		if (ms) osThreadFlagsWait(kWakeFlag, osFlagsWaitAny, radioMsToTicks(ms));
 	}
 
 	// From the DIO interrupts, after the radio's onDio0()/onDio1().

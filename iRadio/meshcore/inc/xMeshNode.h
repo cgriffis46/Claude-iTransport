@@ -31,6 +31,7 @@
 #define XMESHNODE_H_
 
 #include "cmsis_os2.h"
+#include "RadioOsTicks.h"
 #include "MeshNode.h"
 
 namespace meshcore {
@@ -46,7 +47,7 @@ public:
 		_thread = osThreadGetId();
 		_node.main(nowMs);
 		const uint32_t ms = _node.sleepHintMs(nowMs);
-		if (ms) osThreadFlagsWait(kWakeFlag, osFlagsWaitAny, ms);
+		if (ms) osThreadFlagsWait(kWakeFlag, osFlagsWaitAny, radioMsToTicks(ms));
 	}
 
 	void wakeFromIsr() {

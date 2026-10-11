@@ -168,7 +168,7 @@ struct LoRaWanServer {
 		air = &a;
 		a.add(gw);
 		gw.reg[sx1276::kRegOpMode] = sx1276::kOpLoRa | sx1276::kOpStandby;
-		a.sniff = [this](const Sx1276& from, const Sx1276::Sent& p) { if (&from != &gw) hear(from, p); };
+		a.sniff = [this](const Radio& from, const Radio::Sent& p) { if (&from != &gw) hear(from, p); };
 		if (listen.empty()) { for (int ch = 8; ch < 16; ++ch) listen.push_back(ch); listen.push_back(65); }
 	}
 
@@ -206,10 +206,10 @@ struct LoRaWanServer {
 		pending.push_back(Tx{(uint32_t)((int32_t)at + timingErrorMs), freq, dr, data});
 	}
 
-	void hear(const Sx1276& from, const Sx1276::Sent& p) {
+	void hear(const Radio& from, const Radio::Sent& p) {
 		const int ch = us915::upChannel(p.freqHz);
 		const int dr = us915::upDr(p.sf, p.bw);
-		if (ch < 0 || dr < 0 || p.invertIq || from.reg[sx1276::kRegSyncWord] != sx1276::kSyncWordLoRaWan) return;
+		if (ch < 0 || dr < 0 || p.invertIq || from.syncWord() != Radio::syncWordFromByte(sx1276::kSyncWordLoRaWan)) return;
 		bool heard = false;
 		for (int l : listen) heard |= (l == ch);
 		if (!heard || p.data.empty()) return;

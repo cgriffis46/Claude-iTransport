@@ -4,8 +4,9 @@ Non-blocking, asynchronous embedded drivers for STM32 (and Arduino /
 Linux), written in C++ and tested on a PC. Owner: cgriffis46.
 Targets: STM32 with FreeRTOS first (the F207 as the central zone
 controller or PLC: tag server and web UI; the safety relay possibly on a
-smaller STM32; the L432KC as a sensor/transmitter node), Pico; later a
-KR260 as a zone controller (CIP and OPC-UA) and an RPi5 with ROS2.
+smaller STM32; the L432KC as a sensor/transmitter node), Pico, and the
+nRF52840 under Zephyr (a RAK4631 radio node); later a KR260 as a zone
+controller (CIP and OPC-UA) and an RPi5 with ROS2.
 
 ## Working principles
 
@@ -53,15 +54,16 @@ iDisplay/                displays (SSD1306) and a GUI: screens, menus,
                          fields, buttons, a CMSIS-RTOS2 GUI task
 iRadio/                  radios: the Davis ISS receiver on an RFM69, with
                          a FreeRTOS task (queues, stream buffer); the
-                         RFM95 (SX1276) LoRa radio; a LoRaWAN Class A MAC;
-                         a MeshCore node
+                         RFM95 (SX1276) and SX1262 (SX126x) LoRa radios;
+                         a LoRaWAN Class A MAC; a MeshCore node; a Zephyr
+                         example for the RAK4631
 safeTransport/           safety: Safe interface, devices, zones, relays, CAN,
                          CIP Safety placeholders, events
 ```
 
 Each module has the same shape: `inc/`, `src/`, `lib/` (build output,
 git-ignored), and `hw/<platform>/{inc,src}` for stm32, freertos,
-arduino and linux. Sources use flat `#include "Foo.h"`; each folder's
+arduino, linux, rp2040 and zephyr. Sources use flat `#include "Foo.h"`; each folder's
 `CMakeLists.txt` puts the right `inc/` folders on the include path.
 
 ### itransport
@@ -104,6 +106,17 @@ arduino and linux. Sources use flat `#include "Foo.h"`; each folder's
   `SIM_RP2350` as `pico_transport_test_rp2350`. Size per-chip tables
   from the SDK's `NUM_DMA_CHANNELS`/`NUM_DMA_IRQS`/`NUM_I2CS`/`NUM_UARTS`
   (12/2 DMA on the RP2040, 16/4 on the RP2350), never a literal.
+- `hw/zephyr/` (Zephyr, checked against v4.4.2): `ZephyrSpiBlockTransport`,
+  an `iBlockTransport` on `spi_transceive_cb()` (`CONFIG_SPI_ASYNC`):
+  header and data as one two-buffer transfer under the devicetree's
+  chip-select, done in the SPI interrupt, with an `onDone(ctx)` hook
+  given to the constructor (a driver inherits its transport) to wake the
+  thread, and an optional `k_sem` per bus taken without waiting (Zephyr's
+  own bus lock would wait for ever). No SENSOR_FW_HARDWARE value: the
+  Zephyr application compiles the source (see
+  `iRadio/examples/zephyr`). Host test `test/zephyr/zephyr_spi_block_test`
+  behind stand-in Zephyr headers (`test/zephyr/sim/`). No Zephyr I2C,
+  UART or `ISensorTransport` SPI yet.
 
 ### isensor drivers
 `aht20 bme280 bmp280 DS18B20 HMC6352 htu21df lps35hw lsm303dlhc mmc56x3
@@ -291,7 +304,70 @@ GNSS receivers on a UART (`iTransport`): `nmea/` holds what they share,
 - `iLoRaRadio` also has `channelBusy()` (a header heard in RX continuous,
   no RxDone yet; forgotten after a 255 byte packet's time) and `busy()`
   (a request queued or transfers under way: call main() again).
-- `test/sim/SimSX1276.h`: SX1276s at register level sharing an `Air`
+- `sx126x/` (header only): `sx126x<TTransport>`, the SX1262 (SX1268,
+  LLCC68 within its SFs, the STM32WL's radio) in LoRa mode, on
+  `SensorStateMachine` over an `iBlockTransport` (opcode and address as
+  the header, then data: one transfer a command, the packet in one
+  WriteBuffer/ReadBuffer). An `iLoRaRadio` like rfm95, so the MAC and the
+  MeshCore node run on it unchanged. The board's pins through
+  `sx126::iPins` (BUSY, optional NRESET, optional RXEN/TXEN via
+  `rfSwitch()`), injected in `sx126x_param_t::pins`; also TCXO voltage
+  and start time on DIO3, DIO2 as RF switch, DC-DC or LDO, RX boosted
+  gain, OCP, `maxPowerDbm` (22). BUSY is checked before every transfer
+  (4 re-checks, then 1 ms sleeps, a fault after 100 ms); a sleeping chip
+  holds it high and is woken by a GetStatus that doesn't wait. Startup:
+  NRESET, version string at 0x0320 starts "SX126", standby, clear device
+  errors, TCXO, regulator, LoRa, fallback STDBY_RC, Calibrate(0x7F), no
+  device errors, DIO2, buffers at 0, the IRQ mask (DIO1: TxDone, RxDone,
+  HeaderErr, Timeout), the sync word, the TX clamp, then the chip mode
+  and sync word read back. Each request: standby, image calibration when
+  the band changes, frequency (f * 2^25 / 32 MHz, rounded), modulation,
+  packet params; TX: 500 kHz workaround, PaConfig (4, 7, 0, 1), OCP after
+  it, TxParams (-9..22 dBm, 200 us ramp), WriteBuffer, SetTx(no timeout);
+  RX: symbol timeout (max 248, LoRaMac-node's) and register 0x0706, IQ
+  workaround, RX gain, SetRx (0xFFFFFF continuous, ~65 s timer + symbols
+  single). The three datasheet workarounds read-modify-write (15.1, 15.2,
+  15.4, as Semtech and RadioLib do); 15.3 is for implicit headers only.
+  IRQs are cleared as soon as read (only those bits); RX continuous reads
+  the packet from GetRxBufferStatus's start. A header error is a
+  crc_error in RX single. Sync word given as the SX1276's byte (0x12 ->
+  0x1424, 0x34 -> 0x3444), so SX1276 and SX126x radios with the same
+  `syncWord` talk. powerDown() is a cold sleep; the next request wakes
+  and restarts it. With a TCXO every TX/RX starts its start time late
+  (STDBY_RC): give LoRaWAN `radioWakeMs` 3 + tcxoStartMs. 1.8 KB RAM;
+  ~10 KB code (M0+, -O2). `xsx126x` (CMSIS-RTOS2, flag 0x20000000,
+  `wakeFromIsr()`). Numbers from LoRaMac-node v4.7.0 and RadioLib, not
+  the datasheet (not downloadable here). `SX126xCmds.h`; namespace
+  `sx126` (the class template takes `sx126x`).
+- `hw/zephyr/inc/ZephyrSx126xPins.h`: `sx126::iPins` on Zephyr GPIOs
+  from the devicetree, DIO1's interrupt, an optional power pin held on.
+  `examples/zephyr/rak4631_meshcore`: a MeshCore node on the RAK4631
+  (`sx126x<ZephyrSpiBlockTransport>`, `xMeshNode` in an `osThreadNew()`
+  thread; 60 KB flash, 21.5 KB RAM). RAK4631 settings are MeshCore's:
+  TCXO 1.8 V (Zephyr's devicetree says 3.3 V), DIO2 switch, P1.05 driven
+  high (Zephyr's devicetree calls it an active-low RX enable), 140 mA,
+  boosted RX. Built with `ZEPHYR_TOOLCHAIN_VARIANT=gnuarmemb` and the
+  xPack GCC, modules hal_nordic, cmsis_6 and cmsis (no west needed:
+  `-DZEPHYR_MODULES=...`; pip's docopt wheel fails here, so docopt.py
+  was copied in by hand for pykwalify).
+- The radio thread loops (`xrfm95`, `xsx126x`, `xLoRaWanMac`,
+  `xMeshNode`) turn ms into kernel ticks (`rfm95/inc/RadioOsTicks.h`,
+  `osKernelGetTickFreq()`): Zephyr's CMSIS-RTOS2 counts in its own ticks
+  (32768 a second on the nRF52), where 1 "ms" would round to no wait.
+  On Zephyr, nowMs is `k_uptime_get_32()`, not `osKernelGetTickCount()`.
+- `test/sim/SimAir.h`: the air and a `Radio` base any simulated chip
+  derives from (frequency within BW/8, SF, BW, LDRO, two-byte sync word
+  and I/Q must match). `test/sim/SimSX126x.h`: an SX1262 as an SPI slave
+  byte by byte (status bytes, reads clocked out as the bytes go in),
+  BUSY (high one read after each command, ms after calibration, reset
+  and wake, always asleep; commands while BUSY are counted, never
+  obeyed), cold sleep, NRESET, a TCXO that must be configured at the
+  right voltage (else XOSC_START_ERR and no TX/RX), its start delay, DIO2
+  needed for the antenna, OCP reset by SetPaConfig, made-up register
+  reset values so RMW is checked, RX continuous packets placed one after
+  another; transports `Sx126xBus` (bare) and `Sx126xSpi` (the real
+  SpiBlockTransport), and `Sx126xPins`.
+- `test/sim/SimSX1276.h`: SX1276s at register level on that `Air`
   (frequency, SF, BW, LDRO, sync word and I/Q must match; collisions;
   the LoRa bit only changes in sleep; RX single symbol timeouts; DIO0/1;
   faults: absent, stuck, refused, broken TX, corrupt CRC; a radio entering
@@ -304,7 +380,11 @@ GNSS receivers on a UART (`iTransport`): `nmea/` holds what they share,
   `lorawan_frame_test` (124), `lorawan_mac_test` (318),
   `meshcore_crypto_test` (41), `meshcore_packet_test` (72),
   `meshcore_node_test` (152: nodes, a test repeater, MeshCore-made
-  packets, LBT, the budget, faults, `xMeshNode`).
+  packets, LBT, the budget, faults, `xMeshNode`), `sx126x_test` (275:
+  startup variants, links, SX1276 interop both ways, IQ, timeouts,
+  header/CRC errors, power, sleep, faults, the real SpiBlockTransport,
+  `xsx126x` at 1 kHz and 32768 Hz ticks, a LoRaWAN join with a downlink,
+  MeshCore between an SX1262 and an RFM95; 18 deliberate breaks caught).
 
 ### safeTransport (flat folder, builds on HOST; one test so far)
 ```
@@ -648,20 +728,20 @@ cmake -S PLCTransport -B build -DSENSOR_FW_BUILD_TESTS=ON \
 cmake -S iDisplay -B build -DSENSOR_FW_HARDWARE=HOST \
       -DITRANSPORT_BUILD_WIRINGPI=OFF -DSENSOR_FW_BUILD_TESTS=ON   # ssd1306_test, gui_test
 cmake -S iRadio -B build -DSENSOR_FW_HARDWARE=HOST \
-      -DITRANSPORT_BUILD_WIRINGPI=OFF -DSENSOR_FW_BUILD_TESTS=ON   # davis, rfm95, aes_cmac, lorawan, meshcore tests
+      -DITRANSPORT_BUILD_WIRINGPI=OFF -DSENSOR_FW_BUILD_TESTS=ON   # davis, rfm95, sx126x, aes_cmac, lorawan, meshcore tests
 ```
 
-Last known results: isensor 25 tests (its 15 drivers plus nmea_parser_test, plus itransport's
-9), iTransport 9, iNetTransport 26 without the optional source
-trees (32 with LWIP_DIR, MBEDTLS_DIR, LITTLEFS_DIR, FATFS_DIR and
-WINC_REF_DIR),
-PLCTransport 3 (with MBEDTLS_DIR), safeTransport 10
-(dual_channel_link_test and itransport's 9),
-iDisplay 12 (ssd1306_test,
-hd44780_test, gui_test and itransport's 9), iRadio 19 (davis_test,
+Last known results: isensor 26 tests (its 15 drivers plus nmea_parser_test, plus itransport's
+10), iTransport 10, iNetTransport 27 without the optional source
+trees (33 with LWIP_DIR, MBEDTLS_DIR, LITTLEFS_DIR, FATFS_DIR and
+WINC_REF_DIR: 32 before the Zephyr transport test, not re-run since),
+PLCTransport 3 (with MBEDTLS_DIR), safeTransport 11
+(dual_channel_link_test and itransport's 10),
+iDisplay 13 (ssd1306_test,
+hd44780_test, gui_test and itransport's 10), iRadio 21 (davis_test,
 davis_rfm69_test, xdavis_rfm69_test, aes_cmac_test, rfm95_test,
 lorawan_frame_test, lorawan_mac_test, meshcore_crypto_test,
-meshcore_packet_test, meshcore_node_test and itransport's 9), all passing,
+meshcore_packet_test, meshcore_node_test, sx126x_test and itransport's 10), all passing,
 at ITRANSPORT_DEBUG 0 and 3. `python3 tools/saleae/test_saleae_log.py`: 5. Each test file also
 has a one-line `g++` build command in its header.
 
@@ -828,6 +908,11 @@ STM32L432KC (L4).
     against Microchip's host driver as the reference and checked by
     running that driver against the same simulated module; the L432
     bring-up firmware builds with it (`-DBRINGUP_WINC=ON`).
+32. The SX1262 (`iRadio/sx126x`) on an `iBlockTransport`, with a
+    command-level simulator on the same air as the SX1276s; Zephyr
+    support (`ZephyrSpiBlockTransport`, `ZephyrSx126xPins`) and a
+    MeshCore example for the RAK4631 (nRF52840), built against Zephyr
+    v4.4.2; the radio loops' sleeps turned into kernel ticks.
 
 ## Open items
 
@@ -932,8 +1017,26 @@ STM32L432KC (L4).
   sender authentication and a 2 byte MAC (MeshCore's design). Identities
   are Monocypher's 64 byte form (seed | public key), not MeshCore's
   expanded orlp form: a MeshCore device's exported identity can't be
-  loaded. The STM32_Static_Lib_Src iRadio projects need crypto/,
-  meshcore/ and third_party/ (C sources) added to the sync.
+  loaded.
+- `sx126x`: not run against a radio; values from LoRaMac-node and
+  RadioLib, not Semtech's datasheet (it couldn't be downloaded here).
+  The BUSY window right after chip-select rises (up to ~600 ns,
+  general knowledge) is covered only by re-reading BUSY. No FSK, CAD,
+  RX duty cycle, LR-FHSS, SX1261 low power PA, or warm sleep; the STM32WL
+  needs a SUBGHZSPI transport and `iPins` on its RFBUSYS flag (not
+  written). The RAK11310 (RP2040 + SX1262) needs a Pico `iBlockTransport`
+  (`PicoSPITransport` is an `ISensorTransport`). The STM32_Static_Lib_Src
+  iRadio projects don't carry `sx126x/` yet.
+- RAK4631: two settings disagree between Zephyr's devicetree and
+  MeshCore/Meshtastic/RAK's library: the TCXO voltage (3.3 V vs 1.8 V)
+  and P1.05 (active-low RX enable vs a supply held high). The example
+  follows MeshCore; check against RAK's schematic. Its identity is new
+  at every start (keep it in Zephyr settings) and it has no clock.
+  Not run on the board.
+- Zephyr: the isensor `x*` drivers' `sleep(ms)` passes ms to `osDelay()`,
+  which takes kernel ticks, as the radio loops did; turn them into ticks
+  the same way (`RadioOsTicks.h`) before using them under Zephyr's
+  CMSIS-RTOS2 (FreeRtosTransport's timeouts are given in ticks already).
 - `iTransport/itransport/REMOVED.txt` is left over from the zip import;
   the files it names are already gone.
 - `safeTransport/sensor_fw.zip` and its `*.html` files are old reference

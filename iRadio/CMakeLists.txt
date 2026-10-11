@@ -13,6 +13,9 @@
 #   rfm95/              rfm95: the HopeRF RFM95W / Semtech SX1276 LoRa radio,
 #                       a class template over its transport (header only),
 #                       xrfm95 (CMSIS-RTOS2), SX1276Regs.h and LoRaPhy.h
+#   sx126x/             sx126x: the Semtech SX1262 / SX1268 LoRa radio over an
+#                       iBlockTransport (header only), xsx126x (CMSIS-RTOS2),
+#                       SX126xCmds.h
 #   crypto/             radio_crypto: AES-128 (both ways), AES-CMAC, SHA-256 and
 #                       HMAC-SHA256 (header only)
 #   third_party/        monocypher: Monocypher 4.0.2 (C, BSD-2 / CC0), for Ed25519
@@ -22,7 +25,7 @@
 #                       its frames (LoRaWanFrame) and regions (RegionUS915),
 #                       and xLoRaWanMac.h, its CMSIS-RTOS2 loop (header)
 #   test/               host tests and simulations (an RFM69, ISS stations,
-#                       SX1276 radios sharing an air, a TTN gateway and
+#                       SX1276 and SX1262 radios sharing an air, a TTN gateway and
 #                       network server)
 #
 # Needs itransport's sensor_transport and isensor's SensorStateMachine.
@@ -98,6 +101,11 @@ target_link_libraries(xdavis_rfm69 INTERFACE davis_rfm69)
 add_library(rfm95 INTERFACE)
 target_include_directories(rfm95 INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/rfm95/inc)
 target_link_libraries(rfm95 INTERFACE sensor_transport sensor_state_machine)
+
+# --- sx126x (header only) -------------------------------------------------------
+add_library(sx126x INTERFACE)
+target_include_directories(sx126x INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/sx126x/inc)
+target_link_libraries(sx126x INTERFACE rfm95 sensor_transport sensor_state_machine)
 
 # --- radio_crypto (header only) -----------------------------------------------------
 add_library(radio_crypto INTERFACE)
@@ -209,4 +217,13 @@ if(SENSOR_FW_BUILD_TESTS)
     )
     target_link_libraries(meshcore_node_test PRIVATE meshcore)
     add_test(NAME meshcore_node_test COMMAND meshcore_node_test)
+
+    # SX1262s on the air with SX1276s, under LoRaWAN and MeshCore too.
+    add_executable(sx126x_test test/sx126x_test.cpp)
+    target_include_directories(sx126x_test PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/test/sim
+        ${CMAKE_CURRENT_SOURCE_DIR}/test/stub
+    )
+    target_link_libraries(sx126x_test PRIVATE sx126x lorawan meshcore)
+    add_test(NAME sx126x_test COMMAND sx126x_test)
 endif()

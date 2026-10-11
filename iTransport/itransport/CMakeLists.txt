@@ -36,6 +36,9 @@ set(ITRANSPORT_LIB_DIR ${CMAKE_CURRENT_SOURCE_DIR}/lib)
 # Zephyr has no value here: a Zephyr application compiles what it needs
 # from hw/zephyr itself (ZephyrSpiBlockTransport; see
 # iRadio/examples/zephyr). Its host test is built below.
+# Nor has ESP-IDF: an ESP-IDF application compiles hw/esp32's
+# EspIdfUartTransport in its own component (see safeTransport's
+# examples/esp32). Its host test is built below too.
 #
 #   cmake -B build -DSENSOR_FW_HARDWARE=ARDUINO ...
 #
@@ -462,4 +465,17 @@ if(SENSOR_FW_BUILD_TESTS)
     )
     target_link_libraries(zephyr_spi_block_test PRIVATE sensor_transport)
     add_test(NAME zephyr_spi_block_test COMMAND zephyr_spi_block_test)
+
+    # The real EspIdfUartTransport behind stand-in ESP-IDF headers
+    # (test/esp32/sim/).
+    add_executable(esp32_uart_test
+        test/esp32/esp32_uart_test.cpp
+        hw/esp32/src/EspIdfUartTransport.cpp
+    )
+    target_include_directories(esp32_uart_test PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/test/esp32/sim
+        ${CMAKE_CURRENT_SOURCE_DIR}/hw/esp32/inc
+    )
+    target_link_libraries(esp32_uart_test PRIVATE sensor_transport)
+    add_test(NAME esp32_uart_test COMMAND esp32_uart_test)
 endif()

@@ -18,17 +18,26 @@
 //   EStop estop(nc1, nc2, output, &resetButton);
 //
 // Wireless: the pendant runs WirelessEStopTransmitter on its two
-// contacts; the machine runs WirelessEStopReceiver, whose channel1()
-// and channel2() are the contacts as heard over the air, and an EStop
-// on them:
-//   AesCmacSafetyMac            key(pairedKey);
-//   WirelessEStopReceiver       rx(pendantId, key);
-//   EStop                       estop(rx.channel1(), rx.channel2(), output, &resetButton);
+// contacts; the zone controller runs WirelessEStopReceiver, whose
+// channel1() and channel2() are the contacts as last heard, and an
+// EStop on them:
+//   AesCmacSafetyMac      key(pairedKey);
+//   WirelessEStopReceiver rx(link, pendantId, key, session);
+//   EStop                 estop(rx.channel1(), rx.channel2(), output, &resetButton);
 //   // safety task, every tick:
-//   //   for each packet from the radio: rx.onPacket(data, len, now);
-//   //   rx.poll(now);
+//   //   for each frame that came in: rx.onPacket(frame, wsafe::kFrameLen, now);
+//   //   rx.poll(now);   // judges the pendant, polls it when due
+//   //   link.flush();   // after every owner's poll(): one round
 // The reset input belongs at the machine, where whoever resets it can
 // see the danger zone, not on the pendant.
+//
+// The receiver polls the pendant every pollPeriodTicks; the pendant
+// answers each poll, and sends at once when pressed. While the network
+// is good a press costs one packet's latency; if the press and the
+// next answers are lost, the stop comes at timeoutTicks after the last
+// fresh answer's poll (see WirelessSafetyFrame.h). That timeout, plus
+// the controller's cycle, the output and the contactor's drop-out, is
+// the worst-case response.
 //
 // A wireless e-stop stops the machine when it can't be heard (out of
 // range, jammed, flat battery). That is the point, and also the
@@ -44,8 +53,8 @@ public:
         : SafeDevice(contact1, contact2, output, resetInput) {}
 };
 
-// The pendant's side: reads its two contacts and sends their state
-// every periodTicks, and at once when either changes.
+// The pendant's side: answers the controller's polls with its two
+// contacts' state, and sends at once when either opens.
 class WirelessEStopTransmitter {
 public:
     // Flag bits: set = that contact is closed (not pressed). An
@@ -57,44 +66,53 @@ public:
     // All references must outlive this. contact1/contact2: the two
     // normally-closed contacts (safe = closed). boot: see
     // WirelessSafetyFrame.h (one more at every start, kept in flash).
-    WirelessEStopTransmitter(iTransport& radio, const Safe& contact1, const Safe& contact2,
+    WirelessEStopTransmitter(wsafe::iSafetyLink& link, const Safe& contact1, const Safe& contact2,
                              uint32_t deviceId, uint16_t boot, const wsafe::iSafetyMac& mac,
-                             const wsafe::Sender::Config& config = wsafe::Sender::Config())
+                             const wsafe::Responder::Config& config = wsafe::Responder::Config())
         : contact1_(contact1), contact2_(contact2),
-          sender_(radio, wsafe::Kind::EStop, deviceId, boot, mac, config) {}
+          responder_(link, wsafe::Kind::EStop, deviceId, boot, mac, config) {}
 
-    // Call every tick.
+    // A whole frame from the controller (a poll).
+    wsafe::Responder::PollResult onPacket(const uint8_t* data, size_t len, uint32_t nowTicks) {
+        return responder_.onPacket(data, len, nowTicks);
+    }
+
+    // Call every tick, after onPacket() for what came in.
     void poll(uint32_t nowTicks);
 
-    uint32_t framesSent() const { return sender_.framesSent(); }
+    const wsafe::Responder& responder() const { return responder_; }
 
 private:
-    const Safe&   contact1_;
-    const Safe&   contact2_;
-    wsafe::Sender sender_;
+    const Safe&      contact1_;
+    const Safe&      contact2_;
+    wsafe::Responder responder_;
 };
 
-// The machine's side: one paired pendant. channel1()/channel2() are
-// safe while the pendant is trusted (heard recently, since its start)
-// and says that contact is closed.
+// The zone controller's side: one paired pendant. channel1()/channel2()
+// are safe while the pendant is trusted (fresh answers, recently) and
+// says that contact is closed.
 class WirelessEStopReceiver {
 public:
-    // mac (the pendant's paired key) must outlive this.
-    WirelessEStopReceiver(uint32_t deviceId, const wsafe::iSafetyMac& mac,
+    // link and mac (the pendant's paired key) must outlive this.
+    // session: the controller's, random and nonzero at each boot.
+    WirelessEStopReceiver(wsafe::iSafetyLink& link, uint32_t deviceId, const wsafe::iSafetyMac& mac,
+                          uint32_t session,
                           const wsafe::Peer::Config& config = wsafe::Peer::Config());
 
-    // A whole packet from the radio, in the safety task. Frames from
-    // other devices are ignored (NotForUs).
+    // A whole frame, in the safety task. Frames from other devices are
+    // ignored (NotForUs).
     wsafe::Peer::Result onPacket(const uint8_t* data, size_t len, uint32_t nowTicks);
 
-    // Call every tick: a silent pendant turns both channels unsafe.
+    // Call every tick: polls the pendant when due; a pendant without a
+    // fresh answer for timeoutTicks turns both channels unsafe. Then
+    // (after every other owner's poll()) the application calls
+    // link.flush().
     void poll(uint32_t nowTicks);
 
     SafeInput& channel1() { return channel1_; }
     SafeInput& channel2() { return channel2_; }
 
-    bool                       linkTrusted() const { return peer_.trusted(); }
-    const wsafe::Peer::Stats&  stats() const { return peer_.stats(); }
+    const wsafe::Peer& peer() const { return peer_; }
 
 private:
     // One contact as heard: the same value on both of its own channels,
@@ -109,7 +127,8 @@ private:
 
     void update();
 
-    wsafe::Peer peer_;
-    Channel     channel1_;
-    Channel     channel2_;
+    wsafe::iSafetyLink& link_;
+    wsafe::Peer         peer_;
+    Channel             channel1_;
+    Channel             channel2_;
 };

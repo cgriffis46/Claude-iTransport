@@ -441,28 +441,52 @@ SafeInterlock (static): evaluate() → Safe | Unsafe | Discrepancy; isFullySafe(
   For 4.17 ms at 1 ms ticks: poll and send every tick, timeout 3, link
   at ~1 Mbaud. Test: `test/dual_channel_link_test.cpp` (two simulated
   MCUs).
-- Wireless e-stop and lockout/tagout (`EStop.h`, `LockoutTagout.h`,
+- Networked e-stop and lockout/tagout (`EStop.h`, `LockoutTagout.h`,
   `WirelessSafetyFrame.h`, `AesCmacSafetyMac.h`). `EStop` is a
-  `SafeDevice` under its own name, like `LightCurtain`. Wireless: the
-  pendant's `WirelessEStopTransmitter` reads its two NC contacts; the
-  machine's `WirelessEStopReceiver` gives `channel1()`/`channel2()` for
-  an `EStop`. `LockoutTagout` is a `Safe` with up to 8 named points
-  (`addPoint(name, id, key)`), each Unknown, Applied (holder id; sticky
-  through silence: the lock on the hasp is the truth) or Released; safe
-  only when all are Released (none registered: unsafe), latched,
-  `reset()`. It is the second line behind the physical lock, not an
-  energy-isolating device. Frame (namespace `wsafe`): 26 bytes, kind,
-  flags (set bit = closed/released, so all zero is unsafe), deviceId,
-  boot counter (the transmitter keeps it in flash, +1 each start), seq,
-  holderId, 8 byte truncated AES-CMAC per paired device. Receivers take
-  only newer (boot, seq): repeats/replays ignored, gaps counted, a new
-  boot restarts trust (`framesToTrust`), silence over `timeoutTicks`
-  unsafe. Send on change and every `periodTicks`. Radio not chosen:
-  TX through an `iTransport` (one write = one packet), RX by
-  `onPacket()` in the safety task. Known gap: a just-started receiver
-  takes any authentic frame as its baseline (a replay then works);
-  closing it needs a two-way challenge. Pairing (getting keys in) is
-  not built. Test: `test/wireless_safety_test.cpp` (158 checks).
+  `SafeDevice` under its own name, like `LightCurtain`. The pendant's
+  `WirelessEStopTransmitter` reads its two NC contacts; the controller's
+  `WirelessEStopReceiver` gives `channel1()`/`channel2()` for an `EStop`.
+  `LockoutTagout` is a `Safe` with up to 8 named points (`addPoint(name,
+  id, key)`), each Unknown, Applied (holder id; sticky through silence:
+  the lock on the hasp is the truth) or Released; safe only when all are
+  Released (none registered: unsafe), latched, `reset()`. It is the
+  second line behind the physical lock, not an energy-isolating device.
+- Their protocol (namespace `wsafe`) treats the network as a black
+  channel (Wi-Fi, BLE, CAN, gateways, Ethernet; nothing between device
+  and controller trusted; gateways pass frames through unchanged, only
+  bundling them: `FrameBundle`, `forEachFrame`). The controller (`Peer`)
+  polls each device every `pollPeriodTicks` with its session (random,
+  nonzero, per boot) and its clock; the device (`Responder`) answers at
+  once echoing both, and also sends at once (`eventRepeats` frames,
+  `eventGapTicks` apart) when its state turns unsafe. A frame counts
+  toward safe only if it echoes this session and a poll under
+  `timeoutTicks` old ("fresh"); late authentic frames can only clear
+  flag bits. So a delayed (AP-buffered) or replayed frame, or one from
+  before a controller restart, can't keep anything safe. Polls carry the
+  device's MAC too (a forged future-time poll would let answers be
+  stockpiled). 34 byte frame, the same both ways: version 2, kind (1
+  e-stop, 2 lock, 0x81 poll), flags (set bit = closed/released), deviceId,
+  session, time, boot (device's, kept in flash), seq, holderId, 8 byte
+  truncated AES-CMAC. Only newer (boot, seq) taken; a new boot restarts
+  trust (`framesToTrust`); `rxBudgetPerPoll` frames a period per device,
+  the rest dropped before the MAC. Devices send nothing periodic of
+  their own: the controller's poll rate is the network load. Transport
+  is an injected `iSafetyLink` (`send(deviceId, frame)` copies;
+  `flush()` ends a round and is called by the application once a tick
+  after every owner's `poll()`, so one gateway gets one datagram). Worst
+  case response: timeout + controller cycle + output + contactor
+  drop-out; a press on a good network costs one packet. Classic CAN
+  needs CAN FD or segmenting for 34 bytes. Test:
+  `test/wireless_safety_test.cpp` (244 checks).
+- Decided (not built): the safety zone controller is the F207 on
+  Ethernet, reading Wi-Fi/BLE/CAN devices (direct or through gateways).
+  Its outputs drive relays inside the enclosure through optical
+  isolators, and the relays the panel's safety contactor: off is safe
+  all the way (opto dark, relay open, contactor open). Planned: contactor
+  feedback monitoring (two contactors, mirror contacts read back,
+  latched fault on disagreement after the drop-out time), devices added
+  by QR code (the device's X25519 public key in the code, the key
+  derived; a phone app for the admin, later).
 - CRCs: `CrcS3` (CRC-S3) and `CipSafetyBaseFormatCrc` (see CIP facts
   below); `CipSafetyCodec` is a placeholder.
 - Also here: `Stm32L4SafetyRelay` (dual channel + IWDG), CAN
@@ -935,9 +959,10 @@ STM32L432KC (L4).
     support (`ZephyrSpiBlockTransport`, `ZephyrSx126xPins`) and a
     MeshCore example for the RAK4631 (nRF52840), built against Zephyr
     v4.4.2; the radio loops' sleeps turned into kernel ticks.
-33. A wireless e-stop and lockout/tagout in safeTransport (`EStop`,
-    `LockoutTagout`, their transmitters and receivers, an authenticated
-    frame), tested over a simulated radio.
+33. A networked e-stop and lockout/tagout in safeTransport (`EStop`,
+    `LockoutTagout`, their transmitters and receivers), on a polled,
+    timestamp-echoed, authenticated protocol, tested over a simulated
+    network with a gateway.
 
 ## Open items
 
@@ -1001,9 +1026,11 @@ STM32L432KC (L4).
   - `DualChannelLink` has not run on chips: no UART at 1 Mbaud, no
     real response time measured, no chip yet chosen. Nothing yet
     reads the chip's UID for the id.
-  - Wireless e-stop / LOTO: no radio chosen, no pairing, nothing run on
-    a radio; the timeout and period are placeholders. The receiver
-    restart replay window above is open.
+  - Networked e-stop / LOTO: no pairing (keys and boot counters), no
+    UDP/lwIP link, gateway or CAN FD carrier yet, nothing run on a
+    network; the poll period and timeout are placeholders to be
+    measured on the real Wi-Fi. A device doesn't rate-limit polls
+    (forged ones cost it a MAC each). The session needs the F207's RNG.
   - Only `DualChannelLink` and the wireless e-stop/LOTO have tests (the original tests lived in
     `/tmp`). `Stm32HalCanTransport`
     needs a CubeMX project with CAN enabled; `SafeZoneJsonPersistence`

@@ -1,7 +1,9 @@
 #include "LockoutTagout.h"
 #include "SafeInterlock.h"
 
-LockoutTagout::LockoutTagout(const wsafe::Peer::Config& config) : config_(config) {}
+LockoutTagout::LockoutTagout(wsafe::iSafetyLink& link, uint32_t session,
+                             const wsafe::Peer::Config& config)
+    : link_(link), session_(session), config_(config) {}
 
 int LockoutTagout::find(uint32_t deviceId) const {
     for (size_t i = 0; i < count_; ++i) {
@@ -18,7 +20,7 @@ bool LockoutTagout::addPoint(const char* name, uint32_t deviceId, const wsafe::i
     p = Point();
     p.name = name;
     p.peer.configure(deviceId, wsafe::Kind::Lock, WirelessLockTransmitter::kKnownFlags, mac,
-                     config_);
+                     session_, config_);
     ++count_;
     update();
     return true;
@@ -39,13 +41,21 @@ wsafe::Peer::Result LockoutTagout::onPacket(const uint8_t* data, size_t len, uin
     if (!wsafe::decode(data, len, f)) return wsafe::Peer::Result::BadFrame;
     const int at = find(f.deviceId);
     if (at < 0) return wsafe::Peer::Result::NotForUs;
-    const wsafe::Peer::Result r = points_[at].peer.accept(data, len, nowTicks);
+    Point& p = points_[at];
+    const wsafe::Peer::Result r = p.peer.accept(data, len, nowTicks);
+    if (r == wsafe::Peer::Result::Late &&
+        (f.flags & WirelessLockTransmitter::kKnownFlags) != WirelessLockTransmitter::kKnownFlags) {
+        // Not fresh, so it can't make anything safe, but a lock going on
+        // counts at once, trusted or not.
+        p.lateApplied = true;
+        p.lateHolder  = f.holderId;
+    }
     update();
     return r;
 }
 
 void LockoutTagout::poll(uint32_t nowTicks) {
-    for (size_t i = 0; i < count_; ++i) points_[i].peer.poll(nowTicks);
+    for (size_t i = 0; i < count_; ++i) points_[i].peer.poll(link_, nowTicks);
     update();
 }
 
@@ -79,9 +89,15 @@ void LockoutTagout::updatePoint(size_t i) {
     } else {
         p.released1 = false;
         p.released2 = false;
-        // Applied stays Applied through silence; anything else is unknown.
-        if (p.state != PointState::Applied) p.state = PointState::Unknown;
+        if (p.lateApplied) {
+            p.state  = PointState::Applied;
+            p.holder = p.lateHolder;
+        } else if (p.state != PointState::Applied) {
+            // Applied stays Applied through silence; anything else is unknown.
+            p.state = PointState::Unknown;
+        }
     }
+    p.lateApplied = false;
 
     if ((p.state != was || p.holder != wasHolder) && changeCallback_) {
         changeCallback_(*this, i, changeCallbackContext_);
@@ -112,5 +128,5 @@ void WirelessLockTransmitter::poll(uint32_t nowTicks) {
     uint8_t flags = 0;
     if (SafeInterlock::isFullySafe(switch1_)) flags |= kFlagSwitch1Released;
     if (SafeInterlock::isFullySafe(switch2_)) flags |= kFlagSwitch2Released;
-    sender_.poll(flags, holder_, nowTicks);
+    responder_.poll(flags, holder_, nowTicks);
 }

@@ -17,7 +17,7 @@ pull request, newest first.
   `setTime()` in one write with read-back, `running()` (CH bit), the
   SQW/OUT pin, 12 hour mode read, and date helpers to and from Unix time.
   Tested in `ds1307_test` (a simulated chip behind a bare transport and
-  the real `I2CTransport`).
+  the real `I2CTransport`) ([#34](https://github.com/cgriffis46/Claude-iTransport/pull/34)).
 - A UDP responder in the W5500 driver: with `w5500_param_t::responder` and
   `responderPort` set, the socket below the service socket (6; 7 without
   it) is a UDP server on that port. Each request is handed to an
@@ -28,7 +28,7 @@ pull request, newest first.
   `w5500_stats_t` counts `udpRequests` and `udpReplies`. Tested in
   `W5500_test` (replies to each source in order, silent and oversized
   requests, DNS and TCP alongside, recovery after a bus failure, without
-  the service socket, and not usable without buffers or a responder).
+  the service socket, and not usable without buffers or a responder) ([#34](https://github.com/cgriffis46/Claude-iTransport/pull/34)).
 - `NtpServer` in `iNetTransport/sntp`: a small NTP server (RFC 5905 server
   mode) as pure logic and an `iUdpResponder`. It reads the time from a
   `Clock` (an NTP timestamp, read on receive and again on transmit) and
@@ -36,7 +36,7 @@ pull request, newest first.
   grows by the clock's drift since it was set (`setReference()`), or "not
   synchronised" until then. Only client-mode requests of versions 1 to 4
   are answered, so it can't be used to amplify. Tested in `NtpServer_test`,
-  with the repository's `SntpClient` as the client.
+  with the repository's `SntpClient` as the client ([#34](https://github.com/cgriffis46/Claude-iTransport/pull/34)).
 
 ### 2026-10-11
 

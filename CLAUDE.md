@@ -149,7 +149,7 @@ arduino, linux, rp2040, zephyr and esp32. Sources use flat `#include "Foo.h"`; e
   `IDF_PYTHON_CHECK_CONSTRAINTS=no` and `IDF_COMPONENT_MANAGER=0`).
 
 ### isensor drivers
-`aht20 bme280 bmp280 DS18B20 HMC6352 htu21df lps35hw lsm303dlhc mmc56x3
+`aht20 bme280 bmp280 ds1307 DS18B20 HMC6352 htu21df lps35hw lsm303dlhc mmc56x3
 mpl3115a2 PM25 sht31 si7021 ublox_gps mtk3339`, plus `nmea` (what the
 GNSS drivers share), `SensorBase`/`BMP280Sensor` (the older style) and
 `SensorStateMachine`.
@@ -202,6 +202,22 @@ GNSS receivers on a UART (`iTransport`): `nmea/` holds what they share,
   PMTK001 flags from MediaTek's manual (3 = success seen in one other
   source only). `mtk3339_test`: a simulated module that ignores input
   while booting, announces itself, applies and ACKs, can answer late.
+
+- `ds1307<TTransport>` (DS1307 real-time clock, I2C 0x68): writes the
+  control register (`ds1307_sqw_t`, the SQW/OUT pin), then reads the seven
+  time registers in one transfer every `period_ms` (the chip latches them
+  on START). `setTime()` queues all seven in one write (24 hour, CH clear,
+  so it also starts a stopped oscillator) and reads back at once;
+  `setStatus()` None/Pending/Done/Failed, and a set that fails is dropped,
+  not written late. `running()` is the CH bit; a stopped chip is never
+  started by itself. 12 hour mode is read. Junk BCD or an impossible date
+  reports no time. Weekday from the date (0 Sunday), written 1..7. Date
+  helpers `ds1307_weekday/valid/to_unix/from_unix` (2000..2099, Hinnant's
+  civil algorithms; the test checks them by counting days). RAM (0x08..0x3F):
+  `readRam()` reads all 56 bytes, `writeRam()` up to 32 (kMaxWriteLen);
+  a time set goes first, then a RAM write, then a RAM read.
+  `xds1307` sleeps with osDelay (at most 100 ms). Registers and START
+  latching from the DS1307 datasheet (Maxim 19-5215); not run on a chip.
 
 ### iDisplay
 - `display_core` (`inc/`, `src/`): `iTextSurface` (character cells and
@@ -548,6 +564,20 @@ Safety Supervisor ≈195+). Vol. 2 (EtherNet/IP) was not available.
   `StorageWeb_test --serve 120` plus `storage/test/files_ui_test.cjs`
   drives `/files.html` in Chromium.
 
+### iNetTransport: UDP responder and NTP server
+- `iUdpResponder` (`iNetTransport/inc`): `respond(from, port, buf, len, cap,
+  nowMs)` answers a request in place, in the driver thread; one reply at most.
+- W5500: `w5500_param_t::responder`/`responderPort` put it on the socket
+  below the service socket (6, or 7 without one); `socketCount()` drops by
+  one. `_udpSock` says which UDP socket the `svc_*` states are on; the reply
+  is sent from `svc_rx_done`, before anything else can reuse `_chunk`. A
+  request waits on the chip while the last reply's SEND is in flight.
+- `NtpServer` (`iNetTransport/sntp`): server mode only (mode 3 in, 4 out,
+  versions 1-4, 48 bytes; control and private modes ignored). `Clock::ntpNow()`
+  read on receive and transmit. Reference behind a sequence counter so
+  `setReference()` may run on another thread. Not synchronised: leap 3,
+  stratum 16, refId INIT.
+
 ## Debugging on hardware
 
 The owner captures with a Saleae logic analyser and sends the CSV
@@ -649,8 +679,8 @@ cmake -S iRadio -B build -DSENSOR_FW_HARDWARE=HOST \
       -DITRANSPORT_BUILD_WIRINGPI=OFF -DSENSOR_FW_BUILD_TESTS=ON   # davis, rfm95, sx126x, aes_cmac, lorawan, meshcore tests
 ```
 
-Last known results: isensor 27 tests (its 15 drivers plus nmea_parser_test, plus itransport's
-11), iTransport 11, iNetTransport 28 without the optional source
+Last known results: isensor 28 tests (its 16 drivers plus nmea_parser_test, plus itransport's
+11), iTransport 11, iNetTransport 29 without the optional source
 trees (34 with LWIP_DIR, MBEDTLS_DIR, LITTLEFS_DIR, FATFS_DIR and
 WINC_REF_DIR: 32 before the Zephyr and ESP32 transport tests, not re-run since),
 iDisplay 14 (ssd1306_test,

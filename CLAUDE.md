@@ -150,7 +150,7 @@ arduino, linux, rp2040, zephyr and esp32. Sources use flat `#include "Foo.h"`; e
 
 ### isensor drivers
 `aht20 bme280 bmp280 ds1307 DS18B20 HMC6352 htu21df lps35hw lsm303dlhc mmc56x3
-mpl3115a2 PM25 sht31 si7021 ublox_gps mtk3339`, plus `nmea` (what the
+mpl3115a2 PM25 sht31 si7021 ublox_gps mtk3339 teseo`, plus `nmea` (what the
 GNSS drivers share), `SensorBase`/`BMP280Sensor` (the older style) and
 `SensorStateMachine`.
 
@@ -203,6 +203,21 @@ GNSS receivers on a UART (`iTransport`): `nmea/` holds what they share,
   source only). `mtk3339_test`: a simulated module that ignores input
   while booting, announces itself, applies and ACKs, can answer late.
 
+- `teseo<TTransport>` (ST Teseo III: Teseo-VIC3DA on the X-NUCLEO-GNSS2A1,
+  Teseo-LIV3F; 115200 baud on the VIC3DA, 9600 on the LIV3F): `$PSTM`
+  commands without a checksum, as ST's X-CUBE-GNSS1 sends them (`Pstm.h`;
+  its replies carry one). Setup: `$PSTMGETSWVER` (-> `$PSTMVER`), then
+  `$PSTMGETPAR,1201`/`1228` (NMEA message list 0's low/high words, answered
+  `$PSTMSETPAR,<cdb>,<value>`; the value read as hex or decimal, since ST's
+  code doesn't show its format); only if they differ `$PSTMCFGMSGL,0,1,<low
+  hex>,<high hex>`, `$PSTMSAVEPAR`, `$PSTMSRR` (reboot, no answer), wait for
+  NMEA, read back: Done or Unverified. One save per attach. `...ERROR` is
+  Rejected; no answer in 3 tries NoAnswer, retried every 30 s while NMEA
+  flows. Message bits 0x2 GGA, 0x4 GSA, 0x40 RMC, 0x80000 GSV, 0x100000 GLL,
+  0x1 GNS, 0x8 GST (ST's comments). 1 KB RX ring. `xteseo` wakes on each
+  line (flag 0x00800000). About 6 KB code, 1.9 KB RAM (Cortex-M3, -Os,
+  against ST's F2 HAL headers). `teseo_test`: a module with RAM and flash
+  message lists, reboots, value formats, refusals, lost replies.
 - `ds1307<TTransport>` (DS1307 real-time clock, I2C 0x68): writes the
   control register (`ds1307_sqw_t`, the SQW/OUT pin), then reads the seven
   time registers in one transfer every `period_ms` (the chip latches them
@@ -657,7 +672,7 @@ cmake -S iRadio -B build -DSENSOR_FW_HARDWARE=HOST \
       -DITRANSPORT_BUILD_WIRINGPI=OFF -DSENSOR_FW_BUILD_TESTS=ON   # davis, rfm95, sx126x, aes_cmac, lorawan, meshcore tests
 ```
 
-Last known results: isensor 28 tests (its 16 drivers plus nmea_parser_test, plus itransport's
+Last known results: isensor 29 tests (its 17 drivers plus nmea_parser_test, plus itransport's
 11), iTransport 11, iNetTransport 29 without the optional source
 trees (34 with LWIP_DIR, MBEDTLS_DIR, LITTLEFS_DIR, FATFS_DIR and
 WINC_REF_DIR: 32 before the Zephyr and ESP32 transport tests, not re-run since),
@@ -880,6 +895,9 @@ STM32L432KC (L4).
   against u-blox's own documents. No baud rate change (CFG-PRT /
   CFG-UART1-BAUDRATE), no UBX-NAV-PVT, no other makers' setup commands
   (Quectel).
+- `teseo`: not run against a module; `$PSTMSETPAR`'s value format and
+  whether `$PSTMSRR` is needed after a save are unverified (ST's GetPos
+  does it). No fix rate, PPS, dead reckoning, odometer or baud settings.
 - `mtk3339`: not run against a module. No baud rate change (PMTK251),
   no LOCUS logging, standby or firmware query (PMTK605).
 - The STM32CubeIDE projects were checked with arm-none-eabi-gcc using

@@ -18,6 +18,25 @@ pull request, newest first.
   SQW/OUT pin, 12 hour mode read, and date helpers to and from Unix time.
   Tested in `ds1307_test` (a simulated chip behind a bare transport and
   the real `I2CTransport`).
+- A UDP responder in the W5500 driver: with `w5500_param_t::responder` and
+  `responderPort` set, the socket below the service socket (6; 7 without
+  it) is a UDP server on that port. Each request is handed to an
+  `iUdpResponder` (`iNetTransport/inc/iUdpResponder.h`) in the driver thread
+  as it is read, and the reply it writes in place is sent straight back to
+  the request's source. The interface gets one socket fewer. The service
+  socket's UDP states now take the socket they work on, so both share them.
+  `w5500_stats_t` counts `udpRequests` and `udpReplies`. Tested in
+  `W5500_test` (replies to each source in order, silent and oversized
+  requests, DNS and TCP alongside, recovery after a bus failure, without
+  the service socket, and not usable without buffers or a responder).
+- `NtpServer` in `iNetTransport/sntp`: a small NTP server (RFC 5905 server
+  mode) as pure logic and an `iUdpResponder`. It reads the time from a
+  `Clock` (an NTP timestamp, read on receive and again on transmit) and
+  reports stratum, reference ID, reference time and a root dispersion that
+  grows by the clock's drift since it was set (`setReference()`), or "not
+  synchronised" until then. Only client-mode requests of versions 1 to 4
+  are answered, so it can't be used to amplify. Tested in `NtpServer_test`,
+  with the repository's `SntpClient` as the client.
 
 ### 2026-10-11
 

@@ -10,6 +10,15 @@ pull request, newest first.
 ### 2026-10-12
 
 #### Added
+- `tools/saleae/saleae_log.py --rtc-edge`: from a Saleae capture of an RTC's
+  SQW, its I2C bus and a GPS PPS while the seconds register is read quickly,
+  finds which SQW edge the seconds tick on and how long after it (each tick
+  bracketed by two reads, the brackets put against the nearest falling and
+  rising edges and intersected), and the SQW's offset and drift against the
+  PPS. Reads Logic 2 and Logic 1 I2C exports (7- or 8-bit addresses). Tested
+  on made-up captures in `test_saleae_log.py`; the export formats are from
+  memory of Saleae's documentation, to be checked against a real one
+  ([#35](https://github.com/cgriffis46/Claude-iTransport/pull/35)).
 - A DS1307 real-time clock driver, `isensor/ds1307`: `ds1307<TTransport>`
   on `SensorStateMachine` (and `xds1307` for CMSIS-RTOS2), non-blocking
   over any `ISensorTransport`, so it shares an I2C bus and its mutex with

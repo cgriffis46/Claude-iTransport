@@ -457,36 +457,11 @@ iNetTransport's `http/` or `tls/` can break it, so build PLCTransport
 against it before merging such a change. CIP Safety (CRC-S3, the Base
 Format CRC, `CipSafetyCodec`) stays in safeTransport.
 
-### CIP facts (checked in ODVA Vol. 1 Ed. 3.3 and Vol. 5 Ed. 2.3)
-The CIP Safety ones are used by safeTransport, which keeps a copy.
-Vol. 5 is scanned (CRC chapter ≈ PDF pages 28–44, Appendix E from 489,
-Safety Supervisor ≈195+). Vol. 2 (EtherNet/IP) was not available.
-- CRC-S3: width 16, poly 0x080F, no reflection, XorOut 0; CRC of
-  `"123456789"` from 0xFFFF = 0x9516 (tested). CRC-S1 0x37, CRC-S2 0x3B,
-  CRC-S5 0x5D6DCB (24-bit).
-- Base Format actual data CRC (FRS42): PID, `modeByte & 0xE0`, data,
-  through CRC-S3. Complement CRC (FRS43): PID, `(modeByte ^ 0xFF) & 0xE0`,
-  complemented data.
-- Mode byte: bit 7 Run_Idle, 6 TBD_2, 5 TBD, 4 N_Run_Idle, 3 TBD_2 copy,
-  2 N_TBD, 1:0 Ping_Count.
-- PID: the 32-bit LE connection ID per connection and direction from
-  `Forward_Open`/`SafetyOpen` (Vol. 1 Tables 3-5.16/17). Never sent in the
-  frame; only seeds the CRC so a wrong sender fails it.
-- Message Router (Vol. 1 Tables 2-4.1/2): request = service, path size
-  in 16-bit words, padded EPATH, data; response = service|0x80, 0,
-  general status, additional status size (words), data.
-  Get_Attribute_Single 0x0E, Set_Attribute_Single 0x10.
-- Symbolic segment: 0x91, length, ASCII, a pad byte if odd. `"tag1"` =
-  `91 04 74 61 67 31` (Table 3-5.15; our encoder matches).
-- General status: 0x00 ok, 0x04 path segment error, 0x05 destination
-  unknown, 0x08 service not supported, 0x0E not settable, 0x13 not
-  enough data, 0x15 too much data.
-- Types: BOOL C1, SINT C2, INT C3, DINT C4, LINT C5, USINT C6, UINT C7,
-  UDINT C8, ULINT C9, REAL CA, LREAL CB; A2 is our "opaque struct".
-- CIP Safety has no broadcast discovery: `Propose_TUNID` (0x56) /
-  `Apply_TUNID` commission a device already addressed and in
-  `Waiting_for_TUNID`. Generic discovery is EtherNet/IP `List_Identity`
-  (general knowledge, Vol. 2, not verified).
+### CIP notes
+The notes on CIP and CIP Safety are kept in the private repositories that
+use them: PLCTransport's CLAUDE.md (CIP tag messaging) and safeTransport's
+(CIP Safety). Keep them out of this public repository: the ODVA licence
+doesn't allow the specifications to be distributed.
 
 ### iNetTransport on the STM32L432KC
 - An L432 board has one network interface: the W5500, an ESP-AT module or

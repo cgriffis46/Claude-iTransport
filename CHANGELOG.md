@@ -20,7 +20,7 @@ pull request, newest first.
   save to the module's flash per attach. Commands and replies from ST's
   X-CUBE-GNSS1 package. Tested in `teseo_test` (87 checks, a simulated module
   with flash and RAM settings, reboots, refusals and lost replies). Not run
-  on a module.
+  on a module ([#37](https://github.com/cgriffis46/Claude-iTransport/pull/37)).
 - `tools/saleae/saleae_log.py --rtc-edge`: from a Saleae capture of an RTC's
   SQW, its I2C bus and a GPS PPS while the seconds register is read quickly,
   finds which SQW edge the seconds tick on and how long after it (each tick

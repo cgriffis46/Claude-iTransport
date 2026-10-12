@@ -103,5 +103,98 @@ class SaleaeLogTest(unittest.TestCase):
         self.assertIsNone(saleae_log.parse_byte("framing"))
 
 
+def rtc_capture(tick_on="falling", tick_delay=0.0003, ppm=12.0, sqw_lag=0.2371, seconds=12,
+                read_every=0.02, start=0.0137, bits8=False, logic1=False):
+    """A made-up capture of probe mode: SQW (falling at each second of the
+    RTC, rising half way), the seconds ticking tick_delay after the chosen
+    edge, a read of register 0 every read_every s, and a PPS on channel 3.
+    Returns (i2c header, i2c rows, digital header, digital rows)."""
+    period = 1.0 / (1 + ppm * 1e-6)
+    falls = [sqw_lag + k * period for k in range(seconds + 1)]
+    rises = [f + period / 2 for f in falls]
+    ticks = [(f if tick_on == "falling" else r) + tick_delay for f, r in zip(falls, rises)]
+    dig = [(0.0, 1, 0)]
+    for t, lv in sorted([(f, 0) for f in falls] + [(r, 1) for r in rises]):
+        dig.append((t, lv, None))
+    for k in range(seconds + 1):
+        dig.append((float(k), None, 1))
+        dig.append((k + 0.1, None, 0))
+    dig.sort(key=lambda r: r[0])
+    sqw, pps, rows = 1, 0, [("0.000000000", "1", "0")]
+    for t, s_lv, p_lv in dig[1:]:
+        if s_lv is not None:
+            sqw = s_lv
+        if p_lv is not None:
+            pps = p_lv
+        rows.append((f"{t:.9f}", str(sqw), str(pps)))
+    i2c, t, pid = [], start, 0
+    addr_w, addr_r = ("0xD0", "0xD1") if bits8 else ("0x68", "0x68")
+    while t < seconds:
+        secs = 7 + sum(1 for tk in ticks if tk <= t + 0.0001)   # latched at the read's START, 100 us in
+        if logic1:
+            i2c.append((f"{t + 0.00003:.9f}", str(pid), addr_w, "0x00", "Write", "ACK"))
+            pid += 1
+            i2c.append((f"{t + 0.00013:.9f}", str(pid), addr_r, f"0x{secs // 10 * 16 + secs % 10:02X}", "Read", "NAK"))
+            pid += 1
+        else:
+            i2c += [("I2C", "start", f"{t:.9f}", "", "", "", "", ""),
+                    ("I2C", "address", f"{t + 0.00001:.9f}", "", "true", addr_w, "false", ""),
+                    ("I2C", "data", f"{t + 0.00004:.9f}", "", "true", "", "", "0x00"),
+                    ("I2C", "start", f"{t + 0.0001:.9f}", "", "", "", "", ""),
+                    ("I2C", "address", f"{t + 0.00011:.9f}", "", "true", addr_r, "true", ""),
+                    ("I2C", "data", f"{t + 0.00014:.9f}", "", "false", "", "",
+                     f"0x{secs // 10 * 16 + secs % 10:02X}"),
+                    ("I2C", "stop", f"{t + 0.00016:.9f}", "", "", "", "", "")]
+        t += read_every * (1 + 0.1 * ((pid * 7919 + len(i2c)) % 7 - 3) / 3)   # some jitter
+    if logic1:
+        ih = ["Time [s]", "Packet ID", "Address", "Data", "Read/Write", "ACK/NAK"]
+    else:
+        ih = ["name", "type", "start_time", "duration", "ack", "address", "read", "data"]
+    return ih, i2c, ["Time [s]", "Channel 0", "Channel 3"], rows
+
+
+class RtcEdgeTest(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+
+    def tearDown(self):
+        self.dir.cleanup()
+
+    def report(self, **kw):
+        ih, i2c, dh, dig = rtc_capture(**kw)
+        ip, dp = os.path.join(self.dir.name, "i.csv"), os.path.join(self.dir.name, "d.csv")
+        write_csv(ip, ih, i2c)
+        write_csv(dp, dh, dig)
+        return saleae_log.rtc_edge_report(saleae_log.read_i2c(ip), saleae_log.read_digital(dp), "0", "3")
+
+    def test_falling(self):
+        out = "\n".join(self.report())
+        self.assertIn("follow the falling edge", out)
+        self.assertIn("rising: the", out)              # the rising edge is ruled out
+        self.assertIn("not this edge", out)
+        self.assertIn("drift +12.00 ppm", out)
+        self.assertIn("+237.100 ms at the start", out)
+
+    def test_rising(self):
+        out = "\n".join(self.report(tick_on="rising", tick_delay=0.001))
+        self.assertIn("follow the rising edge", out)
+        line = [l for l in out.splitlines() if l.startswith("=>")][0]
+        lo, hi = [float(x) for x in line.split(", ")[1].split(" ms")[0].split(" .. ")]
+        self.assertLessEqual(lo, 1.0)
+        self.assertGreaterEqual(hi, 1.0)               # the true 1 ms delay inside the bracket
+        self.assertLess(hi - lo, 30)
+
+    def test_logic1_eight_bit_addresses(self):
+        out = "\n".join(self.report(logic1=True, bits8=True))
+        self.assertIn("follow the falling edge", out)
+
+    def test_cli(self):
+        ih, i2c, dh, dig = rtc_capture()
+        ip, dp = os.path.join(self.dir.name, "i.csv"), os.path.join(self.dir.name, "d.csv")
+        write_csv(ip, ih, i2c)
+        write_csv(dp, dh, dig)
+        self.assertEqual(saleae_log.main(["--rtc-edge", "--i2c", ip, "--digital", dp, "--sqw", "0", "--pps", "3"]), 0)
+
+
 if __name__ == "__main__":
     unittest.main()

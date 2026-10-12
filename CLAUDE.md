@@ -562,6 +562,20 @@ Safety Supervisor ≈195+). Vol. 2 (EtherNet/IP) was not available.
   `StorageWeb_test --serve 120` plus `storage/test/files_ui_test.cjs`
   drives `/files.html` in Chromium.
 
+### iNetTransport: UDP responder and NTP server
+- `iUdpResponder` (`iNetTransport/inc`): `respond(from, port, buf, len, cap,
+  nowMs)` answers a request in place, in the driver thread; one reply at most.
+- W5500: `w5500_param_t::responder`/`responderPort` put it on the socket
+  below the service socket (6, or 7 without one); `socketCount()` drops by
+  one. `_udpSock` says which UDP socket the `svc_*` states are on; the reply
+  is sent from `svc_rx_done`, before anything else can reuse `_chunk`. A
+  request waits on the chip while the last reply's SEND is in flight.
+- `NtpServer` (`iNetTransport/sntp`): server mode only (mode 3 in, 4 out,
+  versions 1-4, 48 bytes; control and private modes ignored). `Clock::ntpNow()`
+  read on receive and transmit. Reference behind a sequence counter so
+  `setReference()` may run on another thread. Not synchronised: leap 3,
+  stratum 16, refId INIT.
+
 ## Debugging on hardware
 
 The owner captures with a Saleae logic analyser and sends the CSV
@@ -664,7 +678,7 @@ cmake -S iRadio -B build -DSENSOR_FW_HARDWARE=HOST \
 ```
 
 Last known results: isensor 28 tests (its 16 drivers plus nmea_parser_test, plus itransport's
-11), iTransport 11, iNetTransport 28 without the optional source
+11), iTransport 11, iNetTransport 29 without the optional source
 trees (34 with LWIP_DIR, MBEDTLS_DIR, LITTLEFS_DIR, FATFS_DIR and
 WINC_REF_DIR: 32 before the Zephyr and ESP32 transport tests, not re-run since),
 iDisplay 14 (ssd1306_test,

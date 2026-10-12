@@ -10,6 +10,17 @@ pull request, newest first.
 ### 2026-10-12
 
 #### Added
+- A driver for ST's Teseo GNSS modules, `isensor/teseo`: `teseo<TTransport>`
+  on any `iTransport` UART (and `xteseo` for CMSIS-RTOS2), for the
+  Teseo-VIC3DA on ST's X-NUCLEO-GNSS2A1 board and the Teseo-LIV3F. NMEA
+  through the shared `NmeaParser`; setup through ST's `$PSTM` commands
+  (`Pstm.h`): the firmware version, then NMEA message list 0 read back
+  (`$PSTMGETPAR,1201`/`1228`) and written only if it differs
+  (`$PSTMCFGMSGL`, `$PSTMSAVEPAR`, `$PSTMSRR`, read back again), at most one
+  save to the module's flash per attach. Commands and replies from ST's
+  X-CUBE-GNSS1 package. Tested in `teseo_test` (87 checks, a simulated module
+  with flash and RAM settings, reboots, refusals and lost replies). Not run
+  on a module.
 - `tools/saleae/saleae_log.py --rtc-edge`: from a Saleae capture of an RTC's
   SQW, its I2C bus and a GPS PPS while the seconds register is read quickly,
   finds which SQW edge the seconds tick on and how long after it (each tick

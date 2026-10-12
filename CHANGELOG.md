@@ -48,6 +48,13 @@ pull request, newest first.
   are answered, so it can't be used to amplify. Tested in `NtpServer_test`,
   with the repository's `SntpClient` as the client ([#34](https://github.com/cgriffis46/Claude-iTransport/pull/34)).
 
+#### Removed
+- The "CIP facts" section of `CLAUDE.md` (notes taken from ODVA's CIP
+  and CIP Safety specifications). It stays in the private PLCTransport and
+  safeTransport repositories; this public one now only points there. Older
+  versions of the file are still in this repository's history
+  ([#36](https://github.com/cgriffis46/Claude-iTransport/pull/36)).
+
 ### 2026-10-11
 
 #### Added

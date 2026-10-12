@@ -214,6 +214,32 @@ void normalRun(const char* name) {
 	n = run(rtc, chip, 2650, 3000, &t);
 	check(n == 3 && same(t, makeTime(2026, 10, 11, 13, 45, 33)), "keeps time: 13:45:33 at the read 3 s after the write");
 	check(chip.countReg(7) == 1, "control register written once");
+
+	// Battery-backed RAM
+	uint8_t ram[56];
+	check(!rtc.getRam(ram) && rtc.ramReadStatus() == ds1307_set_status_t::None, "no RAM before a readRam()");
+	const uint8_t data[8] = {0xA5, 1, 2, 3, 4, 5, 6, 0x5A};
+	check(rtc.writeRam(4, data, 8) && rtc.ramWriteStatus() == ds1307_set_status_t::Pending, "writeRam(4, 8 bytes) queued");
+	rtc.readRam();
+	run(rtc, chip, 5650, 150);
+	check(rtc.ramWriteStatus() == ds1307_set_status_t::Done && chip.reg[0x0C] == 0xA5 && chip.reg[0x13] == 0x5A
+		&& chip.reg[0x0B] == 0 && chip.reg[0x14] == 0, "written at 0x0C..0x13, nothing either side");
+	check(rtc.ramReadStatus() == ds1307_set_status_t::Done && rtc.getRam(ram), "read back after the write");
+	bool same8 = true;
+	for (int i = 0; i < 8; ++i) if (ram[4 + i] != data[i]) same8 = false;
+	check(same8 && ram[0] == 0 && ram[55] == 0, "getRam() holds all 56 bytes, the write among them");
+	uint8_t big[33] = {0};
+	check(!rtc.writeRam(0, big, 33) && !rtc.writeRam(50, big, 7) && !rtc.writeRam(56, big, 1) && !rtc.writeRam(0, big, 0)
+		&& rtc.ramWriteStatus() == ds1307_set_status_t::Done, "over 32 bytes, past 0x3F or empty: refused, nothing queued");
+	check(rtc.writeRam(24, big, 32), "32 bytes ending at 0x3F taken");
+
+	// A setTime() and a writeRam() together: the time goes first.
+	chip.writes.clear();
+	check(rtc.setTime(makeTime(2026, 10, 12, 1, 2, 3)), "setTime() with a RAM write waiting");
+	run(rtc, chip, 5800, 150);
+	check(chip.writes.size() == 7 + 32 && chip.writes[0].first == 0 && chip.writes[7].first == 0x08 + 24,
+		"time written before the RAM");
+	check(rtc.setStatus() == ds1307_set_status_t::Done && rtc.ramWriteStatus() == ds1307_set_status_t::Done, "both done");
 }
 
 int main() {
@@ -333,6 +359,28 @@ int main() {
 		run(rtc, chip, 1220, 3000);
 		check(chip.timeWrites == 0 && rtc.setStatus() == ds1307_set_status_t::Failed,
 			"and dropped, not written late after the back-off");
+	}
+
+	std::printf("RAM requests while the bus is stuck\n");
+	{
+		MockChip chip;
+		ds1307<MockBus> rtc(ds1307_param_t(), chip);
+		run(rtc, chip, 0, 200);
+		chip.stuck = true;
+		const uint8_t b[2] = {1, 2};
+		rtc.writeRam(0, b, 2);
+		rtc.readRam();
+		run(rtc, chip, 200, 1000);
+		uint8_t ram[56];
+		check(rtc.ramWriteStatus() == ds1307_set_status_t::Failed && rtc.ramReadStatus() == ds1307_set_status_t::Failed
+			&& !rtc.getRam(ram), "both reported as failed");
+		const int tries = chip.countReg(0x08);		// the stuck write itself reached the mock chip
+		chip.stuck = false;
+		run(rtc, chip, 1200, 3000);
+		check(chip.countReg(0x08) == tries && rtc.ramWriteStatus() == ds1307_set_status_t::Failed, "and not retried");
+		rtc.readRam();
+		run(rtc, chip, 4200, 150);
+		check(rtc.getRam(ram), "a new readRam() works once the bus is back");
 	}
 
 	std::printf("transport that cannot start a transfer\n");

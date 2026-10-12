@@ -213,7 +213,9 @@ GNSS receivers on a UART (`iTransport`): `nmea/` holds what they share,
   started by itself. 12 hour mode is read. Junk BCD or an impossible date
   reports no time. Weekday from the date (0 Sunday), written 1..7. Date
   helpers `ds1307_weekday/valid/to_unix/from_unix` (2000..2099, Hinnant's
-  civil algorithms; the test checks them by counting days). No NVRAM.
+  civil algorithms; the test checks them by counting days). RAM (0x08..0x3F):
+  `readRam()` reads all 56 bytes, `writeRam()` up to 32 (kMaxWriteLen);
+  a time set goes first, then a RAM write, then a RAM read.
   `xds1307` sleeps with osDelay (at most 100 ms). Registers and START
   latching from the DS1307 datasheet (Maxim 19-5215); not run on a chip.
 

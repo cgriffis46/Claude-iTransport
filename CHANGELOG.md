@@ -15,8 +15,9 @@ pull request, newest first.
   over any `ISensorTransport`, so it shares an I2C bus and its mutex with
   the other drivers. Reads the time once per `period_ms` in one transfer,
   `setTime()` in one write with read-back, `running()` (CH bit), the
-  SQW/OUT pin, 12 hour mode read, and date helpers to and from Unix time.
-  Tested in `ds1307_test` (a simulated chip behind a bare transport and
+  SQW/OUT pin, 12 hour mode read, date helpers to and from Unix time, and
+  the 56 bytes of battery-backed RAM (`readRam()`/`getRam()`, `writeRam()`
+  up to 32 bytes, each with a status). Tested in `ds1307_test` (a simulated chip behind a bare transport and
   the real `I2CTransport`) ([#34](https://github.com/cgriffis46/Claude-iTransport/pull/34)).
 - A UDP responder in the W5500 driver: with `w5500_param_t::responder` and
   `responderPort` set, the socket below the service socket (6; 7 without

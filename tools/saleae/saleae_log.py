@@ -15,6 +15,23 @@ the board), and merges in the pin edges, in time order:
     python3 saleae_log.py --serial serial.csv [--digital digital.csv]
         [--pins "0=bus-irq,1=transfer,2=state,3=fault"] [--faults]
 
+--rtc-edge finds where a real-time clock's seconds tick against its 1 Hz
+square wave (DS1307 SQW/OUT, DS3231 SQW/INT), and where that square wave
+sits against a GPS's PPS. Capture SQW, SCL/SDA (the I2C analyser) and the
+PPS while the firmware reads the seconds register quickly (the GPS clock
+example's probe mode: every 20 ms), export the I2C table and the digital
+channels as CSV, then:
+
+    python3 saleae_log.py --rtc-edge --i2c i2c.csv --digital digital.csv
+        --sqw 0 [--pps 3] [--address 0x68] [--register 0x00]
+
+Each read of the seconds register is taken at its last START (the clock
+copies its counters to the registers it is read from on a START); two
+reads a second apart bracket the tick. The windows are put against the
+nearest falling and the nearest rising SQW edge and intersected: the
+polarity whose intersection is non-empty and near zero is the one the
+seconds follow, to within the read interval.
+
 Formats read (from Saleae's documentation as remembered, not checked
 against a real export yet: send one and the parser will be fixed to it):
   - Logic 2 analyser table: a header with "start_time" (or "Time")
@@ -26,6 +43,10 @@ against a real export yet: send one and the parser will be fixed to it):
   - Digital export: "Time [s],<channel>,<channel>..." with 0/1 values,
     one row per change.
 A row whose error column is not empty is reported as a framing error.
+  - I2C, Logic 2: "name,type,start_time,duration,ack,address,read,data",
+    rows of type start/address/data/stop; Logic 1: "Time [s],Packet ID,
+    Address,Data,Read/Write,ACK/NAK", one row per byte. Addresses 7-bit or
+    8-bit (0x68 or 0xD0/0xD1).
 """
 
 import argparse
@@ -126,6 +147,192 @@ def read_digital(path):
     return out
 
 
+def _hexint(text):
+    t = text.strip().strip("'\"")
+    if t == "":
+        return None
+    try:
+        return int(t, 16) if t.lower().startswith("0x") else int(t)
+    except ValueError:
+        return None
+
+
+def read_i2c(path):
+    """[(start_time_s, address7, is_read, [data bytes])], one per START
+    (a repeated START begins a new one), from an I2C analyser export."""
+    with open(path, newline="") as f:
+        rows = list(csv.reader(f))
+    if not rows:
+        return []
+    header = rows[0]
+    out = []
+    ty = _find(header, "type")
+    if ty is not None:
+        # Logic 2: a row per event
+        ti = _find(header, "start_time", "time")
+        ai, ri, di = _find(header, "address"), _find(header, "read"), _find(header, "data")
+        cur = None
+        for r in rows[1:]:
+            if len(r) <= ty:
+                continue
+            kind = r[ty].strip().strip('"').lower()
+            if kind == "start":
+                cur = [float(r[ti]), None, False, []]
+                out.append(cur)
+            elif kind == "address" and cur is not None:
+                a = _hexint(r[ai]) if ai is not None and ai < len(r) else None
+                rd = r[ri].strip().lower() in ("true", "1", "read", "r") if ri is not None and ri < len(r) else False
+                if a is not None and a > 0x7F:   # 8-bit form
+                    rd = rd or bool(a & 1)
+                    a >>= 1
+                cur[1], cur[2] = a, rd
+            elif kind == "data" and cur is not None:
+                b = _hexint(r[di]) if di is not None and di < len(r) else None
+                if b is not None:
+                    cur[3].append(b & 0xFF)
+            elif kind == "stop":
+                cur = None
+    else:
+        # Logic 1: a row per byte, grouped by packet ID and direction
+        ti = _find(header, "time [s]", "time")
+        pi, ai, di, wi = _find(header, "packet id"), _find(header, "address"), _find(header, "data"), _find(header, "read/write")
+        if ti is None or ai is None or di is None:
+            raise ValueError(f"{path}: not an I2C export, header {header}")
+        key = None
+        for r in rows[1:]:
+            if len(r) <= max(ti, ai, di):
+                continue
+            a = _hexint(r[ai])
+            rd = wi is not None and wi < len(r) and r[wi].strip().lower().startswith("r")
+            if a is not None and a > 0x7F:
+                rd = rd or bool(a & 1)
+                a >>= 1
+            k = (r[pi] if pi is not None else None, a, rd)
+            b = _hexint(r[di])
+            if k != key:
+                out.append([float(r[ti]), a, rd, []])
+                key = k
+            if b is not None:
+                out[-1][3].append(b & 0xFF)
+    return [tuple(x) for x in out if x[1] is not None]
+
+
+# ---- where an RTC's seconds tick ----
+
+def bcd(v):
+    return (v >> 4) * 10 + (v & 0x0F)
+
+
+def seconds_reads(segments, address=0x68, register=0x00):
+    """[(time_s, seconds)]: each read of `register` (pointer written first),
+    timed at the read's START."""
+    out = []
+    prev = None
+    for seg in segments:
+        t, a, rd, data = seg
+        if a == address and rd and data and prev is not None:
+            pa, prd, pdata = prev[1], prev[2], prev[3]
+            if pa == address and not prd and pdata[:1] == [register]:
+                out.append((t, bcd(data[0] & 0x7F)))
+        prev = seg
+    return out
+
+
+def tick_windows(reads):
+    """[(after_s, by_s)]: the seconds ticked after one read and by the next."""
+    out = []
+    for (t1, s1), (t2, s2) in zip(reads, reads[1:]):
+        if s2 == (s1 + 1) % 60 and t2 - t1 < 0.5:
+            out.append((t1, t2))
+    return out
+
+
+def edges(digital, channel, level):
+    """Times of edges to `level` (0 falling, 1 rising) on a channel."""
+    names = {c for _, c, _ in digital}
+    ch = None
+    for c in names:
+        if c == str(channel) or re.search(r"(?:^|\D)" + re.escape(str(channel)) + r"$", c):
+            ch = c
+    return [t for t, c, lv in digital if c == ch and lv == level]
+
+
+def _nearest(ts, t):
+    best = None
+    for e in ts:
+        if best is None or abs(e - t) < abs(best - t):
+            best = e
+    return best
+
+
+def against(windows, edge_times):
+    """(lo, hi, n): every window put against the edge nearest it,
+    intersected. lo > hi: the windows disagree (not this edge)."""
+    lo, hi, n = -1e9, 1e9, 0
+    for a, b in windows:
+        e = _nearest(edge_times, (a + b) / 2)
+        if e is None or abs((a + b) / 2 - e) > 0.75:
+            continue
+        lo, hi, n = max(lo, a - e), min(hi, b - e), n + 1
+    return lo, hi, n
+
+
+def fit(xs, ys):
+    """Least squares slope and intercept."""
+    n = len(xs)
+    mx, my = sum(xs) / n, sum(ys) / n
+    sxx = sum((x - mx) ** 2 for x in xs)
+    sxy = sum((x - mx) * (y - my) for x, y in zip(xs, ys))
+    k = sxy / sxx if sxx else 0.0
+    return k, my - k * mx
+
+
+def rtc_edge_report(segments, digital, sqw, pps=None, address=0x68, register=0x00):
+    out = []
+    reads = seconds_reads(segments, address, register)
+    windows = tick_windows(reads)
+    out.append(f"{len(reads)} reads of register 0x{register:02X} at 0x{address:02X}, {len(windows)} ticks bracketed")
+    if reads:
+        gaps = [b - a for (a, _), (b, _) in zip(reads, reads[1:])]
+        if gaps:
+            out.append(f"read interval: median {sorted(gaps)[len(gaps) // 2] * 1e3:.1f} ms, longest {max(gaps) * 1e3:.1f} ms")
+    fall, rise = edges(digital, sqw, 0), edges(digital, sqw, 1)
+    out.append(f"SQW: {len(fall)} falling, {len(rise)} rising edges")
+    verdict = []
+    for name, ts in (("falling", fall), ("rising", rise)):
+        lo, hi, n = against(windows, ts)
+        if n == 0:
+            out.append(f"{name}: no tick near one of these edges")
+        elif lo > hi:
+            out.append(f"{name}: the {n} windows disagree (lo {lo * 1e3:+.1f} ms > hi {hi * 1e3:+.1f} ms): not this edge")
+        else:
+            out.append(f"{name}: the seconds tick between {lo * 1e3:+.2f} and {hi * 1e3:+.2f} ms of the edge ({n} ticks)")
+            verdict.append((max(abs(lo), abs(hi)), name, lo, hi))
+    if verdict:
+        verdict.sort()
+        _, name, lo, hi = verdict[0]
+        out.append(f"=> the seconds follow the {name} edge of SQW, {lo * 1e3:+.2f} .. {hi * 1e3:+.2f} ms after it")
+    else:
+        out.append("=> undecided: capture longer, or read faster")
+    if pps is not None:
+        p = edges(digital, pps, 1)
+        pairs = []
+        for f in fall:
+            e = _nearest(p, f)
+            if e is not None and abs(f - e) < 0.5:
+                pairs.append((e, f - e))
+        if len(pairs) >= 2:
+            k, c = fit([a for a, _ in pairs], [d for _, d in pairs])
+            out.append(f"SQW falling edge against PPS: {pairs[0][1] * 1e3:+.3f} ms at the start, "
+                       f"{pairs[-1][1] * 1e3:+.3f} ms at the end; drift {-k * 1e6:+.2f} ppm "
+                       f"(positive: the RTC runs fast) over {pairs[-1][0] - pairs[0][0]:.0f} s")
+        elif p:
+            out.append("PPS: too few edges paired with SQW")
+        else:
+            out.append("PPS: no rising edges on that channel")
+    return out
+
+
 # ---- making lines ----
 
 LINE = re.compile(r"^(\d+) (\d+) (\S+) (\S+)((?: -?\d+)*)$")
@@ -213,11 +420,26 @@ FAULTS = {
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--serial", required=True, help="the Async Serial analyser's CSV export")
+    ap.add_argument("--serial", help="the Async Serial analyser's CSV export")
     ap.add_argument("--digital", help="the digital channels' CSV export (the debug pins)")
     ap.add_argument("--pins", help='names for the channels, e.g. "0=bus-irq,1=transfer,2=state,3=fault"')
     ap.add_argument("--faults", action="store_true", help="only the faults (and dropped lines)")
+    ap.add_argument("--rtc-edge", action="store_true", help="where an RTC's seconds tick against its SQW (see above)")
+    ap.add_argument("--i2c", help="the I2C analyser's CSV export (--rtc-edge)")
+    ap.add_argument("--sqw", help="the SQW channel (--rtc-edge)")
+    ap.add_argument("--pps", help="the GPS PPS channel (--rtc-edge, optional)")
+    ap.add_argument("--address", default="0x68", help="the RTC's 7-bit I2C address (0x68)")
+    ap.add_argument("--register", default="0x00", help="its seconds register (0x00)")
     a = ap.parse_args(argv)
+    if a.rtc_edge:
+        if not (a.i2c and a.digital and a.sqw is not None):
+            ap.error("--rtc-edge needs --i2c, --digital and --sqw")
+        for line in rtc_edge_report(read_i2c(a.i2c), read_digital(a.digital), a.sqw, a.pps,
+                                    int(a.address, 0), int(a.register, 0)):
+            print(line)
+        return 0
+    if not a.serial:
+        ap.error("--serial is needed (or --rtc-edge)")
     serial = read_serial(a.serial)
     digital = read_digital(a.digital) if a.digital else []
     for line in timeline(serial, digital, pin_names(a.pins, digital), a.faults):

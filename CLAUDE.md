@@ -592,6 +592,9 @@ exports; `tools/saleae/saleae_log.py` turns them into a timeline.
   --pins "0=bus-irq,1=transfer,2=state,3=fault"`. The CSV formats it
   reads are from memory of Saleae's documentation: check them against
   the first real export.
+- `saleae_log.py --rtc-edge --i2c i.csv --digital d.csv --sqw 0 --pps 3`:
+  which SQW edge an RTC's seconds tick on (from fast reads of register 0,
+  each taken at its last START), and the SQW against the PPS.
 - Tests: `itransport/test/debug_log_test.cpp` (level 3, with
   `debug_log_off.cpp` at 0) and `tools/saleae/test_saleae_log.py`
   (made-up exports).
@@ -659,7 +662,7 @@ davis_rfm69_test, xdavis_rfm69_test, aes_cmac_test, rfm95_test,
 lorawan_frame_test, lorawan_mac_test, meshcore_crypto_test,
 meshcore_packet_test, meshcore_node_test, sx126x_test, sx126x_pico_test
 and itransport's 11), all passing,
-at ITRANSPORT_DEBUG 0 and 3. `python3 tools/saleae/test_saleae_log.py`: 5. Each test file also
+at ITRANSPORT_DEBUG 0 and 3. `python3 tools/saleae/test_saleae_log.py`: 9. Each test file also
 has a one-line `g++` build command in its header.
 
 `SENSOR_FW_HARDWARE` is `STM32` (default; needs `CMSIS_RTOS_INCLUDE_DIR`,

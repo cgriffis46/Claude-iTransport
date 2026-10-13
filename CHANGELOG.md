@@ -29,6 +29,16 @@ pull request, newest first.
   readings and settings. Not run on a chip
   ([#38](https://github.com/cgriffis46/Claude-iTransport/pull/38)).
 
+#### Changed
+- `isensor/bno085`: the BNO085's `xBNO085` (UART bytes into a FreeRTOS
+  stream buffer, SHTP frames cut on 0x7E with 0x7D escapes and queued),
+  moved here from cgriffis46/safeTransport, where it didn't belong. Code
+  unchanged. New: its CMake target (`bno085_sensor`, built with
+  `FREERTOS_INCLUDE_DIRS`) and `xbno085_test` (23 checks: framing,
+  escapes, noise, oversize frames, a full queue and stream buffer, the
+  framer task) on a FreeRTOS stand-in. Compiled as C++14 for Cortex-M4F
+  against FreeRTOS 10.3.1's headers. Still a scaffold: no report parsing.
+
 ### 2026-10-12
 
 #### Added

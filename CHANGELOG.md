@@ -26,7 +26,8 @@ pull request, newest first.
   `I2CTransport` and `SPITransport`) and, with `-DBME68X_DIR`, in
   `bme680_ref_int_test`/`bme680_ref_float_test`, which run Bosch's API and
   the driver against the same simulated chip for 2000 random calibrations,
-  readings and settings. Not run on a chip.
+  readings and settings. Not run on a chip
+  ([#38](https://github.com/cgriffis46/Claude-iTransport/pull/38)).
 
 ### 2026-10-12
 

@@ -5,7 +5,7 @@
 # Every module has the same shape:
 #   {inc,src,lib}              platform-independent code
 #   hw/<platform>/{inc,src}    freertos, linux
-#   <sensor>/                  aht20/, bme280/, bmp280/, DS18B20/, HMC6352/,
+#   <sensor>/                  aht20/, bme280/, bme680/, bmp280/, DS18B20/, HMC6352/,
 #                              htu21df/, lps35hw/, lsm303dlhc/, mmc56x3/,
 #                              mpl3115a2/, PM25/, sht31/, si7021/: class
 #                              templates, the class in inc/,
@@ -171,7 +171,7 @@ endif()
 # --- Sensor drivers --------------------------------------------------------
 # One folder each, with its own CMakeLists.txt defining <name>_sensor.
 foreach(sensor_dir
-        aht20 bme280 bmp280 ds1307 DS18B20 HMC6352 htu21df
+        aht20 bme280 bme680 bmp280 ds1307 DS18B20 HMC6352 htu21df
         lps35hw lsm303dlhc mmc56x3 mpl3115a2 PM25 sht31 si7021
         nmea ublox_gps mtk3339 teseo)
     add_subdirectory(${sensor_dir})

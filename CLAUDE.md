@@ -149,7 +149,7 @@ arduino, linux, rp2040, zephyr and esp32. Sources use flat `#include "Foo.h"`; e
   `IDF_PYTHON_CHECK_CONSTRAINTS=no` and `IDF_COMPONENT_MANAGER=0`).
 
 ### isensor drivers
-`aht20 bme280 bmp280 ds1307 DS18B20 HMC6352 htu21df lps35hw lsm303dlhc mmc56x3
+`aht20 bme280 bme680 bmp280 ds1307 DS18B20 HMC6352 htu21df lps35hw lsm303dlhc mmc56x3
 mpl3115a2 PM25 sht31 si7021 ublox_gps mtk3339 teseo`, plus `nmea` (what the
 GNSS drivers share), `SensorBase`/`BMP280Sensor` (the older style) and
 `SensorStateMachine`.
@@ -233,6 +233,34 @@ GNSS receivers on a UART (`iTransport`): `nmea/` holds what they share,
   a time set goes first, then a RAM write, then a RAM read.
   `xds1307` sleeps with osDelay (at most 100 ms). Registers and START
   latching from the DS1307 datasheet (Maxim 19-5215); not run on a chip.
+- `bme680<TTransport>` (Bosch BME680, and the BME688 in forced mode; I2C
+  0x76/0x77 or 4-wire SPI): `bme680_param_t::bus` says which, since over
+  SPI the registers sit in two pages of 128 (status 0x73 bit 4 set for
+  0x00-0x7F); register numbers are the I2C ones either way, a page is
+  changed (read, then written, as Bosch does) only when an access needs
+  the other one. Start: chip ID 0x61 (before anything is written), soft
+  reset, 10 ms, ID again, variant (0 BME680, 1 BME688; else refused), 42
+  calibration bytes, control registers 0x70-0x75 read once so their spare
+  bits are kept; then ctrl_hum, config, ctrl_meas, res_heat_0, gas_wait_0,
+  ctrl_gas_0/1 (heater set-point 0, Bosch's ODR_NONE bit). Each period
+  (start to start; the first at once): ctrl_meas forced, sleep Bosch's
+  measurement time + the decoded heater time, read field 0 (17 bytes)
+  until new_data. Gas resistance only when gas_valid and heat_stab, else
+  NAN with the flags. Heater value for `ambient_c` once (Bosch's integer
+  formula moves at most a step over -40..85 C). Temperature never skipped.
+  Everything from Bosch's BME68x Sensor API v4.4.8 (BSD-3), not the
+  datasheet; its integer compensation kept expression for expression,
+  except: shifts of negatives as multiplications, the pressure cube in 64
+  bits (Bosch's overflows and reads 2048 Pa low from ~107 kPa with
+  par_p10 30), the BME688 gas in 64 bits (Bosch's integer one has 100 ohm
+  steps). `bme680_test` (a simulated chip, `test/SimBme680.h`, over a bare
+  transport, the real I2CTransport and SPITransport) and, with
+  `-DBME68X_DIR=<BME68x_SensorAPI>`, `bme680_ref_int_test`/`_float_test`:
+  Bosch's API and the driver on the same simulated chip, 2000 random
+  calibrations/readings/settings, bit-exact against its integer build.
+  ~3.5 KB code (M4F, -Os), 192 bytes RAM over the transport. No parallel
+  or sequential mode (BME688 heater profiles), 3-wire SPI or self test;
+  not run on a chip.
 
 ### iDisplay
 - `display_core` (`inc/`, `src/`): `iTextSurface` (character cells and
@@ -672,8 +700,8 @@ cmake -S iRadio -B build -DSENSOR_FW_HARDWARE=HOST \
       -DITRANSPORT_BUILD_WIRINGPI=OFF -DSENSOR_FW_BUILD_TESTS=ON   # davis, rfm95, sx126x, aes_cmac, lorawan, meshcore tests
 ```
 
-Last known results: isensor 29 tests (its 17 drivers plus nmea_parser_test, plus itransport's
-11), iTransport 11, iNetTransport 29 without the optional source
+Last known results: isensor 30 tests (its 18 drivers plus nmea_parser_test, plus itransport's
+11; 32 with BME68X_DIR), iTransport 11, iNetTransport 29 without the optional source
 trees (34 with LWIP_DIR, MBEDTLS_DIR, LITTLEFS_DIR, FATFS_DIR and
 WINC_REF_DIR: 32 before the Zephyr and ESP32 transport tests, not re-run since),
 iDisplay 14 (ssd1306_test,
@@ -862,6 +890,8 @@ STM32L432KC (L4).
     timestamp-echoed, authenticated protocol, contactor feedback
     monitoring (`ContactorOutput`) and the protocol over UDP
     (`UdpSafetyLink`).
+36. A BME680/BME688 gas sensor driver (`isensor/bme680`), checked against
+    Bosch's own API run on the same simulated chip.
 
 ## Open items
 
@@ -895,6 +925,8 @@ STM32L432KC (L4).
   against u-blox's own documents. No baud rate change (CFG-PRT /
   CFG-UART1-BAUDRATE), no UBX-NAV-PVT, no other makers' setup commands
   (Quectel).
+- `bme680`: not run against a chip; Bosch's datasheet not read (its
+  API is the reference). Bosch's BSEC (IAQ) is closed source and not used.
 - `teseo`: not run against a module; `$PSTMSETPAR`'s value format and
   whether `$PSTMSRR` is needed after a save are unverified (ST's GetPos
   does it). No fix rate, PPS, dead reckoning, odometer or baud settings.

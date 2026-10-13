@@ -7,6 +7,27 @@ pull request, newest first.
 
 ## Unreleased
 
+### 2026-10-13
+
+#### Added
+- A Bosch BME680 gas, pressure, temperature and humidity sensor driver,
+  `isensor/bme680`: `bme680<TTransport>` on `SensorStateMachine` (and
+  `xbme680` for CMSIS-RTOS2), non-blocking over any `ISensorTransport`, on
+  I2C or 4-wire SPI (the driver switches the chip's SPI register pages).
+  Forced mode with heater set-point 0 (temperature up to 400 C, 1 to
+  4032 ms); the BME688 works too in that mode (its variant is read and its
+  gas formula used). Gas resistance only when the chip flags it valid and
+  the heater stable. Registers, calibration and the integer compensation
+  from Bosch's BME68x Sensor API v4.4.8, with three changes: no shifts of
+  negative values, the pressure's cubic term in 64 bits (Bosch's integer
+  build overflows there and reads 2048 Pa low from about 107 kPa), and the
+  BME688's gas resistance in 64 bits (no 100 ohm steps). Tested in
+  `bme680_test` (a simulated chip behind a bare transport and the real
+  `I2CTransport` and `SPITransport`) and, with `-DBME68X_DIR`, in
+  `bme680_ref_int_test`/`bme680_ref_float_test`, which run Bosch's API and
+  the driver against the same simulated chip for 2000 random calibrations,
+  readings and settings. Not run on a chip.
+
 ### 2026-10-12
 
 #### Added

@@ -149,7 +149,7 @@ arduino, linux, rp2040, zephyr and esp32. Sources use flat `#include "Foo.h"`; e
   `IDF_PYTHON_CHECK_CONSTRAINTS=no` and `IDF_COMPONENT_MANAGER=0`).
 
 ### isensor drivers
-`aht20 bme280 bme680 bmp280 ds1307 DS18B20 HMC6352 htu21df lps35hw lsm303dlhc mmc56x3
+`aht20 bme280 bme680 bmp280 bno085 ds1307 DS18B20 HMC6352 htu21df lps35hw lsm303dlhc mmc56x3
 mpl3115a2 PM25 sht31 si7021 ublox_gps mtk3339 teseo`, plus `nmea` (what the
 GNSS drivers share), `SensorBase`/`BMP280Sensor` (the older style) and
 `SensorStateMachine`.
@@ -261,6 +261,20 @@ GNSS receivers on a UART (`iTransport`): `nmea/` holds what they share,
   ~3.5 KB code (M4F, -Os), 192 bytes RAM over the transport. No parallel
   or sequential mode (BME688 heater profiles), 3-wire SPI or self test;
   not run on a chip.
+- `bno085/xBNO085` (moved from safeTransport, 2026-10-13): the BNO085
+  IMU's UART side, a scaffold on native FreeRTOS like `xdavis_rfm69`. Bytes
+  from the `iTransport` sink go into a stream buffer (from the interrupt);
+  a framer task (`startFrameAssemblerTask()`, loop body
+  `processAvailableBytes()`) cuts them into frames on 0x7E with 0x7D
+  escapes (XOR 0x20) and queues each `ShtpFrame` (300 bytes at most;
+  longer ones dropped, not cut; a full queue drops) for `dequeueFrame()`.
+  No SHTP header, channel or report parsing, no checks, nothing sent yet;
+  the framing is general knowledge of BNO08x UART-SHTP, not checked
+  against CEVA's document. Not a `SensorStateMachine` driver. Library
+  `bno085_sensor` only with `FREERTOS_INCLUDE_DIRS`; `xbno085_test` (23
+  checks) runs it on a single threaded FreeRTOS stand-in
+  (`bno085/test/stub/`). Compiled for Cortex-M4F against FreeRTOS 10.3.1's
+  headers; not in the STM32 static libraries; not run on a chip.
 
 ### iDisplay
 - `display_core` (`inc/`, `src/`): `iTextSurface` (character cells and
@@ -700,8 +714,8 @@ cmake -S iRadio -B build -DSENSOR_FW_HARDWARE=HOST \
       -DITRANSPORT_BUILD_WIRINGPI=OFF -DSENSOR_FW_BUILD_TESTS=ON   # davis, rfm95, sx126x, aes_cmac, lorawan, meshcore tests
 ```
 
-Last known results: isensor 30 tests (its 18 drivers plus nmea_parser_test, plus itransport's
-11; 32 with BME68X_DIR), iTransport 11, iNetTransport 29 without the optional source
+Last known results: isensor 31 tests (its 19 drivers plus nmea_parser_test, plus itransport's
+11; 33 with BME68X_DIR), iTransport 11, iNetTransport 29 without the optional source
 trees (34 with LWIP_DIR, MBEDTLS_DIR, LITTLEFS_DIR, FATFS_DIR and
 WINC_REF_DIR: 32 before the Zephyr and ESP32 transport tests, not re-run since),
 iDisplay 14 (ssd1306_test,
@@ -930,6 +944,8 @@ STM32L432KC (L4).
 - `teseo`: not run against a module; `$PSTMSETPAR`'s value format and
   whether `$PSTMSRR` is needed after a save are unverified (ST's GetPos
   does it). No fix rate, PPS, dead reckoning, odometer or baud settings.
+- `bno085`: a scaffold only: no SHTP reports (rotation vector, etc.),
+  no commands, no `pBNO085` for Linux.
 - `mtk3339`: not run against a module. No baud rate change (PMTK251),
   no LOCUS logging, standby or firmware query (PMTK605).
 - The STM32CubeIDE projects were checked with arm-none-eabi-gcc using

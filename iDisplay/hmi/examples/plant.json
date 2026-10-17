@@ -1,0 +1,56 @@
+{
+  "name": "plant",
+  "display": {"type": "hd44780", "cols": 20, "rows": 4},
+  "refreshMs": 500,
+  "samples": {
+    "sys.time": 67530,
+    "tank.level": 72.46,
+    "tank.temp": 18.25,
+    "pump1.run": true,
+    "pump1.speed": 1480,
+    "pump1.amps": 6.3,
+    "pump2.run": false,
+    "pump2.speed": 0,
+    "pump2.amps": 0,
+    "line.pressure": -0.04,
+    "alarm.count": 2,
+    "alarm.high": false
+  },
+  "screens": [
+    {"id": "home",
+     "keys": {"down": "pumps", "enter": "pumps", "right": "alarms"},
+     "items": [
+       {"at": [0, 0], "text": "Tank"},
+       {"at": [15, 0], "time": "sys.time", "format": "hhmm"},
+       {"at": [0, 1], "text": "Level"},
+       {"at": [8, 1], "value": "tank.level", "width": 5, "decimals": 1, "unit": " %"},
+       {"at": [0, 2], "text": "Temp"},
+       {"at": [8, 2], "value": "tank.temp", "width": 5, "decimals": 1, "unit": "°C"},
+       {"at": [0, 3], "text": "Press"},
+       {"at": [8, 3], "value": "line.pressure", "width": 5, "decimals": 2, "unit": " bar"}
+     ]},
+    {"id": "pumps",
+     "keys": {"up": "home", "back": "home", "down": "alarms"},
+     "items": [
+       {"at": [0, 0], "text": "Pump  State  rpm   A"},
+       {"at": [0, 1], "text": "1"},
+       {"at": [6, 1], "state": "pump1.run", "on": "RUN", "off": "STOP"},
+       {"at": [11, 1], "value": "pump1.speed", "width": 5},
+       {"at": [16, 1], "value": "pump1.amps", "width": 4, "decimals": 1},
+       {"at": [0, 2], "text": "2"},
+       {"at": [6, 2], "state": "pump2.run", "on": "RUN", "off": "STOP"},
+       {"at": [11, 2], "value": "pump2.speed", "width": 5},
+       {"at": [16, 2], "value": "pump2.amps", "width": 4, "decimals": 1}
+     ]},
+    {"id": "alarms",
+     "keys": {"up": "pumps", "back": "home", "left": "home"},
+     "items": [
+       {"at": [0, 0], "text": "Alarms"},
+       {"at": [12, 0], "time": "sys.time", "format": "hhmmss"},
+       {"at": [0, 1], "text": "Active"},
+       {"at": [8, 1], "value": "alarm.count", "width": 3, "align": "left"},
+       {"at": [0, 2], "text": "High level"},
+       {"at": [12, 2], "state": "alarm.high", "on": "ALARM", "off": "ok"}
+     ]}
+  ]
+}

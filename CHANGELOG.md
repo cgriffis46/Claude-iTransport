@@ -37,7 +37,8 @@ pull request, newest first.
   `FREERTOS_INCLUDE_DIRS`) and `xbno085_test` (23 checks: framing,
   escapes, noise, oversize frames, a full queue and stream buffer, the
   framer task) on a FreeRTOS stand-in. Compiled as C++14 for Cortex-M4F
-  against FreeRTOS 10.3.1's headers. Still a scaffold: no report parsing.
+  against FreeRTOS 10.3.1's headers. Still a scaffold: no report parsing
+  ([#39](https://github.com/cgriffis46/Claude-iTransport/pull/39)).
 
 ### 2026-10-12
 

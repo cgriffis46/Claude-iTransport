@@ -317,10 +317,28 @@ GNSS receivers on a UART (`iTransport`): `nmea/` holds what they share,
   `read(handle)`; PLCTransport's `PlcTagSource` for the tag database) and
   moves between screens on key presses. Items: text, value (width,
   decimals, unit, align; `--` unknown, `#` too long, half away from zero,
-  no `-0`), state (on/off text), time (seconds -> HH:MM[:SS]). Display
-  only for now: no editing fields. `hmi_render.js` is the same drawing
-  in JS, inlined into the page; `hmi_render_test` compares it with
-  `hmi_test --dump` (900 screens). `idisplay_add_hmi()` runs the
+  no `-0`), state (on/off text), choice (label by value), time (seconds
+  -> HH:MM[:SS]). Editable fields: a value, state or choice with
+  `"edit"` (label; value: min, max, step; optional level operator or
+  engineer). On a screen with fields Enter picks (inverse on an OLED,
+  the LCD's blinking cursor, the label on the last row, which is the
+  status line), Enter edits (PIN first for a level unless unlocked: 4
+  digits, 3 tries then 60 s lockout; PINs from `setPin()`, never the
+  JSON; `samplePins` only for preview/tests), Up/Down step (x10 after
+  ten auto-repeats), clamped to min..max, Enter asks `Write X?` (full
+  screen, `>No` picked; marker for the LCD), Yes writes through
+  `iTagSource::write()` (the value as shown, rounded to its decimals),
+  `Written`/`Refused`/`No value`/`Locked`/`Wrong PIN` messages on the
+  last row; `setAudit()` gets every write. Edit timeout and unlock
+  timeout counted in refreshes (the ticker); Home locks but keeps a
+  lockout. The generator refuses Enter in such a screen's keys, fields
+  on the last row, one-row displays, values with min/max/step that
+  don't fit their decimals or width or aren't whole steps, more than 16
+  fields. `hmi_render.js` is the same HMI in JS (drawing, keys,
+  editing, PINs, timeouts), inlined into the page, where edits change
+  the samples only (Live never writes); `hmi_render_test` compares it
+  with `hmi_test --dump` (2400 screens and 600 key scripts, inverse,
+  cursor and values written). `idisplay_add_hmi()` runs the
   generator from CMake; CubeIDE users run it by hand.
 
 ### iRadio

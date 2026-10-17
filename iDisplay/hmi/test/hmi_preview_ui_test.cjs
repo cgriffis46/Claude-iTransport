@@ -25,6 +25,7 @@ const tags = {
   'sys.time': 3600 * 7 + 5 * 60 + 9, 'tank.level': 12.04, 'tank.temp': null, 'line.pressure': 1.5,
   'pump1.run': false, 'pump1.speed': 0, 'pump1.amps': 0, 'pump2.run': true, 'pump2.speed': 1750,
   'pump2.amps': 7.25, 'alarm.count': 0,                       // alarm.high: not on the device
+  'tank.setpoint': 40, 'pump1.mode': 1, 'pump1.enable': false, 'alarm.limit': 85,
 };
 let requests = [];
 const server = http.createServer((req, res) => {
@@ -74,13 +75,53 @@ const server = http.createServer((req, res) => {
   await p.fill('input[aria-label="tank.level"]', '123456');
   check((await text()).split('\n')[1] === 'Level   ##### %     ', 'too long: #####');
 
+  // Editing, with the samples: the settings screen, the operator PIN
+  // (1111, the JSON's samplePins), three steps up, Yes.
+  const row = async (r) => (await text()).split('\n')[r];
+  const k = (name) => p.click(`button[data-key="${name}"]`);
+  await p.click('#screens .chip[data-i="3"]');
+  check((await row(0)) === 'Setpoint   75.0 %   ' && (await row(3)) === 'Enter: edit         ', 'the settings screen');
+  check(!(await p.$eval('button[data-key="enter"]', b => b.classList.contains('dead'))), 'Enter is live on a screen with fields');
+  check((await p.textContent('#pins')).includes('operator 1111'), 'the sample PINs are shown');
+  await k('enter');
+  check((await row(3)) === 'Level setpoint      ', 'Enter: the first field picked, its label on the last row');
+  if (shots) await p.screenshot({ path: path.join(shots, 'edit_pick.png'), fullPage: true });
+  await k('enter');
+  check((await row(0)) === 'PIN, operator       ', 'the PIN screen');
+  for (let i = 0; i < 4; ++i) { await k('up'); await k('enter'); }
+  check((await row(3)) === 'Edit: Level setpoint', 'the PIN taken: editing');
+  for (let i = 0; i < 3; ++i) await k('up');
+  check((await row(0)) === 'Setpoint   75.3 %   ', 'three steps of 0.1');
+  if (shots) await p.screenshot({ path: path.join(shots, 'edit_value.png'), fullPage: true });
+  await k('enter');
+  check((await row(1)) === 'Write 75.3 %?       ' && (await row(2)) === 'was 75.0 %          ', 'the question');
+  await k('down');
+  if (shots) await p.screenshot({ path: path.join(shots, 'edit_confirm.png'), fullPage: true });
+  await k('enter');
+  check((await row(3)) === 'Written             ', '"Written"');
+  check((await p.inputValue('input[aria-label="tank.setpoint"]')) === '75.3', 'the sample now holds 75.3');
+  check((await p.textContent('#status')).startsWith('Wrote tank.setpoint = 75.3 (was 75)'), 'and the page says what was written');
+  await k('back');                                              // the message
+  await k('enter');                                             // edit again (unlocked)
+  const up = await p.$('button[data-key="up"]');
+  const box = await up.boundingBox();
+  await p.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await p.mouse.down();
+  await p.waitForTimeout(1700);
+  await p.mouse.up();
+  const held = Number((await row(0)).slice(10, 15));
+  check(held >= 77.5, 'holding Up auto-repeats, ten steps at a time after ten (' + held + ')');
+  await k('back'); await k('back');
+  check((await row(3)) === 'Enter: edit         ', 'Back, Back: viewing again');
+  await p.click('#screens .chip[data-i="0"]');
+
   await p.click('#m-live');
   await p.waitForFunction(() => document.getElementById('status').textContent.startsWith('Live'));
   t = await text();
   check(t.split('\n')[0] === 'Tank           07:05' && t.split('\n')[1] === 'Level    12.0 %     ' && t.includes('Temp       --\u00b0C'),
         'Live: the device\'s values (null shows as --)');
   check((await p.textContent('#status')).includes('Not on the device: alarm.high'), 'Live: a tag the device lacks is named');
-  check(requests[0] === 'sys.time,tank.level,tank.temp,line.pressure,pump1.run,pump1.speed,pump1.amps,pump2.run,pump2.speed,pump2.amps,alarm.count,alarm.high',
+  check(requests[0] === 'sys.time,tank.level,tank.temp,line.pressure,pump1.run,pump1.speed,pump1.amps,pump2.run,pump2.speed,pump2.amps,alarm.count,alarm.high,tank.setpoint,pump1.mode,pump1.enable,alarm.limit',
         'one request for every tag of the HMI');
   await p.click('#screens .chip[data-i="2"]');
   t = await text();
@@ -92,6 +133,17 @@ const server = http.createServer((req, res) => {
   await p.click('#screens .chip[data-i="0"]');
   await p.waitForFunction(() => document.getElementById('text').textContent.split('\n')[1].includes('50.0'));
   check(true, 'a value changed on the device shows up');
+  // Live: the preview never writes to the device.
+  await p.click('#screens .chip[data-i="3"]');
+  await k('enter'); await k('enter');                         // still unlocked
+  await k('up'); await k('enter'); await k('down');
+  const writesBefore = requests.length;
+  await k('enter');
+  check((await row(3)) === 'Refused             ' && (await p.textContent('#status')).startsWith('Not written: the preview never writes'),
+        'Live: Yes is refused, and the page says why');
+  check(tags['tank.setpoint'] === 40, 'the device\'s value untouched');
+  await k('back');
+  await p.click('#screens .chip[data-i="0"]');
   await p.selectOption('#theme', 'Blue');
   if (shots) await p.screenshot({ path: path.join(shots, 'preview_live_blue.png'), fullPage: true });
 

@@ -21,8 +21,14 @@ gui/            idisplay_gui, no RTOS
                   xYesNoField, xChoiceField, xTextField   the fields an edit screen is made of
                   xTimeHHMM, xTimeHHMMSS   a time of day at a fixed place ("HH:MM", "HH:MM:SS")
                   xButton              edge debouncing (safe in an interrupt), long press, auto-repeat
-hw/freertos/    xGui (the GUI task), xGuiButton, and xGuiButtonGroup (the timer for
-                long presses and auto-repeat), CMSIS-RTOS2
+hw/freertos/    xGui (the GUI task), xGuiButton, xGuiButtonGroup (the timer for
+                long presses and auto-repeat), and xGuiTicker (a timer that posts
+                refreshes), CMSIS-RTOS2
+hmi/            idisplay_hmi: an HMI described in JSON
+                  tools/hmi_gen.py     JSON -> const tables (C++) and a browser preview page
+                  xHmi                 the HMI as one xScreen: draws the tables, keys move between screens
+                  iTagSource           where its values come from (PLCTransport: PlcTagSource)
+                  examples/plant.json  three screens on a 20x4 LCD
 ```
 
 ## How it fits together
@@ -157,6 +163,82 @@ The HD44780 driver sends only the characters that changed and the SSD1306
 only the pages, so a refresh a minute (or a second) costs a digit or two
 on the bus.
 
+## An HMI from JSON
+
+Describe the screens in JSON, and `hmi/tools/hmi_gen.py` turns them into
+constant tables for `xHmi` and a page that previews them in a browser.
+Every value comes from a tag, read by name through an `iTagSource`. For
+the PLC tag database, that is PLCTransport's `PlcTagSource`. The same JSON
+runs on a character LCD or an SSD1306, both of which are `iTextSurface`s.
+This first version shows values only: no fields that edit them yet.
+
+```json
+{
+  "name": "plant",
+  "display": {"type": "hd44780", "cols": 20, "rows": 4},
+  "refreshMs": 500,
+  "samples": {"tank.level": 72.46, "pump1.run": true, "sys.time": 67530},
+  "screens": [
+    {"id": "home", "keys": {"down": "pumps"},
+     "items": [
+       {"at": [0, 0], "text": "Tank"},
+       {"at": [15, 0], "time": "sys.time", "format": "hhmm"},
+       {"at": [0, 1], "text": "Level"},
+       {"at": [8, 1], "value": "tank.level", "width": 5, "decimals": 1, "unit": " %"}
+     ]},
+    {"id": "pumps", "keys": {"up": "home", "back": "home"},
+     "items": [
+       {"at": [0, 1], "state": "pump1.run", "on": "RUN", "off": "STOP"}
+     ]}
+  ]
+}
+```
+
+| Item | Shows |
+| --- | --- |
+| `text` | fixed text (printable ASCII and °) |
+| `value` | a tag as a number, right-aligned (or `"align": "left"`) in `width` cells, rounded to `decimals` (0-6), then `unit`. `--` if the tag is missing or not a number; `#####` if it doesn't fit |
+| `state` | `on` or `off` text: true or non-zero is on. `--` if missing |
+| `time` | a tag holding seconds (since midnight, or Unix time) as `HH:MM` or `HH:MM:SS` (`"format": "hhmmss"`) |
+
+`keys` maps `up`, `down`, `enter`, `back`, `left` and `right` to the screen
+that a press opens. The first screen is home. `display` is either
+`{"type": "hd44780", "cols": C, "rows": R}` or
+`{"type": "ssd1306", "height": 64}` (21x8 cells; 32 gives 21x4).
+
+The generator rejects anything that doesn't fit and names where it is:
+an item past the edge of the display, two items that overlap, a key that
+leads to no screen, a character the display can't show, more than 64
+tags, or an unknown key (a misspelled `"decimal"`, say).
+
+```
+python3 iDisplay/hmi/tools/hmi_gen.py plant.json --out-dir Core/Src/hmi
+```
+
+That writes the following files:
+
+- `plant_hmi.h` and `plant_hmi.cpp`: `extern const idisplay::xHmiLayout plant_hmi`, all const and kept in flash. The example's tables are about 1 KB, and `xHmi` is about 1.6 KB of code (Cortex-M4, -Os). In STM32CubeIDE, run the script when the JSON changes and compile the `.cpp` with the application. With CMake, `idisplay_add_hmi(app plant.json)` does it at build time.
+- `plant_preview.html`: the HMI drawn dot by dot with the display's 5x7 font. The JSON is embedded in the page. You can click the keys or use the arrow keys, Enter and Escape, and choose the display's colours. Values come from the JSON's `samples` (editable on the page) or, in **Live** mode, from the device's `GET /api/tags?names=...` every `refreshMs`. For Live mode, serve the page from the device: upload it through `/files.html` and open it there. A page opened from disk, or from another server, can't read the device, because the web server sends no CORS headers (it would have to allow other sites to read the tags). The address field is there for a proxy, or for a server that does allow it.
+
+On the device:
+
+```cpp
+#include "plant_hmi.h"
+#include "PlcTagSource.h"                 // PLCTransport
+
+static PlcTagSource tags(registry);       // the PLC tag database
+static xHmi hmi(plant_hmi, tags);         // the home screen
+static xGui gui(lcd, hmi);
+static xGuiTicker ticker(gui, plant_hmi.refreshMs);
+
+gui.start();
+ticker.start();                           // posts a refresh every 500 ms
+```
+
+The ticker only posts refreshes into the GUI's one-slot queue; it doesn't draw anything. A refresh that arrives while a key is waiting is dropped. On each refresh `xHmi` reads its tags and redraws, and the HD44780 and SSD1306 drivers send only the characters (or pages) that changed. A tag that isn't in the database shows as `--`, and `xHmi` looks for it again on each redraw, so tags registered after the GUI starts are picked up. `missingCount()` and `missing(i)` name the tags it can't find.
+
+How numbers are drawn (rounding half away from zero, `--`, `#`, `-0` shown as `0`) is the same on the device and in the page; a test checks the two against each other. The one difference in Live mode is that the web API sends REAL values with 6 significant digits, so a value right at a rounding boundary can come out one digit different. The device does its number formatting in `double`, which the M4's FPU doesn't do in hardware. That doesn't matter for a few dozen values a refresh.
+
 ## Character LCDs
 
 `hd44780<TTransport, COLS, ROWS>` is the same kind of driver as the SSD1306 one: an
@@ -225,7 +307,7 @@ cmake -S iDisplay -B build -DSENSOR_FW_HARDWARE=HOST -DITRANSPORT_BUILD_WIRINGPI
 cmake --build build && ctest --test-dir build
 ```
 
-There are three host tests:
+There are six host tests (plus itransport's):
 
 - **`ssd1306_test`** runs the driver against a simulated SSD1306 RAM in three ways: behind a bare `ISensorTransport`, behind the real `I2CTransport`, and over SPI with a D/C pin. It covers the power-up sequence, sending only changed pages, settings, an unplugged chip and recovery, a stuck bus, a refused bus, 128x32, rotation, the SH1106 offset, the tick rollover, and `xssd1306`'s sleeps.
 - **`hd44780_test`** runs the driver against a simulated HD44780 that only sees its pins
@@ -239,5 +321,13 @@ There are three host tests:
 - **`gui_test`** covers text and canvas drawing, the screen stack, menu scrolling and navigation, the three fields, button debouncing, long press and auto-repeat (including the tick rollover and a
   late tick), `Held`/`Repeat` in menus and fields, and `xGui` and `xGuiButtonGroup` over a simulated
   one-slot queue and timer. That last part includes dropped presses and repeats, refresh, and a failed display.
+- **`hmi_test`** draws the example HMI (`hmi/examples/plant.json`, generated at build time) through `xHmi`. It checks the three screens cell by cell, the number formatting (rounding, `-0`, NaN, too long), missing and late tags, failed reads, Unix seconds, keys through `xGui`'s queue, and `xGuiTicker`.
+- **`hmi_render_test`** (needs node) draws the example with the renderer and layout embedded in the generated preview page, with 300 sets of values from `hmi_test --dump`. It checks that all 900 screens match the device's cell for cell.
+- **`hmi_gen_test`** (Python) checks what the generator accepts and what it rejects, with each error message.
+
+`hmi/test/hmi_preview_ui_test.cjs` drives the preview page in headless
+Chromium against a stand-in for `/api/tags`. Run it with
+`NODE_PATH=$(npm root -g) node hmi/test/hmi_preview_ui_test.cjs build/hmi_plant/plant_preview.html`;
+it needs playwright.
 
 Not yet run on hardware. The SSD1306 sequence comes from the datasheet.

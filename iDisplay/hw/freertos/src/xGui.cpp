@@ -93,4 +93,16 @@ void xGuiButtonGroup::tick() {
     for (uint8_t i = 0; i < count_; ++i) buttons_[i]->onTick();
 }
 
+bool xGuiTicker::start() {
+    if (timer_ == nullptr) {
+        timer_ = osTimerNew(timerEntry, osTimerPeriodic, this, nullptr);
+        if (timer_ == nullptr) return false;
+    }
+    return osTimerStart(timer_, periodMs_) == osOK;
+}
+
+void xGuiTicker::timerEntry(void* arg) {
+    (void)static_cast<xGuiTicker*>(arg)->tick();
+}
+
 } // namespace idisplay

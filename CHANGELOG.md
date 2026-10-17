@@ -7,6 +7,40 @@ pull request, newest first.
 
 ## Unreleased
 
+### 2026-10-17
+
+#### Added
+- An HMI described in JSON, in `iDisplay/hmi`. Only display screens so far:
+  - `hmi/tools/hmi_gen.py` (Python, stdlib only) checks the JSON strictly
+    and writes const `xHmiLayout` tables (kept in flash) plus a preview
+    page.
+  - `xHmi` is an `xScreen` that draws the current screen with values read
+    by name through an `iTagSource`, and moves between screens on key
+    presses.
+  - Items: fixed text, numbers (width, decimals, unit, alignment), on/off
+    states and times.
+  - The same JSON runs on an HD44780 character LCD or an SSD1306.
+  - The generator rejects items that run off the display or overlap, keys
+    that lead nowhere, characters the LCD can't show, more than 64 tags,
+    and unknown keys.
+  - `<name>_preview.html` embeds the JSON and draws the display dot by dot
+    with the real 5x7 font. It has clickable and keyboard keys, editable
+    sample values, and a Live mode that reads the device's
+    `GET /api/tags?names=` (PLCTransport) when the page is served by it.
+  - `idisplay_add_hmi()` runs the generator from CMake.
+  - Example: `hmi/examples/plant.json`, three screens on a 20x4 LCD.
+  - Tests:
+    - `hmi_test`: the example cell by cell, formatting, missing tags, keys
+      through `xGui`.
+    - `hmi_render_test`: the page's drawing against the device's, for 900
+      screens.
+    - `hmi_gen_test`: the generator.
+    - `hmi/test/hmi_preview_ui_test.cjs`: the page in headless Chromium.
+  ([#40](https://github.com/cgriffis46/Claude-iTransport/pull/40))
+- `xGuiTicker` (iDisplay `hw/freertos`): a periodic CMSIS-RTOS2 timer that
+  posts `Refresh` to the GUI, for screens whose values nobody announces
+  ([#40](https://github.com/cgriffis46/Claude-iTransport/pull/40)).
+
 ### 2026-10-13
 
 #### Added

@@ -306,6 +306,22 @@ GNSS receivers on a UART (`iTransport`): `nmea/` holds what they share,
   events from that queue (no timer, no polling; data threads post
   `Refresh`). Screens specific to an application stay in the
   application (e.g. FeatherM0_Davis_ISS_Ethernet's weather screens).
+  `xGuiTicker`: a periodic osTimer that only posts `Refresh`.
+- `hmi/` (`idisplay_hmi`): an HMI described in JSON. `tools/hmi_gen.py`
+  (Python, stdlib only) checks it strictly (fits, no overlaps, keys lead
+  somewhere, LCD characters, at most 64 tags, unknown keys are errors)
+  and writes const `xHmiLayout` tables (flash) and `<name>_preview.html`
+  (the JSON embedded, drawn with the real Font5x7, sample or live values
+  from PLCTransport's `GET /api/tags?names=`). `xHmi` (an `xScreen`)
+  draws the current screen from an `iTagSource` (`find(name)`,
+  `read(handle)`; PLCTransport's `PlcTagSource` for the tag database) and
+  moves between screens on key presses. Items: text, value (width,
+  decimals, unit, align; `--` unknown, `#` too long, half away from zero,
+  no `-0`), state (on/off text), time (seconds -> HH:MM[:SS]). Display
+  only for now: no editing fields. `hmi_render.js` is the same drawing
+  in JS, inlined into the page; `hmi_render_test` compares it with
+  `hmi_test --dump` (900 screens). `idisplay_add_hmi()` runs the
+  generator from CMake; CubeIDE users run it by hand.
 
 ### iRadio
 - `davis/` pure logic (`davis_protocol` library): `DavisProtocol` (hop
@@ -718,8 +734,8 @@ Last known results: isensor 31 tests (its 19 drivers plus nmea_parser_test, plus
 11; 33 with BME68X_DIR), iTransport 11, iNetTransport 29 without the optional source
 trees (34 with LWIP_DIR, MBEDTLS_DIR, LITTLEFS_DIR, FATFS_DIR and
 WINC_REF_DIR: 32 before the Zephyr and ESP32 transport tests, not re-run since),
-iDisplay 14 (ssd1306_test,
-hd44780_test, gui_test and itransport's 11), iRadio 23 (davis_test,
+iDisplay 17 (ssd1306_test,
+hd44780_test, gui_test, hmi_test, hmi_gen_test, hmi_render_test and itransport's 11), iRadio 23 (davis_test,
 davis_rfm69_test, xdavis_rfm69_test, aes_cmac_test, rfm95_test,
 lorawan_frame_test, lorawan_mac_test, meshcore_crypto_test,
 meshcore_packet_test, meshcore_node_test, sx126x_test, sx126x_pico_test

@@ -15,10 +15,30 @@ enum class xHmiKind : uint8_t {
     Text,   // fixed text
     Value,  // a tag as a number, in width cells, then unit
     State,  // a tag as on or off text (non-zero or true is on)
+    Choice, // a tag as the label of the choice with its value
     Time    // a tag holding seconds (since midnight, or Unix time) as HH:MM[:SS]
 };
 
 enum class xHmiAlign : uint8_t { Right, Left };
+
+// Who may change a field. A field with a level is edited only after
+// that level's PIN (or a higher one) is entered on the panel.
+enum class xHmiLevel : uint8_t { None, Operator, Engineer };
+
+// One entry of a choice: what it shows and the tag value it stands for.
+struct xHmiChoice {
+    const char* label;
+    double value;
+};
+
+// What makes an item an editable field (a Value, State or Choice item
+// with an "edit" in the JSON). Values outside min..max are never
+// written; a number moves in whole steps from min.
+struct xHmiEdit {
+    const char* label;          // shown while it is picked or edited, and when confirming
+    double min, max, step;      // Value only
+    xHmiLevel level;
+};
 
 static constexpr uint16_t kHmiNoTag = 0xFFFF;
 static constexpr uint8_t kHmiNoScreen = 0xFF;
@@ -27,7 +47,7 @@ static constexpr uint8_t kHmiKeys = 6;          // xKey: Up, Down, Enter, Back, 
 struct xHmiItem {
     xHmiKind kind;
     uint8_t col, row;
-    uint8_t width;          // Value: the number's cells (unit after); State: the longer text's
+    uint8_t width;          // Value: the number's cells (unit after); State, Choice: the longest text's
     uint8_t decimals;       // Value: places after the point
     xHmiAlign align;        // Value: in its width
     bool seconds;           // Time: HH:MM:SS rather than HH:MM
@@ -36,6 +56,9 @@ struct xHmiItem {
     const char* unit;       // Value: printed after the number, or nullptr
     const char* on;         // State
     const char* off;        // State
+    const xHmiChoice* choices;  // Choice
+    uint8_t choiceCount;
+    const xHmiEdit* edit;   // nullptr: shown only
 };
 
 struct xHmiScreen {
@@ -52,6 +75,8 @@ struct xHmiLayout {
     uint16_t tagCount;
     const xHmiScreen* screens;  // the first is the home screen
     uint8_t screenCount;
+    uint32_t editTimeoutMs;     // an edit left alone this long is dropped
+    uint32_t unlockTimeoutMs;   // a PIN's unlock lasts this long after the last key
 };
 
 } // namespace idisplay

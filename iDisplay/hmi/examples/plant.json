@@ -14,8 +14,13 @@
     "pump2.amps": 0,
     "line.pressure": -0.04,
     "alarm.count": 2,
-    "alarm.high": false
+    "alarm.high": false,
+    "tank.setpoint": 75.0,
+    "pump1.mode": 0,
+    "pump1.enable": true,
+    "alarm.limit": 90
   },
+  "samplePins": {"operator": "1111", "engineer": "2222"},
   "screens": [
     {"id": "home",
      "keys": {"down": "pumps", "enter": "pumps", "right": "alarms"},
@@ -25,7 +30,7 @@
        {"at": [0, 1], "text": "Level"},
        {"at": [8, 1], "value": "tank.level", "width": 5, "decimals": 1, "unit": " %"},
        {"at": [0, 2], "text": "Temp"},
-       {"at": [8, 2], "value": "tank.temp", "width": 5, "decimals": 1, "unit": "°C"},
+       {"at": [8, 2], "value": "tank.temp", "width": 5, "decimals": 1, "unit": "\u00b0C"},
        {"at": [0, 3], "text": "Press"},
        {"at": [8, 3], "value": "line.pressure", "width": 5, "decimals": 2, "unit": " bar"}
      ]},
@@ -43,7 +48,7 @@
        {"at": [16, 2], "value": "pump2.amps", "width": 4, "decimals": 1}
      ]},
     {"id": "alarms",
-     "keys": {"up": "pumps", "back": "home", "left": "home"},
+     "keys": {"up": "pumps", "back": "home", "left": "home", "down": "settings"},
      "items": [
        {"at": [0, 0], "text": "Alarms"},
        {"at": [12, 0], "time": "sys.time", "format": "hhmmss"},
@@ -51,6 +56,18 @@
        {"at": [8, 1], "value": "alarm.count", "width": 3, "align": "left"},
        {"at": [0, 2], "text": "High level"},
        {"at": [12, 2], "state": "alarm.high", "on": "ALARM", "off": "ok"}
+     ]},
+    {"id": "settings",
+     "keys": {"up": "alarms", "back": "home"},
+     "items": [
+       {"at": [0, 0], "text": "Setpoint"},
+       {"at": [10, 0], "value": "tank.setpoint", "width": 5, "decimals": 1, "unit": " %", "edit": {"label": "Level setpoint", "min": 0, "max": 100, "step": 0.1, "level": "operator"}},
+       {"at": [0, 1], "text": "Pump 1"},
+       {"at": [10, 1], "choice": "pump1.mode", "options": [{"label": "AUTO", "value": 0}, {"label": "HAND", "value": 1}, {"label": "OFF", "value": 2}], "edit": {"label": "Pump 1 mode", "level": "operator"}},
+       {"at": [15, 1], "state": "pump1.enable", "on": "ON", "off": "OFF", "edit": {"label": "Pump 1 enable"}},
+       {"at": [0, 2], "text": "High alarm"},
+       {"at": [12, 2], "value": "alarm.limit", "width": 3, "unit": " %", "edit": {"label": "High alarm limit", "min": 50, "max": 100, "step": 1, "level": "engineer"}},
+       {"at": [0, 3], "text": "Enter: edit"}
      ]}
   ]
 }

@@ -36,8 +36,10 @@ pull request, newest first.
       screens.
     - `hmi_gen_test`: the generator.
     - `hmi/test/hmi_preview_ui_test.cjs`: the page in headless Chromium.
+  ([#40](https://github.com/cgriffis46/Claude-iTransport/pull/40))
 - `xGuiTicker` (iDisplay `hw/freertos`): a periodic CMSIS-RTOS2 timer that
-  posts `Refresh` to the GUI, for screens whose values nobody announces.
+  posts `Refresh` to the GUI, for screens whose values nobody announces
+  ([#40](https://github.com/cgriffis46/Claude-iTransport/pull/40)).
 
 ### 2026-10-13
 

@@ -22,6 +22,18 @@ pull request, newest first.
   - `sea_level_barometer_test` checks it against WeeWX's
     `StationToAltimeter` and MetPy's `altimeter_to_station_pressure`.
 - `isensor/inc/Hygrometer.h`: a pure interface for relative humidity, %RH.
+- `isensor/bmp390`: a non-blocking driver for Bosch's BMP390 (and the
+  BMP388), a `Barometer` and `Thermometer`, with `xbmp390` for CMSIS-RTOS2.
+  - Forced measurements every `period_ms`, oversampling and IIR filter
+    set at start-up, after a soft reset; Bosch's floating point
+    compensation in doubles.
+  - `bmp390_test` runs it against a simulated chip (absent and wrong
+    chips, a refused reset, stuck and refused transfers, a stalled
+    measurement, tick rollover, the RTOS sleeps).
+  - `bmp390_ref_test` (with `-DBMP3_DIR`) runs Bosch's BMP3 Sensor API
+    v2.0.6 on the same simulated chip for 2000 random cases: temperature
+    identical, pressure within 0.00014 Pa, the same registers written.
+  - Not run on a chip yet.
 
 #### Changed
 - `bme280` now implements `Barometer`, `Thermometer` and `Hygrometer`, and

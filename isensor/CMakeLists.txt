@@ -172,8 +172,19 @@ endif()
 
 # --- Sensor drivers --------------------------------------------------------
 # One folder each, with its own CMakeLists.txt defining <name>_sensor.
+# --- sea_level_barometer_test ---------------------------------------------
+# inc/SeaLevelBarometer.h (with Barometer.h, Thermometer.h and Hygrometer.h,
+# the interfaces the drivers implement) is header only; this checks its
+# altimeter-setting arithmetic and its calibration.
+if(SENSOR_FW_BUILD_TESTS)
+    add_executable(sea_level_barometer_test test/sea_level_barometer_test.cpp)
+    target_include_directories(sea_level_barometer_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/inc)
+    target_compile_features(sea_level_barometer_test PRIVATE cxx_std_17)
+    add_test(NAME sea_level_barometer_test COMMAND sea_level_barometer_test)
+endif()
+
 foreach(sensor_dir
-        aht20 bme280 bme680 bmp280 bno085 ds1307 DS18B20 HMC6352 htu21df
+        aht20 bme280 bme680 bmp280 bmp390 bno085 ds1307 DS18B20 HMC6352 htu21df
         lps35hw lsm303dlhc mmc56x3 mpl3115a2 PM25 sht31 si7021
         nmea ublox_gps mtk3339 teseo)
     add_subdirectory(${sensor_dir})

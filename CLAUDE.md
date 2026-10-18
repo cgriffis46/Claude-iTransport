@@ -246,6 +246,13 @@ GNSS receivers on a UART (`iTransport`): `nmea/` holds what they share,
   against WeeWX's uwxutils and MetPy, not NOAA's own pages (unreachable
   here). No true sea-level pressure (needs the air column's temperature).
   `sea_level_barometer_test`.
+- `SHT31<TTransport>` periodic mode: fetches at the chip's own rate
+  (`fetchPeriodMs()`, 2000..100 ms), each a period from the start of the
+  last good fetch; a refused read (nothing new) is retried a tenth of a
+  period later and lengthens the period 1 % (6 % at most; 0.1 % back every
+  32 good fetches), so a chip with a slow clock is followed. A fast one
+  loses about its drift in results (1 % fast: 1 %; it can't be seen). The
+  chip's clock tolerance isn't known here (no datasheet figure read).
 - `bme680<TTransport>` (Bosch BME680, and the BME688 in forced mode; I2C
   0x76/0x77 or 4-wire SPI): `bme680_param_t::bus` says which, since over
   SPI the registers sit in two pages of 128 (status 0x73 bit 4 set for

@@ -7,6 +7,29 @@ pull request, newest first.
 
 ## Unreleased
 
+### 2026-10-18
+
+#### Added
+- `isensor/inc/SeaLevelBarometer.h`: any `Barometer`'s station pressure
+  as the altimeter setting, the sea-level "barometer" figure weather
+  services and station consoles show.
+  - NOAA's formula in MADIS's form, from the station pressure and the
+    elevation, and its inverse.
+  - It wraps a barometer it doesn't own, and adds a calibration offset to
+    the station pressure. `calibrateTo()` sets that offset from a
+    reference reading, such as weather.gov's.
+  - `baro::` holds the free functions and the Pa/inHg conversions.
+  - `sea_level_barometer_test` checks it against WeeWX's
+    `StationToAltimeter` and MetPy's `altimeter_to_station_pressure`.
+- `isensor/inc/Hygrometer.h`: a pure interface for relative humidity, %RH.
+
+#### Changed
+- `bme280` now implements `Barometer`, `Thermometer` and `Hygrometer`, and
+  `SHT31` implements `Thermometer` and `Hygrometer`. The new getters
+  (`getPressure()`, `getTemperature()`, `getHumidity()`) return the latest
+  reading as a float, NAN until the first, and leave `newData()` alone.
+  The existing `Get...()` calls are unchanged.
+
 ### 2026-10-17
 
 #### Added

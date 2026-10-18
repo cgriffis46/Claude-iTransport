@@ -233,6 +233,19 @@ GNSS receivers on a UART (`iTransport`): `nmea/` holds what they share,
   a time set goes first, then a RAM write, then a RAM read.
   `xds1307` sleeps with osDelay (at most 100 ms). Registers and START
   latching from the DS1307 datasheet (Maxim 19-5215); not run on a chip.
+- Sensor interfaces (`isensor/inc`, pure): `Barometer` (Pa), `Thermometer`
+  (C), `Hygrometer` (%RH), `Altimeter` (m). `bme280` implements the first
+  three, `SHT31` Thermometer and Hygrometer, `BMP280Sensor` (old style)
+  Barometer/Altimeter/Thermometer; their getters are const, NAN until the
+  first reading, and don't touch `newData()`. `SeaLevelBarometer` wraps any
+  `Barometer` (a reference, not owned) with an elevation and an offset
+  (added to station pressure; `calibrateTo(referencePa)` sets it) and
+  reports the altimeter setting: NOAA's formula as MADIS has it,
+  `((P-0.3)^0.190284 + 8.4184960528e-5 H)^(1/0.190284)` in hPa and m, and its
+  inverse (`baro::altimeterSettingPa`, `stationFromAltimeterPa`). Checked
+  against WeeWX's uwxutils and MetPy, not NOAA's own pages (unreachable
+  here). No true sea-level pressure (needs the air column's temperature).
+  `sea_level_barometer_test`.
 - `bme680<TTransport>` (Bosch BME680, and the BME688 in forced mode; I2C
   0x76/0x77 or 4-wire SPI): `bme680_param_t::bus` says which, since over
   SPI the registers sit in two pages of 128 (status 0x73 bit 4 set for
@@ -730,8 +743,8 @@ cmake -S iRadio -B build -DSENSOR_FW_HARDWARE=HOST \
       -DITRANSPORT_BUILD_WIRINGPI=OFF -DSENSOR_FW_BUILD_TESTS=ON   # davis, rfm95, sx126x, aes_cmac, lorawan, meshcore tests
 ```
 
-Last known results: isensor 31 tests (its 19 drivers plus nmea_parser_test, plus itransport's
-11; 33 with BME68X_DIR), iTransport 11, iNetTransport 29 without the optional source
+Last known results: isensor 32 tests (its 19 drivers plus nmea_parser_test and
+sea_level_barometer_test, plus itransport's 11; 34 with BME68X_DIR), iTransport 11, iNetTransport 29 without the optional source
 trees (34 with LWIP_DIR, MBEDTLS_DIR, LITTLEFS_DIR, FATFS_DIR and
 WINC_REF_DIR: 32 before the Zephyr and ESP32 transport tests, not re-run since),
 iDisplay 17 (ssd1306_test,

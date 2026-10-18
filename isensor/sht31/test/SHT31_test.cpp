@@ -198,6 +198,11 @@ void singleShot(const char* name) {
 	int n = run(sensor, chip, 0, 3000, &t, &h);
 	std::printf("        T = %.2f C   H = %.2f %%RH   (%d reading in 3 s)\n", t, h, n);
 	check(std::fabs(t - 25.0f) < 0.02f && std::fabs(h - 50.0f) < 0.02f, "temperature 25 C and humidity 50 %RH");
+	{
+		const Thermometer& th = sensor;
+		const Hygrometer& hy = sensor;
+		check(th.getTemperature() == t && hy.getHumidity() == h, "the same reading through Thermometer and Hygrometer");
+	}
 	check(n == 1 && chip.singles == 1, "one measurement at start up, then it waits to be asked");
 	check(chip.commands == std::vector<uint16_t>({0x30A2, 0x3041, 0xF32D, 0x2400}), "commands: reset, clear status, read status, measure");
 	check(chip.fetches == 0 && chip.nacks == 0, "the result is read straight back, with no fetch command and no refused read");

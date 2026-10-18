@@ -246,6 +246,10 @@ GNSS receivers on a UART (`iTransport`): `nmea/` holds what they share,
   against WeeWX's uwxutils and MetPy, not NOAA's own pages (unreachable
   here). No true sea-level pressure (needs the air column's temperature).
   `sea_level_barometer_test`.
+- `SHT31<TTransport>` start-up: break (answer ignored), 2 ms, soft reset,
+  clear status, read status. The break is there because a chip that kept
+  its power through an MCU reset is still periodic and refuses the reset
+  (seen on the L432KC board).
 - `SHT31<TTransport>` periodic mode: fetches at the chip's own rate
   (`fetchPeriodMs()`, 2000..100 ms), each a period from the start of the
   last good fetch; a refused read (nothing new) is retried a tenth of a

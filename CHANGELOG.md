@@ -9,6 +9,21 @@ pull request, newest first.
 
 ### 2026-10-18
 
+#### Fixed
+- `SHT31` now sends a break before its soft reset at start-up. A chip that
+  kept its power while the MCU reset or was reflashed stays in periodic
+  mode, and then refuses everything but break and fetch. On the L432KC
+  board it refused the soft reset's second byte every 100 ms and never
+  gave a reading.
+  - The break's own answer is ignored, since an idle chip may refuse it.
+  - Three new states (`sht31_init_break_state`,
+    `sht31_wait_init_break_state`, `sht31_init_break_settle_state`) come
+    before `sht31_error_state`, which is now number 40 (it was 37).
+  - `SHT31_test`'s simulated chip now refuses other commands in periodic
+    mode, as the board's did. A new test starts with the chip still in
+    periodic mode (the old driver fails it), and with an idle chip that
+    refuses the break.
+
 ([#41](https://github.com/cgriffis46/Claude-iTransport/pull/41))
 
 #### Added

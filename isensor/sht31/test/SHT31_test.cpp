@@ -51,6 +51,8 @@ struct MockChip {
 	bool measuring = false; uint32_t convEnd = 0;
 	enum { Nothing, Status, Single, Fetch } pendingRead = Nothing;
 	int resets = 0, singles = 0, fetches = 0, breaks = 0, nacks = 0;
+	int refused = 0;						// commands refused because the chip was in periodic mode
+	bool nackBreakWhenIdle = false;			// whether an idle chip refuses a break isn't known: try both
 	int violations = 0;						// commands sent in periodic mode without a break first, and the like
 	std::vector<uint16_t> commands;
 	uint16_t alert[4] = {0, 0, 0, 0};		// high set, high clear, low clear, low set, as written
@@ -60,8 +62,12 @@ struct MockChip {
 		if (!present || n < 2) return false;
 		const uint16_t cmd = (uint16_t)((b[0] << 8) | b[1]);
 		commands.push_back(cmd);
-		if (periodic && cmd != 0x3093 && cmd != 0xE000) ++violations;	// datasheet: break before anything else
+		// In periodic mode the chip takes only break and fetch; anything else
+		// is refused at its second byte and not obeyed (seen on the L432KC
+		// board: the soft reset refused while the chip was still periodic)
+		if (periodic && cmd != 0x3093 && cmd != 0xE000) { ++violations; ++refused; return false; }
 		if (!periodic && cmd == 0xE000) ++violations;					// fetch data belongs to periodic mode
+		if (!periodic && cmd == 0x3093 && nackBreakWhenIdle) { ++breaks; return false; }
 		switch (cmd) {
 		case 0x30A2: ++resets; periodic = false; heater = false; measuring = false; pendingRead = Nothing; break;
 		case 0x3041: break;
@@ -220,7 +226,7 @@ void singleShot(const char* name) {
 		check(th.getTemperature() == t && hy.getHumidity() == h, "the same reading through Thermometer and Hygrometer");
 	}
 	check(n == 1 && chip.singles == 1, "one measurement at start up, then it waits to be asked");
-	check(chip.commands == std::vector<uint16_t>({0x30A2, 0x3041, 0xF32D, 0x2400}), "commands: reset, clear status, read status, measure");
+	check(chip.commands == std::vector<uint16_t>({0x3093, 0x30A2, 0x3041, 0xF32D, 0x2400}), "commands: break, reset, clear status, read status, measure");
 	check(chip.fetches == 0 && chip.nacks == 0, "the result is read straight back, with no fetch command and no refused read");
 	check(sensor.ForceMeasurement(), "ForceMeasurement() says the request was taken");
 	check(run(sensor, chip, 3000, 300, &t, &h) == 1 && chip.singles == 2, "and one more measurement follows");
@@ -288,6 +294,23 @@ int main() {
 		check(n1 == (int)slow.lastFetched && slow.lost <= 1 && slow.nacks <= 6 && slow.resets == 1,
 			"a slow chip: followed after a few refused fetches, each tried again soon");
 		check(n2 >= 56 && fast.lost <= 3 && fast.resets == 1, "a fast chip: an occasional result lost, nothing worse");
+	}
+
+	std::printf("chip still in periodic mode at start up (the MCU reset, the chip kept its power)\n");
+	for (int idleNack = 0; idleNack < 2; ++idleNack) {
+		MockChip chip;
+		chip.periodic = true; chip.periodicCmd = 0x2130; chip.samplePeriod = 1000;	// left running by the last firmware
+		chip.nackBreakWhenIdle = idleNack != 0;
+		SHT31<LoopI2C> sensor(kSingle, chip);
+		const int n = run(sensor, chip, 0, 3000);
+		check(chip.indexOf(0x3093) == 0 && chip.indexOf(0x30A2) == 1 && chip.refused == 0 && chip.resets == 1 && n == 1,
+			"a break first, then the soft reset is taken and the reading arrives");
+	}
+	{
+		MockChip chip; chip.nackBreakWhenIdle = true;		// an idle chip that refuses the break
+		SHT31<LoopI2C> sensor(kPeriodic, chip);
+		const int n = run(sensor, chip, 0, 3000);
+		check(chip.resets == 1 && n >= 25, "an idle chip refusing the start-up break: no harm, periodic readings arrive");
 	}
 
 	std::printf("requests while in periodic mode\n");

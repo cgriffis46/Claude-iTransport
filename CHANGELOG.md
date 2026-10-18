@@ -51,6 +51,7 @@ pull request, newest first.
     rate command, with an optional skew. The test checks every rate, and a
     chip 3 % slow and 3 % fast.
   - `sht31_fetch_period_ms` is gone.
+  ([#42](https://github.com/cgriffis46/Claude-iTransport/pull/42))
 - `bme280` now implements `Barometer`, `Thermometer` and `Hygrometer`, and
   `SHT31` implements `Thermometer` and `Hygrometer`. The new getters
   (`getPressure()`, `getTemperature()`, `getHumidity()`) return the latest

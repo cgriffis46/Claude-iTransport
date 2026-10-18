@@ -38,6 +38,20 @@ pull request, newest first.
   - Not run on a chip yet.
 
 #### Changed
+- `SHT31` in periodic mode fetches at the rate the chip measures
+  (`fetchPeriodMs()`: 2000 ms at 0.5 mps down to 100 ms at 10 mps). It used
+  to fetch every 2 s whatever the rate, so at 1 mps every other result was
+  skipped (seen on the L432KC board).
+  - A refused fetch (nothing new yet) is tried again a tenth of a period
+    later, instead of a whole period later.
+  - Each refusal lengthens the fetch period by 1 % (at most 6 %), and every
+    32 good fetches in a row shorten it by 0.1 %, so a chip whose clock
+    runs slow is followed.
+  - `SHT31_test`'s simulated chip now measures on its own clock, from the
+    rate command, with an optional skew. The test checks every rate, and a
+    chip 3 % slow and 3 % fast.
+  - `sht31_fetch_period_ms` is gone.
+  ([#42](https://github.com/cgriffis46/Claude-iTransport/pull/42))
 - `bme280` now implements `Barometer`, `Thermometer` and `Hygrometer`, and
   `SHT31` implements `Thermometer` and `Hygrometer`. The new getters
   (`getPressure()`, `getTemperature()`, `getHumidity()`) return the latest

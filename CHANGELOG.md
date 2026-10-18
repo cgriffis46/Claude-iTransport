@@ -9,6 +9,8 @@ pull request, newest first.
 
 ### 2026-10-18
 
+([#41](https://github.com/cgriffis46/Claude-iTransport/pull/41))
+
 #### Added
 - `isensor/inc/SeaLevelBarometer.h`: any `Barometer`'s station pressure
   as the altimeter setting, the sea-level "barometer" figure weather

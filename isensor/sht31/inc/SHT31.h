@@ -49,6 +49,8 @@
 #include <utility>
 #include "ISensorTransport.h"
 #include "SensorStateMachine.h"
+#include "Thermometer.h"
+#include "Hygrometer.h"
 
 static const uint16_t SHT31_DEFAULT_ADDR = 0x44; /**< SHT31 Default Address */
 static const uint16_t SHT31_DEFAULT_ADDR2 = 0x45; /**< SHT31 Default Address */
@@ -191,7 +193,7 @@ typedef struct SHT31_param_t{
 }SHT31_param_t;
 
 template <typename TTransport>
-class SHT31 : public SensorStateMachine<TTransport, sht31_state_t> {
+class SHT31 : public SensorStateMachine<TTransport, sht31_state_t>, public Thermometer, public Hygrometer {
 	static_assert(std::is_base_of<ISensorTransport, TTransport>::value,
 			"SHT31<TTransport>: TTransport must derive from ISensorTransport");
 	typedef SensorStateMachine<TTransport, sht31_state_t> base;
@@ -218,6 +220,11 @@ public:
   bool newData();
   bool GetTemperature(float *t);	// degrees C. returns whether the value is new
   bool GetHumidity(float *h);		// %RH. returns whether the value is new
+
+  // The same readings through isensor's interfaces (isensor/inc). NAN
+  // until the first reading; they leave newData() alone.
+  float getTemperature() const override { return temp; }		// degrees C (whatever the alert unit)
+  float getHumidity() const override { return humidity; }		// %RH
 
   // Each of these records a request and returns at once. main()
   // carries it out the next time the driver is between measurements.

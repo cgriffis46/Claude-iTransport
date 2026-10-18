@@ -149,7 +149,7 @@ arduino, linux, rp2040, zephyr and esp32. Sources use flat `#include "Foo.h"`; e
   `IDF_PYTHON_CHECK_CONSTRAINTS=no` and `IDF_COMPONENT_MANAGER=0`).
 
 ### isensor drivers
-`aht20 bme280 bme680 bmp280 bno085 ds1307 DS18B20 HMC6352 htu21df lps35hw lsm303dlhc mmc56x3
+`aht20 bme280 bme680 bmp280 bmp390 bno085 ds1307 DS18B20 HMC6352 htu21df lps35hw lsm303dlhc mmc56x3
 mpl3115a2 PM25 sht31 si7021 ublox_gps mtk3339 teseo`, plus `nmea` (what the
 GNSS drivers share), `SensorBase`/`BMP280Sensor` (the older style) and
 `SensorStateMachine`.
@@ -233,6 +233,19 @@ GNSS receivers on a UART (`iTransport`): `nmea/` holds what they share,
   a time set goes first, then a RAM write, then a RAM read.
   `xds1307` sleeps with osDelay (at most 100 ms). Registers and START
   latching from the DS1307 datasheet (Maxim 19-5215); not run on a chip.
+- Sensor interfaces (`isensor/inc`, pure): `Barometer` (Pa), `Thermometer`
+  (C), `Hygrometer` (%RH), `Altimeter` (m). `bme280` implements the first
+  three, `SHT31` Thermometer and Hygrometer, `BMP280Sensor` (old style)
+  Barometer/Altimeter/Thermometer; their getters are const, NAN until the
+  first reading, and don't touch `newData()`. `SeaLevelBarometer` wraps any
+  `Barometer` (a reference, not owned) with an elevation and an offset
+  (added to station pressure; `calibrateTo(referencePa)` sets it) and
+  reports the altimeter setting: NOAA's formula as MADIS has it,
+  `((P-0.3)^0.190284 + 8.4184960528e-5 H)^(1/0.190284)` in hPa and m, and its
+  inverse (`baro::altimeterSettingPa`, `stationFromAltimeterPa`). Checked
+  against WeeWX's uwxutils and MetPy, not NOAA's own pages (unreachable
+  here). No true sea-level pressure (needs the air column's temperature).
+  `sea_level_barometer_test`.
 - `bme680<TTransport>` (Bosch BME680, and the BME688 in forced mode; I2C
   0x76/0x77 or 4-wire SPI): `bme680_param_t::bus` says which, since over
   SPI the registers sit in two pages of 128 (status 0x73 bit 4 set for
@@ -261,6 +274,23 @@ GNSS receivers on a UART (`iTransport`): `nmea/` holds what they share,
   ~3.5 KB code (M4F, -Os), 192 bytes RAM over the transport. No parallel
   or sequential mode (BME688 heater profiles), 3-wire SPI or self test;
   not run on a chip.
+- `bmp390<TTransport>` (Bosch BMP390, and the BMP388: chip ID 0x60/0x50,
+  I2C 0x76/0x77; a `Barometer` and `Thermometer`): reads the ID before
+  writing anything, waits for cmd_rdy, soft resets (10 ms settle), reads
+  the ID again and ERR (cmd_err fails), the 21 calibration bytes, writes
+  OSR and CONFIG (IIR) whole; then forced measurements (PWR_CTRL 0x13)
+  every `period_ms`, sleeping Bosch's measurement time (234 + 392 +
+  2^osr_p*2000 + 313 + 2^osr_t*2000 us), polling STATUS until both drdy
+  bits, six data bytes in one read. Bosch's floating point compensation
+  (BMP3 Sensor API v2.0.6) in doubles, clamped -40..85 C, 30000..125000
+  Pa. `bmp390_test` (`test/SimBmp390.h` over a bare transport and the real
+  I2CTransport) and, with `-DBMP3_DIR=<BMP3_SensorAPI>`, `bmp390_ref_test`:
+  Bosch's API and the driver on the same simulated chip, 2000 random
+  calibrations, readings and settings: temperature identical, pressure
+  within 0.00014 Pa (Bosch's pow_bmp3 rounds through float), the same
+  registers written. Bosch's API gives no pressure when the temperature
+  was clamped; the driver does. No normal mode, FIFO, interrupts or SPI
+  (SPI reads need a dummy byte dropped); not run on a chip.
 - `bno085/xBNO085` (moved from safeTransport, 2026-10-13): the BNO085
   IMU's UART side, a scaffold on native FreeRTOS like `xdavis_rfm69`. Bytes
   from the `iTransport` sink go into a stream buffer (from the interrupt);
@@ -730,8 +760,8 @@ cmake -S iRadio -B build -DSENSOR_FW_HARDWARE=HOST \
       -DITRANSPORT_BUILD_WIRINGPI=OFF -DSENSOR_FW_BUILD_TESTS=ON   # davis, rfm95, sx126x, aes_cmac, lorawan, meshcore tests
 ```
 
-Last known results: isensor 31 tests (its 19 drivers plus nmea_parser_test, plus itransport's
-11; 33 with BME68X_DIR), iTransport 11, iNetTransport 29 without the optional source
+Last known results: isensor 33 tests (its 20 drivers plus nmea_parser_test and
+sea_level_barometer_test, plus itransport's 11; 36 with BME68X_DIR and BMP3_DIR), iTransport 11, iNetTransport 29 without the optional source
 trees (34 with LWIP_DIR, MBEDTLS_DIR, LITTLEFS_DIR, FATFS_DIR and
 WINC_REF_DIR: 32 before the Zephyr and ESP32 transport tests, not re-run since),
 iDisplay 17 (ssd1306_test,
@@ -922,6 +952,10 @@ STM32L432KC (L4).
     (`UdpSafetyLink`).
 36. A BME680/BME688 gas sensor driver (`isensor/bme680`), checked against
     Bosch's own API run on the same simulated chip.
+37. `SeaLevelBarometer` and `Hygrometer` (the L432 bring-up's barometer
+    figure, to compare with a Davis console and weather.gov), and a
+    BMP390/BMP388 driver (`isensor/bmp390`) checked the same way as the
+    BME680's.
 
 ## Open items
 
@@ -957,6 +991,9 @@ STM32L432KC (L4).
   (Quectel).
 - `bme680`: not run against a chip; Bosch's datasheet not read (its
   API is the reference). Bosch's BSEC (IAQ) is closed source and not used.
+- `bmp390`: not run against a chip; Bosch's datasheet not read (its API
+  is the reference). The reset values in `SimBmp390` and drdy clearing on
+  a data read are general knowledge.
 - `teseo`: not run against a module; `$PSTMSETPAR`'s value format and
   whether `$PSTMSRR` is needed after a save are unverified (ST's GetPos
   does it). No fix rate, PPS, dead reckoning, odometer or baud settings.

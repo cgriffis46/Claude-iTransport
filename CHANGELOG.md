@@ -23,6 +23,7 @@ pull request, newest first.
     mode, as the board's did. A new test starts with the chip still in
     periodic mode (the old driver fails it), and with an idle chip that
     refuses the break.
+  ([#43](https://github.com/cgriffis46/Claude-iTransport/pull/43))
 
 ([#41](https://github.com/cgriffis46/Claude-iTransport/pull/41))
 

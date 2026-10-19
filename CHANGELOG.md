@@ -10,6 +10,21 @@ pull request, newest first.
 ### 2026-10-19
 
 #### Added
+- `mpl3115a2`: both mode (`mpl3115a2_both_mode`) and the altimeter's
+  sea-level reference.
+  - Both mode makes two one-shot measurements each period: the pressure
+    (barometer mode), then the altitude (altimeter mode). The chip is in
+    standby, so ALT is written on its own first, then OST, as Adafruit's
+    library does. Each value is kept from its own measurement.
+  - `setSeaLevelPressure(pa)` sets BAR_IN, in 2 Pa steps, 2..131070 Pa, e.g.
+    to weather.gov's altimeter setting. It is written before the next
+    measurement and again after every reset, which puts the chip's default
+    back: 101326 Pa (29.92 inHg). `seaLevelPressure()` reads it.
+  - `mpl3115a2_test` (60 checks): both mode, BAR_IN rounding, a runtime
+    change, the rewrite after a reset, and the start-to-start period. The
+    mock now reckons the altitude from BAR_IN with the datasheet's formula
+    (from general knowledge). Three deliberate breaks are caught.
+
 - `Stm32BxCan` and `xStm32BxCan` (`iCan/hw/stm32`): an STM32's own CAN
   controller (bxCAN: F1, F2, F4, F7, L4...) through ST's HAL CAN driver, as
   an `iCan`, so the L432KC and L476RG can be CAN nodes with just a
@@ -74,6 +89,9 @@ pull request, newest first.
     ([#46](https://github.com/cgriffis46/Claude-iTransport/pull/46))
 
 #### Changed
+- `mpl3115a2`: the 5 s period runs from the start of one measurement to the
+  start of the next, so the conversion no longer adds to it. On the L432KC
+  bring-up it was 5.11 s (a Saleae capture).
 - `mcp251x::computeTiming` picks, of the prescalers that make the bit rate
   exactly, the one whose sample point is nearest the one asked for, rather
   than the smallest. The results the tests check are unchanged.

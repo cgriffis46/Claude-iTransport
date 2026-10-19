@@ -7,6 +7,207 @@ pull request, newest first.
 
 ## Unreleased
 
+### 2026-10-19
+
+#### Fixed
+- Start-to-start periods no longer drift by however late each start is
+  noticed. `SensorStateMachine::nextPeriod()` moves the period's start on by
+  exactly one period, falling back to now when that is a period or more
+  behind (a held thread, a fault) or ahead (a measurement asked for early).
+  The L432KC bring-up's thread adds a tick to every sleep, and its
+  MPL3115A2 measured every 5001 ms (a Saleae capture). Used by `AHT20`,
+  `bmp280`, `HTU21DF`, `lps35hw`, both `lsm303dlhc` halves, `mpl3115a2` and
+  `Si7021` (its periodic start; a requested measurement still restarts the
+  period). `mpl3115a2_test` checks the starts stay on a 5000 ms grid when a
+  tick is added to every sleep (with the old code: 5134, 10135, 15136...).
+  ([#49](https://github.com/cgriffis46/Claude-iTransport/pull/49))
+
+#### Added
+- `mpl3115a2`: both mode (`mpl3115a2_both_mode`) and the altimeter's
+  sea-level reference.
+  - Both mode makes two one-shot measurements each period: the pressure
+    (barometer mode), then the altitude (altimeter mode). The chip is in
+    standby, so ALT is written on its own first, then OST, as Adafruit's
+    library does. Each value is kept from its own measurement.
+  - `setSeaLevelPressure(pa)` sets BAR_IN, in 2 Pa steps, 2..131070 Pa, e.g.
+    to weather.gov's altimeter setting. It is written before the next
+    measurement and again after every reset, which puts the chip's default
+    back: 101326 Pa (29.92 inHg). `seaLevelPressure()` reads it.
+  - `mpl3115a2_test` (60 checks): both mode, BAR_IN rounding, a runtime
+    change, the rewrite after a reset, and the start-to-start period. The
+    mock now reckons the altitude from BAR_IN with the datasheet's formula
+    (from general knowledge). Three deliberate breaks are caught.
+    ([#48](https://github.com/cgriffis46/Claude-iTransport/pull/48))
+
+- `Stm32BxCan` and `xStm32BxCan` (`iCan/hw/stm32`): an STM32's own CAN
+  controller (bxCAN: F1, F2, F4, F7, L4...) through ST's HAL CAN driver, as
+  an `iCan`, so the L432KC and L476RG can be CAN nodes with just a
+  transceiver.
+  - `start()` computes the bit timing from PCLK1 (`bxcan::computeTiming`: the
+    exact bit rate, the sample point nearest the one asked for, 8..25 TQ),
+    then `HAL_CAN_DeInit`/`HAL_CAN_Init`. Every frame goes to FIFO 0, read in
+    the RX interrupt straight into a 32 frame queue. The three TX mailboxes
+    are filled by `main()`, in request order with `inOrder` (TXFP), else by
+    identifier.
+  - ESR is read every 10 ms for TEC, REC and the error state, and the HAL's
+    state is checked. A failed HAL call is a fault, retried every second.
+    Bus-off: automatic recovery (ABOM) off, mailboxes aborted,
+    initialisation mode until `start()` or `autoRestart`.
+  - `Stm32CanItCallbacks.cpp` holds the HAL callbacks, to be compiled into
+    the application.
+  - `bxcan_test` (61 checks, with `-DSTM32L4_HAL_DIR`) runs the driver over
+    ST's real `stm32l4xx_hal_can.c` (v1.13.6), compiled as C++ on the PC
+    against a simulated bxCAN whose registers see every access. It
+    exchanges frames with simulated MCP2515s and with another bxCAN on the
+    shared simulated bus (`test/sim/SimCanBus.h`, split out of
+    `SimMcp2515.h`). 14 deliberate breaks of the driver are caught; one more
+    turned out harmless. `bxcan_defs_test` (with
+    `-DSTM32L4_CMSIS_DEVICE_DIR`) checks the 277 CAN defines copied into the
+    test's stand-in device header against ST's `stm32l476xx.h`.
+  - Compiled as C++14 for the L432 and the L476 against ST's L4 HAL and
+    CMSIS-RTOS2 headers with no warnings: about 2.3 KB of code and 0.9 KB of
+    RAM an instance, plus the HAL's CAN driver. Not run on a chip.
+    ([#47](https://github.com/cgriffis46/Claude-iTransport/pull/47))
+
+- `iCan/`, a new module: `iCan` (`inc/iCan.h`), a CAN controller as the
+  application sees it (classic CAN 2.0B frames with 11 or 29 bit
+  identifiers, remote frames, bit rate and sample point, normal,
+  listen-only and loopback modes, error-active/warning/passive and bus-off,
+  statistics), so an STM32's own bxCAN or FDCAN can be added behind it later.
+- `mcp2515<TTransport>` and `xmcp2515` (CMSIS-RTOS2): the Microchip MCP2515
+  over SPI, on an `iBlockTransport`, non-blocking on `SensorStateMachine`.
+  - Startup: RESET, a presence check (CANCTRL's reset bits, as Linux's probe),
+    the bit timing computed from the crystal (`oscHz`) for an exact bit rate
+    with the sample point asked for, every frame accepted, RXB0 rolling over
+    into RXB1, all read back, then the mode, waited for.
+  - Running: INT (or a poll) reads CANINTF and EFLG in one transfer, each
+    full RX buffer whole, and clears only the flags seen; it reads again
+    until nothing is pending, so an edge-triggered INT is never stuck low.
+    Frames go out of one TX buffer in the order sent, or of all three.
+  - A health check every second reads the mode, TEC and REC: a chip that
+    reset itself is configured again. Bus-off takes the chip off the bus
+    (configuration mode with ABAT) until `start()`, or after
+    `busOffRestartMs` with `autoRestart`; the chip's own recovery after
+    128 x 11 recessive bits is not allowed.
+  - Registers, instructions and timing from Microchip's datasheet DS21801E,
+    checked against Linux's, Zephyr's and arduino-mcp2515's drivers.
+  - `mcp2515_test` (116 checks): simulated MCP2515s (`test/sim/SimMcp2515.h`,
+    byte-level SPI, the datasheet's register rules) on a simulated bus with
+    arbitration, ACK, error counters and bus-off; over a bare transport and
+    the real `SpiBlockTransport`. 14 deliberate breaks of the driver, each
+    caught. `mcp2515_ref_test` (with `-DMCP2515_REF_DIR`) runs autowp's
+    arduino-mcp2515 on the simulated chip, exchanging frames with this
+    driver.
+  - Compiled as C++14 for Cortex-M4F against ST's F4 HAL and CMSIS-RTOS2
+    headers: about 5 KB of code and 1 KB of RAM an instance. Not run on a chip.
+    ([#46](https://github.com/cgriffis46/Claude-iTransport/pull/46))
+
+#### Changed
+- `mpl3115a2`: the 5 s period runs from the start of one measurement to the
+  start of the next, so the conversion no longer adds to it. On the L432KC
+  bring-up it was 5.11 s (a Saleae capture).
+  ([#48](https://github.com/cgriffis46/Claude-iTransport/pull/48))
+- `mcp251x::computeTiming` picks, of the prescalers that make the bit rate
+  exactly, the one whose sample point is nearest the one asked for, rather
+  than the smallest. The results the tests check are unchanged.
+  ([#47](https://github.com/cgriffis46/Claude-iTransport/pull/47))
+- `AHT20` and `HTU21DF` now take a measurement every period start to start
+  (`aht20_period_ms`, `htu21df_period_ms`, 1 s). They used to wait the
+  period from when the last reading landed, so the conversion and the
+  transfers added to it. On the L432KC board readings came 1106 ms and
+  1111 ms apart; now they are 1000 ms apart.
+  - The first measurement still comes a period after start-up.
+  - A `StartMeasurement()` request still measures at once, and the period
+    then runs from that measurement.
+  - The tests now check that readings are exactly a period apart, including
+    across the tick counter's wrap. The old drivers fail those checks.
+- `lps35hw` (every 1 s) and `Si7021` (every 2 s) now measure start to start
+  as well, in the same way.
+  - Unchanged: the LPS35HW still takes a `startMeasurement()` request no
+    sooner than `lps35hw_forced_ms` after the last reading.
+  - Unchanged: an Si7021 heater change still starts the period over.
+  - Their tests check the spacing the same way, including the LPS35HW
+    measuring on its own at an ODR above 0.
+- `bmp280` (every 1 s) measures start to start too. On the L432KC board its
+  readings came 1211 ms apart; its test now checks them 1 s apart, including
+  across the tick counter's wrap.
+  ([#44](https://github.com/cgriffis46/Claude-iTransport/pull/44))
+- `lsm303dlhc_accel` and `lsm303dlhc_mag` read every `period_ms` start to
+  start. On the L432KC board the magnetometer's readings came 1003 ms apart
+  and the accelerometer's 1005 ms (the accelerometer also waits for a fresh
+  sample). The first reading still comes a period after start-up, and a
+  `startMeasurement()` request still reads at once. The tests check readings
+  exactly 100 ms apart, including across the tick counter's wrap; the old
+  drivers fail those checks.
+  ([#45](https://github.com/cgriffis46/Claude-iTransport/pull/45))
+
+### 2026-10-18
+
+#### Fixed
+- `SHT31` now sends a break before its soft reset at start-up. A chip that
+  kept its power while the MCU reset or was reflashed stays in periodic
+  mode, and then refuses everything but break and fetch. On the L432KC
+  board it refused the soft reset's second byte every 100 ms and never
+  gave a reading.
+  - The break's own answer is ignored, since an idle chip may refuse it.
+  - Three new states (`sht31_init_break_state`,
+    `sht31_wait_init_break_state`, `sht31_init_break_settle_state`) come
+    before `sht31_error_state`, which is now number 40 (it was 37).
+  - `SHT31_test`'s simulated chip now refuses other commands in periodic
+    mode, as the board's did. A new test starts with the chip still in
+    periodic mode (the old driver fails it), and with an idle chip that
+    refuses the break.
+  ([#43](https://github.com/cgriffis46/Claude-iTransport/pull/43))
+
+([#41](https://github.com/cgriffis46/Claude-iTransport/pull/41))
+
+#### Added
+- `isensor/inc/SeaLevelBarometer.h`: any `Barometer`'s station pressure
+  as the altimeter setting, the sea-level "barometer" figure weather
+  services and station consoles show.
+  - NOAA's formula in MADIS's form, from the station pressure and the
+    elevation, and its inverse.
+  - It wraps a barometer it doesn't own, and adds a calibration offset to
+    the station pressure. `calibrateTo()` sets that offset from a
+    reference reading, such as weather.gov's.
+  - `baro::` holds the free functions and the Pa/inHg conversions.
+  - `sea_level_barometer_test` checks it against WeeWX's
+    `StationToAltimeter` and MetPy's `altimeter_to_station_pressure`.
+- `isensor/inc/Hygrometer.h`: a pure interface for relative humidity, %RH.
+- `isensor/bmp390`: a non-blocking driver for Bosch's BMP390 (and the
+  BMP388), a `Barometer` and `Thermometer`, with `xbmp390` for CMSIS-RTOS2.
+  - Forced measurements every `period_ms`, oversampling and IIR filter
+    set at start-up, after a soft reset; Bosch's floating point
+    compensation in doubles.
+  - `bmp390_test` runs it against a simulated chip (absent and wrong
+    chips, a refused reset, stuck and refused transfers, a stalled
+    measurement, tick rollover, the RTOS sleeps).
+  - `bmp390_ref_test` (with `-DBMP3_DIR`) runs Bosch's BMP3 Sensor API
+    v2.0.6 on the same simulated chip for 2000 random cases: temperature
+    identical, pressure within 0.00014 Pa, the same registers written.
+  - Not run on a chip yet.
+
+#### Changed
+- `SHT31` in periodic mode fetches at the rate the chip measures
+  (`fetchPeriodMs()`: 2000 ms at 0.5 mps down to 100 ms at 10 mps). It used
+  to fetch every 2 s whatever the rate, so at 1 mps every other result was
+  skipped (seen on the L432KC board).
+  - A refused fetch (nothing new yet) is tried again a tenth of a period
+    later, instead of a whole period later.
+  - Each refusal lengthens the fetch period by 1 % (at most 6 %), and every
+    32 good fetches in a row shorten it by 0.1 %, so a chip whose clock
+    runs slow is followed.
+  - `SHT31_test`'s simulated chip now measures on its own clock, from the
+    rate command, with an optional skew. The test checks every rate, and a
+    chip 3 % slow and 3 % fast.
+  - `sht31_fetch_period_ms` is gone.
+  ([#42](https://github.com/cgriffis46/Claude-iTransport/pull/42))
+- `bme280` now implements `Barometer`, `Thermometer` and `Hygrometer`, and
+  `SHT31` implements `Thermometer` and `Hygrometer`. The new getters
+  (`getPressure()`, `getTemperature()`, `getHumidity()`) return the latest
+  reading as a float, NAN until the first, and leave `newData()` alone.
+  The existing `Get...()` calls are unchanged.
+
 ### 2026-10-17
 
 #### Added

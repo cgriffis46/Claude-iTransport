@@ -392,6 +392,35 @@ GNSS receivers on a UART (`iTransport`): `nmea/` holds what they share,
   with `hmi_test --dump` (2400 screens and 600 key scripts, inverse,
   cursor and values written). `idisplay_add_hmi()` runs the
   generator from CMake; CubeIDE users run it by hand.
+  `xHmi` also gives other ways in its rules: `checkPin()`, `pinSet()`,
+  `itemText()` (a value as the panel shows it), `fieldAccepts()` (min..max,
+  whole steps from min, no more decimals than shown; state 0/1 as a bool;
+  a choice's value), `layout()`, `source()`, `audit()`.
+- `hmi/` also: `xTagTable` (an `iTagSource` over the application's
+  variables, int8..uint32, float, double, bool, and read-only getters for
+  isensor's interfaces; writes exact or refused as PlcTagSource does;
+  optional lock functions) and `xLabel`/`xCell`/`xCellScreen` (C++ layout,
+  no JSON: a label is caption, value, unit on a row, from a variable, a
+  getter or a tag; a cell a block of them with an optional inverse title,
+  scrolled by Up/Down). `xFormat.h` (`formatNumber`, defined in xHmi.cpp) is
+  the number formatting xHmi, labels and the shell share.
+- `terminal/` (`idisplay_terminal`, needs itransport's `iTransport`):
+  `xTerminal<COLS, ROWS, LOG_ROWS, LOG_COLS>` (a VT100 terminal as an
+  `iDisplayDevice`: shadow buffers, only changed cells sent with cursor
+  moves, `ESC[7m` inverse, degree as UTF-8, a frame, a log pane; two 128
+  byte TX buffers in turn; `sleep` hook while refused, failed after
+  `stuckMs`, backoff, full repaint; `redraw()` flag), `xTerminalKeys`
+  (arrows CSI/SS3, CR/LF/CRLF Enter, BS/DEL/Esc Esc Back, Ctrl-L redraw;
+  a lone Esc waits for the next byte), `xLogLines<LINES, WIDTH>` (fed by
+  `dbg::setTap`, partial lines joined, optional lock), `xLogScreen`, and
+  `xShell` (help, tags, get, set, pin, lock, log: set only on editable
+  fields with xHmi's rules, PINs and audit, its own unlock/lockout; 64
+  byte RX ring from the ISR, 512 byte output ring, listings a line at a
+  time as room frees; 968 bytes on an M4). `inc/xDisplayMirror.h`: one GUI
+  on two displays (idle when each is idle or failed). Tests:
+  `terminal_test` (a VT100 model, a UART that reads its buffer when the
+  send finishes), `shell_test`, `cell_test`. The VT100 sequences are
+  general knowledge; not tried in a real terminal program.
 
 ### iRadio
 - `davis/` pure logic (`davis_protocol` library): `DavisProtocol` (hop
@@ -843,6 +872,9 @@ exports; `tools/saleae/saleae_log.py` turns them into a timeline.
 - `saleae_log.py --rtc-edge --i2c i.csv --digital d.csv --sqw 0 --pps 3`:
   which SQW edge an RTC's seconds tick on (from fast reads of register 0,
   each taken at its last START), and the SQW against the PPS.
+- `dbg::setTap(fn, ctx)`: the log's text also handed to fn as poll()
+  takes it (128 byte pieces, not cut at line ends), with or without a
+  UART (`begin(nullptr, port)`): iDisplay's `xLogLines` shows it.
 - Tests: `itransport/test/debug_log_test.cpp` (level 3, with
   `debug_log_off.cpp` at 0) and `tools/saleae/test_saleae_log.py`
   (made-up exports).
@@ -908,8 +940,9 @@ Last known results: isensor 33 tests (its 20 drivers plus nmea_parser_test and
 sea_level_barometer_test, plus itransport's 11; 36 with BME68X_DIR and BMP3_DIR), iTransport 11, iNetTransport 29 without the optional source
 trees (34 with LWIP_DIR, MBEDTLS_DIR, LITTLEFS_DIR, FATFS_DIR and
 WINC_REF_DIR: 32 before the Zephyr and ESP32 transport tests, not re-run since),
-iDisplay 17 (ssd1306_test,
-hd44780_test, gui_test, hmi_test, hmi_gen_test, hmi_render_test and itransport's 11), iRadio 23 (davis_test,
+iDisplay 20 (ssd1306_test,
+hd44780_test, gui_test, hmi_test, hmi_gen_test, hmi_render_test, cell_test,
+terminal_test, shell_test and itransport's 11), iRadio 23 (davis_test,
 davis_rfm69_test, xdavis_rfm69_test, aes_cmac_test, rfm95_test,
 lorawan_frame_test, lorawan_mac_test, meshcore_crypto_test,
 meshcore_packet_test, meshcore_node_test, sx126x_test, sx126x_pico_test
@@ -1107,6 +1140,10 @@ STM32L432KC (L4).
     arduino-mcp2515 run against the same simulation.
 39. `Stm32BxCan`: the STM32's own CAN behind `iCan`, tested by running ST's
     real HAL CAN driver on the PC over a simulated bxCAN.
+40. The HMI on a serial terminal: `xTerminal`, `xTerminalKeys`,
+    `xDisplayMirror` (panel and terminal together), the debug log's last
+    lines (`dbg::setTap`, `xLogLines`, `xLogScreen`), `xShell` (set by
+    the panel's rules), `xLabel`/`xCell` and `xTagTable`.
 
 ## Open items
 
@@ -1161,7 +1198,9 @@ STM32L432KC (L4).
 - `iDisplay`: the HD44780 driver covers the I2C backpacks only (not
   direct GPIO, not the 74HC595/SPI side). No inactivity timeout back to home (post `Home` from an
   application timer). FeatherM0_Davis_ISS_Ethernet's screens have not
-  been moved onto it.
+  been moved onto it. The terminal, keys and shell have run only against
+  the test's VT100 model and simulated UART, not PuTTY/minicom or a real
+  UART; no JSON description of `xCell` layouts yet.
 - `iRadio`: not run against an RFM69 or an ISS. `Stm32RtcClock` not run
   on a chip (compiled against the F407/L432/L476 HAL headers only). Repeater packets are
   delivered on request but never used for timing; no transmit.

@@ -23,6 +23,32 @@ pull request, newest first.
   ([#49](https://github.com/cgriffis46/Claude-iTransport/pull/49))
 
 #### Added
+- The HMI on a serial terminal (iDisplay `terminal/`, `idisplay_terminal`):
+  - `xTerminal<COLS, ROWS, LOG_ROWS, LOG_COLS>`: a VT100 terminal (PuTTY,
+    screen, minicom) as a display over any `iTransport`, the panel's size,
+    framed, with an optional log pane. Only changed cells are sent. Two
+    128 byte buffers take turns. A UART that stays busy for 1 s fails the
+    display, which backs off and repaints.
+  - `xTerminalKeys`: arrows, Enter, Backspace/Delete/Esc Esc as Back,
+    Ctrl-L to repaint.
+  - `xDisplayMirror`: one GUI on the panel and the terminal at once.
+  - `xLogLines` and `xLogScreen`: the debug log's last lines on the
+    terminal's pane or a screen, fed by the new `dbg::setTap()`
+    (itransport), which works with or without a UART.
+  - `xShell`: a command line (`help`, `tags`, `get`, `set`, `pin`, `lock`,
+    `log`). `set` only changes the HMI's editable fields, by the panel's
+    rules (limits, whole steps, decimals, PIN levels, lockout, unlock
+    timeout, audit).
+- `xLabel`, `xCell` and `xCellScreen` (iDisplay `hmi/`): readings laid out in
+  C++, a caption, value and unit a row, from variables, functions (isensor's
+  interfaces) or tags.
+- `xTagTable`: the application's variables as an `iTagSource`, with writes
+  refused unless they fit the type exactly.
+- `xHmi::checkPin()`, `pinSet()`, `itemText()`, `fieldAccepts()`,
+  `layout()`, `source()` and `audit()`, so the shell keeps the panel's rules.
+  `formatNumber()` is declared in `xFormat.h` for the labels and
+  the shell; `xHmi::formatNumber()` still works.
+- Tests: `terminal_test` (on a VT100 model), `shell_test` and `cell_test`.
 - `mpl3115a2`: both mode (`mpl3115a2_both_mode`) and the altimeter's
   sea-level reference.
   - Both mode makes two one-shot measurements each period: the pressure

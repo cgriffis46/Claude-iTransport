@@ -54,6 +54,7 @@ iRadio/                  radios: the Davis ISS receiver on an RFM69, with
                          RFM95 (SX1276) and SX1262 (SX126x) LoRa radios;
                          a LoRaWAN Class A MAC; a MeshCore node; examples
                          for the RAK4631 (Zephyr) and RAK11310 (Pico SDK)
+iCan/                    CAN: the iCan interface and the MCP2515 over SPI
 ```
 
 safeTransport (the Safe interface, safety devices and zones, the safety
@@ -559,6 +560,62 @@ GNSS receivers on a UART (`iTransport`): `nmea/` holds what they share,
   MeshCore between an SX1262 and an RFM95; 18 deliberate breaks caught),
   `sx126x_pico_test` (26, over the simulated RP2040).
 
+### iCan
+- `inc/iCan.h` (`can::`): `Frame` (id, extended, rtr, dlc, data, ticks),
+  `Config` (bit rate, sample point in permille, `Mode` Normal/ListenOnly/
+  Loopback, `autoRestart` + `busOffRestartMs` after bus-off, `inOrder`),
+  `State` (Stopped, Fault, BusOff, ErrorPassive, ErrorWarning, ErrorActive),
+  `Stats`, and `iCan` (`start`, `stop`, `send`, `receive`, `state`, error
+  counts, `txPending`). Queues are single producer, single consumer:
+  `send()` from one thread, `receive()` from one, `main()` in the driver's.
+  No CAN FD. Meant to take an STM32 bxCAN/FDCAN (the L476RG's) later.
+- `mcp2515<TTransport>` (header only, `mcp2515/src/mcp2515.tpp`), on an
+  `iBlockTransport` (instruction and address as the header): param `oscHz`
+  (the module's crystal), `intPin` (`onInt()` from INT's falling edge),
+  `pollMs` (1 without INT; 10 is a fair backstop with it). `start()` checks
+  the timing at once (`mcp251x::computeTiming`: the smallest prescaler with
+  6..25 TQ and an exact bit rate, PS2 nearest the sample point asked for,
+  SJW 1; an 8 MHz crystal can't make 1 Mbit/s and is refused). Startup:
+  RESET, 5 ms + a tick, CANCTRL & 0x17 == 0x07 (Linux's probe; an absent
+  chip fails at once), CANSTAT in configuration mode, CNF3..1 + CANINTE
+  (0xBF) in one write, CANINTF/EFLG cleared, RXB0CTRL 0x64 (every frame,
+  rollover), RXB1CTRL 0x60, BFPCTRL/TXRTSCTRL 0, all read back, CANCTRL the
+  mode (CLKOUT off), CANSTAT polled (100 ms). Running: read CANINTF+EFLG,
+  READ RX BUFFER each full one (clears RXnIF), BIT MODIFY clears only the
+  TX/ERR/MERR/WAK flags seen and RXnOVR; again until nothing is pending
+  (an edge-triggered INT can't get stuck low). TX: LOAD TX BUFFER + RTS,
+  TXB0 only with `inOrder` (equal-priority buffers go highest number
+  first, datasheet 3.2), else all three. Every 1 s (and after ERRIF)
+  CANSTAT..REC (0x0E, 16 bytes): a mode that isn't the one set is a fault
+  (the chip reset). Bus-off: CANCTRL configuration + ABAT (a mode change
+  otherwise waits for pending TX), queue dropped, back only by `start()` or
+  `autoRestart` (the chip's own 128 x 11 bit recovery is not allowed).
+  Namespace `mcp251x` for the registers (the class template takes
+  `mcp2515`). `xmcp2515` (CMSIS-RTOS2, flag 0x02000000, ms turned into
+  kernel ticks). ~5 KB code, 1 KB RAM an instance (M4F, -Os); `main()`'s
+  frame 56 bytes.
+- From Microchip's datasheet DS21801E (the owner sent it), every value also
+  checked against Linux's mcp251x.c, Zephyr's can_mcp2515 and autowp's
+  arduino-mcp2515. The datasheet disagrees with itself on CANCTRL's reset
+  value (0x87 in register 10-1, 0xE7 in table 11-2): only the common bits
+  are checked. BIT MODIFY works only on the shaded registers of table 11-1
+  (CANINTF and EFLG are).
+- `test/sim/SimMcp2515.h`: the chip byte by byte (all of table 12-1, the
+  register rules, rollover/overflow, INT, ABAT, TEC/REC and EFLG, 128-cycle
+  oscillator start-up, its own bus-off recovery) and a `CanBus`
+  (arbitration, ACK, unstuffed frame times, ACK errors not counted once
+  error-passive, a node at the wrong rate or injected noise destroying
+  frames, raw frames from the test). `mcp2515_test` (116: timing, startup
+  over McpBus and the real SpiBlockTransport, exchanges at 125k-1M between
+  8 and 16 MHz chips, load, loopback, listen-only, alone, inOrder, bus-off
+  and autoRestart, wrong rate, absent/stuck/power loss/bad config/stuck
+  mode/refused bus, stop, queue full, DLC 15, tick wrap, `xmcp2515` at 1 kHz
+  and 32768 Hz ticks; 14 deliberate breaks caught). The world steps 10 us
+  a driver step: an assumption. `mcp2515_ref_test`
+  (`-DMCP2515_REF_DIR=<arduino-mcp2515>`, `test/ref/` stands in for
+  Arduino.h and SPI.h): arduino-mcp2515 on a simulated chip, exchanging
+  frames with this driver.
+
 ### PLCTransport: its own repository now
 The PLC tag database (`PlcTagRegistry`), the CIP tag codec and TCP
 server, and the tags as JSON for the web server (`PlcTagWebApi`, writes
@@ -769,6 +826,8 @@ cmake -S iDisplay -B build -DSENSOR_FW_HARDWARE=HOST \
       -DITRANSPORT_BUILD_WIRINGPI=OFF -DSENSOR_FW_BUILD_TESTS=ON   # ssd1306_test, gui_test
 cmake -S iRadio -B build -DSENSOR_FW_HARDWARE=HOST \
       -DITRANSPORT_BUILD_WIRINGPI=OFF -DSENSOR_FW_BUILD_TESTS=ON   # davis, rfm95, sx126x, aes_cmac, lorawan, meshcore tests
+cmake -S iCan -B build -DSENSOR_FW_HARDWARE=HOST \
+      -DITRANSPORT_BUILD_WIRINGPI=OFF -DSENSOR_FW_BUILD_TESTS=ON   # mcp2515_test (+ mcp2515_ref_test with MCP2515_REF_DIR)
 ```
 
 Last known results: isensor 33 tests (its 20 drivers plus nmea_parser_test and
@@ -780,7 +839,8 @@ hd44780_test, gui_test, hmi_test, hmi_gen_test, hmi_render_test and itransport's
 davis_rfm69_test, xdavis_rfm69_test, aes_cmac_test, rfm95_test,
 lorawan_frame_test, lorawan_mac_test, meshcore_crypto_test,
 meshcore_packet_test, meshcore_node_test, sx126x_test, sx126x_pico_test
-and itransport's 11), all passing,
+and itransport's 11), iCan 13 (mcp2515_test, mcp2515_ref_test with
+MCP2515_REF_DIR, and itransport's 11), all passing,
 at ITRANSPORT_DEBUG 0 and 3. `python3 tools/saleae/test_saleae_log.py`: 9. Each test file also
 has a one-line `g++` build command in its header.
 
@@ -967,6 +1027,9 @@ STM32L432KC (L4).
     figure, to compare with a Davis console and weather.gov), and a
     BMP390/BMP388 driver (`isensor/bmp390`) checked the same way as the
     BME680's.
+38. `iCan/`: the `iCan` interface and an MCP2515 driver, checked against
+    the datasheet, three other drivers and a simulated bus; autowp's
+    arduino-mcp2515 run against the same simulation.
 
 ## Open items
 
@@ -1071,5 +1134,10 @@ STM32L432KC (L4).
   which takes kernel ticks, as the radio loops did; turn them into ticks
   the same way (`RadioOsTicks.h`) before using them under Zephyr's
   CMSIS-RTOS2 (FreeRtosTransport's timeouts are given in ticks already).
+- `mcp2515`: not run against a chip. No acceptance filters, one-shot
+  mode, TX abort, sleep/wake-up or RXnBF pins. How many frames it keeps
+  up with depends on the SPI clock and the thread (the simulation's 10 us a
+  step is a guess). The NUCLEO-L476RG is the first board; its own bxCAN
+  behind `iCan` is not written.
 - `iTransport/itransport/REMOVED.txt` is left over from the zip import;
   the files it names are already gone.

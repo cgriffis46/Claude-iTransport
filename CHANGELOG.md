@@ -7,6 +7,20 @@ pull request, newest first.
 
 ## Unreleased
 
+### 2026-10-19
+
+#### Changed
+- `AHT20` and `HTU21DF` now take a measurement every period start to start
+  (`aht20_period_ms`, `htu21df_period_ms`, 1 s). They used to wait the
+  period from when the last reading landed, so the conversion and the
+  transfers added to it. On the L432KC board readings came 1106 ms and
+  1111 ms apart; now they are 1000 ms apart.
+  - The first measurement still comes a period after start-up.
+  - A `StartMeasurement()` request still measures at once, and the period
+    then runs from that measurement.
+  - The tests now check that readings are exactly a period apart, including
+    across the tick counter's wrap. The old drivers fail those checks.
+
 ### 2026-10-18
 
 #### Fixed

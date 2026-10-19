@@ -148,7 +148,8 @@ static void check(bool ok, const char* what) {
 
 // Runs main() once per ms, like a bare metal loop. Returns readings seen.
 template <typename TSensor>
-int run(TSensor& s, MockChip& chip, uint32_t start, uint32_t ms, float* t = nullptr, float* h = nullptr) {
+int run(TSensor& s, MockChip& chip, uint32_t start, uint32_t ms, float* t = nullptr, float* h = nullptr,
+        std::vector<uint32_t>* at = nullptr) {
 	int readings = 0;
 	for (uint32_t i = 0; i < ms; ++i) {
 		chip.now = start + i;
@@ -157,6 +158,7 @@ int run(TSensor& s, MockChip& chip, uint32_t start, uint32_t ms, float* t = null
 			float tt, hh; s.getTempHumidity(&tt, &hh);
 			if (t) *t = tt;
 			if (h) *h = hh;
+			if (at) at->push_back(chip.now);
 			++readings;
 		}
 	}
@@ -170,10 +172,13 @@ void normalRun(const char* name) {
 	AHT20<TTransport> sensor(chip);
 	float t = 0, h = 0; sensor.getTempHumidity(&t, &h);
 	check(std::isnan(t) && std::isnan(h), "NAN before the first reading");
-	int n = run(sensor, chip, 0, 3500, &t, &h);
+	std::vector<uint32_t> at;
+	int n = run(sensor, chip, 0, 3500, &t, &h, &at);
 	std::printf("        T = %.3f C   H = %.3f %%RH   (%d readings in 3.5 s)\n", t, h, n);
 	check(std::fabs(t - 25.0f) < 0.001f && std::fabs(h - 50.0f) < 0.001f, "temperature 25 C and humidity 50 %RH");
-	check(n == 3, "a reading about every 1.1 s: the period, then the measurement");
+	bool steady = at.size() >= 2;
+	for (size_t i = 1; i < at.size(); ++i) if (at[i] - at[i - 1] != aht20_period_ms) steady = false;
+	check(n == 3 && steady, "a reading every 1 s exactly, start to start: the conversion doesn't add to the period");
 	check(chip.resets == 1 && chip.count({0xBA}) == 1, "soft reset command (BA) sent once");
 	check(chip.count({0x71}) == 1 && chip.statusReads == 1, "status asked for (71) and read as one byte");
 	check(chip.inits == 0, "no initialisation command, as the chip reported itself calibrated");
@@ -290,7 +295,11 @@ int main() {
 		MockChip chip;
 		AHT20<LoopI2C> sensor(chip);
 		const uint32_t start = 0xFFFFFFFFu - 2500;	// wraps 2.5 s into the run
-		check(run(sensor, chip, start, 6000) == 5, "readings keep their rhythm across the wrap");
+		std::vector<uint32_t> at;
+		const int n = run(sensor, chip, start, 6000, nullptr, nullptr, &at);
+		bool steady = at.size() >= 2;
+		for (size_t i = 1; i < at.size(); ++i) if (at[i] - at[i - 1] != aht20_period_ms) steady = false;
+		check(n >= 5 && steady, "readings keep their 1 s rhythm across the wrap");
 	}
 
 	std::printf("xAHT20: sleep times under an OS\n");

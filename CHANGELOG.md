@@ -10,6 +10,36 @@ pull request, newest first.
 ### 2026-10-19
 
 #### Added
+- `Stm32BxCan` and `xStm32BxCan` (`iCan/hw/stm32`): an STM32's own CAN
+  controller (bxCAN: F1, F2, F4, F7, L4...) through ST's HAL CAN driver, as
+  an `iCan`, so the L432KC and L476RG can be CAN nodes with just a
+  transceiver.
+  - `start()` computes the bit timing from PCLK1 (`bxcan::computeTiming`: the
+    exact bit rate, the sample point nearest the one asked for, 8..25 TQ),
+    then `HAL_CAN_DeInit`/`HAL_CAN_Init`. Every frame goes to FIFO 0, read in
+    the RX interrupt straight into a 32 frame queue. The three TX mailboxes
+    are filled by `main()`, in request order with `inOrder` (TXFP), else by
+    identifier.
+  - ESR is read every 10 ms for TEC, REC and the error state, and the HAL's
+    state is checked. A failed HAL call is a fault, retried every second.
+    Bus-off: automatic recovery (ABOM) off, mailboxes aborted,
+    initialisation mode until `start()` or `autoRestart`.
+  - `Stm32CanItCallbacks.cpp` holds the HAL callbacks, to be compiled into
+    the application.
+  - `bxcan_test` (61 checks, with `-DSTM32L4_HAL_DIR`) runs the driver over
+    ST's real `stm32l4xx_hal_can.c` (v1.13.6), compiled as C++ on the PC
+    against a simulated bxCAN whose registers see every access. It
+    exchanges frames with simulated MCP2515s and with another bxCAN on the
+    shared simulated bus (`test/sim/SimCanBus.h`, split out of
+    `SimMcp2515.h`). 14 deliberate breaks of the driver are caught; one more
+    turned out harmless. `bxcan_defs_test` (with
+    `-DSTM32L4_CMSIS_DEVICE_DIR`) checks the 277 CAN defines copied into the
+    test's stand-in device header against ST's `stm32l476xx.h`.
+  - Compiled as C++14 for the L432 and the L476 against ST's L4 HAL and
+    CMSIS-RTOS2 headers with no warnings: about 2.3 KB of code and 0.9 KB of
+    RAM an instance, plus the HAL's CAN driver. Not run on a chip.
+    ([#47](https://github.com/cgriffis46/Claude-iTransport/pull/47))
+
 - `iCan/`, a new module: `iCan` (`inc/iCan.h`), a CAN controller as the
   application sees it (classic CAN 2.0B frames with 11 or 29 bit
   identifiers, remote frames, bit rate and sample point, normal,
@@ -44,6 +74,10 @@ pull request, newest first.
     ([#46](https://github.com/cgriffis46/Claude-iTransport/pull/46))
 
 #### Changed
+- `mcp251x::computeTiming` picks, of the prescalers that make the bit rate
+  exactly, the one whose sample point is nearest the one asked for, rather
+  than the smallest. The results the tests check are unchanged.
+  ([#47](https://github.com/cgriffis46/Claude-iTransport/pull/47))
 - `AHT20` and `HTU21DF` now take a measurement every period start to start
   (`aht20_period_ms`, `htu21df_period_ms`, 1 s). They used to wait the
   period from when the last reading landed, so the conversion and the

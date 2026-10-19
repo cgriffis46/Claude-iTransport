@@ -9,6 +9,39 @@ pull request, newest first.
 
 ### 2026-10-19
 
+#### Added
+- `iCan/`, a new module: `iCan` (`inc/iCan.h`), a CAN controller as the
+  application sees it (classic CAN 2.0B frames with 11 or 29 bit
+  identifiers, remote frames, bit rate and sample point, normal,
+  listen-only and loopback modes, error-active/warning/passive and bus-off,
+  statistics), so an STM32's own bxCAN or FDCAN can be added behind it later.
+- `mcp2515<TTransport>` and `xmcp2515` (CMSIS-RTOS2): the Microchip MCP2515
+  over SPI, on an `iBlockTransport`, non-blocking on `SensorStateMachine`.
+  - Startup: RESET, a presence check (CANCTRL's reset bits, as Linux's probe),
+    the bit timing computed from the crystal (`oscHz`) for an exact bit rate
+    with the sample point asked for, every frame accepted, RXB0 rolling over
+    into RXB1, all read back, then the mode, waited for.
+  - Running: INT (or a poll) reads CANINTF and EFLG in one transfer, each
+    full RX buffer whole, and clears only the flags seen; it reads again
+    until nothing is pending, so an edge-triggered INT is never stuck low.
+    Frames go out of one TX buffer in the order sent, or of all three.
+  - A health check every second reads the mode, TEC and REC: a chip that
+    reset itself is configured again. Bus-off takes the chip off the bus
+    (configuration mode with ABAT) until `start()`, or after
+    `busOffRestartMs` with `autoRestart`; the chip's own recovery after
+    128 x 11 recessive bits is not allowed.
+  - Registers, instructions and timing from Microchip's datasheet DS21801E,
+    checked against Linux's, Zephyr's and arduino-mcp2515's drivers.
+  - `mcp2515_test` (116 checks): simulated MCP2515s (`test/sim/SimMcp2515.h`,
+    byte-level SPI, the datasheet's register rules) on a simulated bus with
+    arbitration, ACK, error counters and bus-off; over a bare transport and
+    the real `SpiBlockTransport`. 14 deliberate breaks of the driver, each
+    caught. `mcp2515_ref_test` (with `-DMCP2515_REF_DIR`) runs autowp's
+    arduino-mcp2515 on the simulated chip, exchanging frames with this
+    driver.
+  - Compiled as C++14 for Cortex-M4F against ST's F4 HAL and CMSIS-RTOS2
+    headers: about 5 KB of code and 1 KB of RAM an instance. Not run on a chip.
+
 #### Changed
 - `AHT20` and `HTU21DF` now take a measurement every period start to start
   (`aht20_period_ms`, `htu21df_period_ms`, 1 s). They used to wait the

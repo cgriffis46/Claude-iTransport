@@ -483,6 +483,12 @@ Chromium against a stand-in for `/api/tags`. Run it with
 it needs playwright.
 
 Not yet run on hardware. The SSD1306 sequence comes from the datasheet.
-The terminal has been checked only against the VT100 model in its test, not
-against a real terminal program. The sequences it sends are the common VT100/ANSI
-ones (general knowledge).
+The sequences the terminal sends are the common VT100/ANSI ones (general
+knowledge), checked against the VT100 model in its test. It has also run in
+PuTTY on Windows (115200 over the ST-LINK's virtual COM port, UTF-8), on the
+NUCLEO-L432KC sensor bring-up on 2026-10-19: an `xTerminal<40, 7, 14, 79>` with
+an `xCell` of five `xLabel`s under `xGui`. The frame, the inverse title, the
+degree sign, the updates and the log pane drew correctly, and Ctrl-L
+repainted. The arrow keys had nothing to do on that screen, so whether they
+reach `xTerminalKeys` from PuTTY hasn't been seen. `xShell` and `xDisplayMirror`
+have run only in the tests.

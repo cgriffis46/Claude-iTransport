@@ -41,6 +41,7 @@ pull request, newest first.
     driver.
   - Compiled as C++14 for Cortex-M4F against ST's F4 HAL and CMSIS-RTOS2
     headers: about 5 KB of code and 1 KB of RAM an instance. Not run on a chip.
+    ([#46](https://github.com/cgriffis46/Claude-iTransport/pull/46))
 
 #### Changed
 - `AHT20` and `HTU21DF` now take a measurement every period start to start

@@ -30,6 +30,7 @@ pull request, newest first.
 - `bmp280` (every 1 s) measures start to start too. On the L432KC board its
   readings came 1211 ms apart; its test now checks them 1 s apart, including
   across the tick counter's wrap.
+  ([#44](https://github.com/cgriffis46/Claude-iTransport/pull/44))
 
 ### 2026-10-18
 

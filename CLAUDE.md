@@ -220,6 +220,13 @@ GNSS receivers on a UART (`iTransport`): `nmea/` holds what they share,
   line (flag 0x00800000). About 6 KB code, 1.9 KB RAM (Cortex-M3, -Os,
   against ST's F2 HAL headers). `teseo_test`: a module with RAM and flash
   message lists, reboots, value formats, refusals, lost replies.
+- `mpl3115a2<TTransport>` (NXP MPL3115A2, I2C 0x60): one-shot measurements
+  every 5 s, start to start, in barometer, altimeter or both modes (both:
+  pressure, then altitude, ALT written alone in standby before OST).
+  `setSeaLevelPressure()` writes BAR_IN (2 Pa steps), again after each
+  reset (default 101326 Pa). The formula and the BAR_IN default are general
+  knowledge, not checked against NXP's datasheet; run on a chip in
+  barometer mode only (L432KC bring-up, 2026-10-19).
 - `ds1307<TTransport>` (DS1307 real-time clock, I2C 0x68): writes the
   control register (`ds1307_sqw_t`, the SQW/OUT pin), then reads the seven
   time registers in one transfer every `period_ms` (the chip latches them

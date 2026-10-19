@@ -170,7 +170,8 @@ static void check(bool ok, const char* what) {
 
 // Runs main() once per ms, like a bare metal loop. Returns readings seen.
 template <typename TSensor>
-int run(TSensor& s, MockChip& chip, uint32_t start, uint32_t ms, double* t = nullptr, double* p = nullptr) {
+int run(TSensor& s, MockChip& chip, uint32_t start, uint32_t ms, double* t = nullptr, double* p = nullptr,
+        std::vector<uint32_t>* at = nullptr) {
 	int readings = 0;
 	for (uint32_t i = 0; i < ms; ++i) {
 		chip.now = start + i;
@@ -180,10 +181,18 @@ int run(TSensor& s, MockChip& chip, uint32_t start, uint32_t ms, double* t = nul
 			s.GetTemperature(&tt); s.GetPressure(&pp);
 			if (t) *t = tt;
 			if (p) *p = pp;
+			if (at) at->push_back(chip.now);
 			++readings;
 		}
 	}
 	return readings;
+}
+
+// Every reading exactly bmp280_period_ms after the one before
+static bool steadyPeriod(const std::vector<uint32_t>& at) {
+	if (at.size() < 2) return false;
+	for (size_t i = 1; i < at.size(); ++i) if (at[i] - at[i - 1] != bmp280_period_ms) return false;
+	return true;
 }
 
 template <typename TTransport>
@@ -194,13 +203,14 @@ void datasheetVector(const char* name) {
 	bmp280<TTransport> sensor(param, chip);
 	double t = NAN, p = NAN;
 	check(!sensor.GetTemperature(&t) && std::isnan(t), "no reading claimed before the first measurement");
-	int n = run(sensor, chip, 0, 3000, &t, &p);
+	std::vector<uint32_t> at;
+	int n = run(sensor, chip, 0, 3000, &t, &p, &at);
 	std::printf("        T = %.2f C   P = %.2f Pa   (%d readings in 3 s)\n", t, p, n);
 	check(std::fabs(t - 25.08) < 0.005, "temperature matches the datasheet example, 25.08 C");
 	// The datasheet prints 100653.27. Its double formula evaluated at full
 	// precision gives 100653.258 and its 64 bit integer formula 100653.254.
 	check(std::fabs(p - 100653.27) < 0.05, "pressure matches the datasheet example, 100653.27 Pa");
-	check(n == 2, "one reading per period");
+	check(n == 2 && steadyPeriod(at), "one reading per period, 1 s apart start to start");
 	check(chip.resets == 1 && chip.wrote(0xE0, 0xB6), "soft reset issued once");
 	check(chip.wrote(0xF5, 0x48), "config = t_sb 125 ms, filter x4, 4 wire (0x48)");
 	check(chip.wrote(0xF4, 0x26), "ctrl_meas = osrs_t x1, osrs_p x1, forced (0x26)");
@@ -278,7 +288,9 @@ int main() {
 		MockChip chip;
 		bmp280<LoopI2C> sensor(param, chip);
 		uint32_t start = 0xFFFFFFFFu - 2500;	// wraps 2.5 s into the run
-		check(run(sensor, chip, start, 6000) == 4, "readings keep their 1.2 s rhythm across the wrap");
+		std::vector<uint32_t> at;
+		const int n = run(sensor, chip, start, 6000, nullptr, nullptr, &at);
+		check(n >= 5 && steadyPeriod(at), "readings keep their 1 s rhythm across the wrap");
 	}
 
 	std::printf("xbmp280: sleep times under an OS\n");

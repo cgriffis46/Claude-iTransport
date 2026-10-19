@@ -27,6 +27,9 @@ pull request, newest first.
   - Unchanged: an Si7021 heater change still starts the period over.
   - Their tests check the spacing the same way, including the LPS35HW
     measuring on its own at an ODR above 0.
+- `bmp280` (every 1 s) measures start to start too. On the L432KC board its
+  readings came 1211 ms apart; its test now checks them 1 s apart, including
+  across the tick counter's wrap.
 
 ### 2026-10-18
 

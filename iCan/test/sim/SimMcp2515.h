@@ -1,7 +1,7 @@
 /*
  * SimMcp2515.h
  *
- *  MCP2515s on a simulated CAN bus, for the host tests.
+ *  The MCP2515 simulated, for the host tests.
  *
  *  Mcp2515 is the chip as an SPI slave, a byte at a time: every
  *  instruction of the datasheet's table 12-1 (READ STATUS and RX STATUS
@@ -14,15 +14,11 @@
  *  recovery after 128 x 11 recessive bits. Register reset values from
  *  table 11-2 (CANCTRL as 0x87, register 10-1's).
  *
- *  CanBus joins chips: on every advance() the pending frames are
- *  arbitrated (identifier, then standard before extended, data before
- *  remote; per chip, the buffer with the highest TXP, then the highest
- *  number, section 3.2), a frame takes its unstuffed bit count on the bus,
- *  and is acknowledged if another chip in normal mode at the same bit rate
- *  is there. Errors, simplified: no ACK costs the sender 8 (not once it is
- *  error passive, CAN's exception), a frame disturbed by a chip at another
- *  bit rate or by injected noise costs the sender 8 and each receiver 1.
- *  Each success takes 1 off TEC and REC.
+ *  It joins SimCanBus.h's bus as a CanNode. Errors, simplified: no ACK costs
+ *  the sender 8 (not once it is error passive, CAN's exception), a disturbed
+ *  frame costs the sender 8 and each receiver 1, each success takes 1 off
+ *  TEC and REC. Per chip, the buffer with the highest TXP goes first, then
+ *  the highest number (datasheet section 3.2).
  *
  *  Faults: absent (the bus reads 0xFF), stuck (reads 0x00), powerLoss()
  *  (back to reset values), ignoreCnf (configuration writes don't take),
@@ -42,10 +38,9 @@
 #include <algorithm>
 #include "iBlockTransport.h"
 #include "SpiBlockTransport.h"
+#include "SimCanBus.h"
 
 namespace sim {
-
-class CanBus;
 
 // The bit rate CNF1..3 give with oscHz, or 0 if they aren't valid.
 inline uint32_t bitrateOf(uint8_t cnf1, uint8_t cnf2, uint8_t cnf3, uint32_t oscHz) {
@@ -57,7 +52,7 @@ inline uint32_t bitrateOf(uint8_t cnf1, uint8_t cnf2, uint8_t cnf3, uint32_t osc
 	return (uint32_t)(oscHz / (2ull * brp * n));   // rounded down when it isn't exact
 }
 
-class Mcp2515 {
+class Mcp2515 : public CanNode {
 public:
 	explicit Mcp2515(uint32_t oscHz) : osc(oscHz) { reset(); }
 
@@ -73,13 +68,12 @@ public:
 	uint32_t resets = 0, spiFrames = 0;
 	uint32_t txOk = 0, rxOk = 0;
 	uint64_t nowUs = 0;
-	CanBus* bus = nullptr;
 
 	void powerLoss() { reset(); }
 
 	uint8_t mode() const { return reg[0x0E] & 0xE0; }
 	bool intLow() const { return (reg[0x2C] & reg[0x2B]) != 0; }
-	uint32_t bitrate() const { return bitrateOf(reg[0x2A], reg[0x29], reg[0x28], osc); }
+	uint32_t bitrate() const override { return bitrateOf(reg[0x2A], reg[0x29], reg[0x28], osc); }
 	uint8_t tec() const { return reg[0x1C]; }
 	uint8_t rec() const { return reg[0x1D]; }
 	bool busOff() const { return busOffNow; }
@@ -145,11 +139,13 @@ public:
 	uint32_t earlyAccesses = 0;   // SPI before the oscillator start-up ended
 
 	// ---- the CAN side, for CanBus ----
-	struct TxFrame { int buf; uint32_t id; bool ext, rtr; uint8_t dlc; uint8_t data[8]; };
-	bool onBus() const { return !busOffNow && (mode() == 0x00 || mode() == 0x60); }
+	bool onBus() const override { return !busOffNow && (mode() == 0x00 || mode() == 0x60); }
+	bool acks() const override { return !busOffNow && mode() == 0x00; }
+	bool loopback() const override { return mode() == 0x40; }
 	bool canSend() const { return !busOffNow && (mode() == 0x00 || mode() == 0x40); }
 	// The buffer this chip would send next: highest TXP, then highest number.
-	bool pendingTx(TxFrame* f) const {
+	bool pendingTx(TxFrame* f) const override {
+		if (!canSend()) return false;
 		int best = -1, bestP = -1;
 		for (int n = 2; n >= 0; --n) {
 			const uint8_t ctrl = reg[0x30 + 0x10 * n];
@@ -167,7 +163,7 @@ public:
 		memcpy(f->data, &b[5], 8);
 		return true;
 	}
-	void txDone(int buf) {
+	void txDone(int buf) override {
 		uint8_t& ctrl = reg[0x30 + 0x10 * buf];
 		ctrl &= (uint8_t)~(0x08 | 0x10 | 0x20);
 		reg[0x2C] |= (uint8_t)(0x04 << buf);
@@ -175,19 +171,19 @@ public:
 		++txOk;
 		checkModeChange();
 	}
-	void txError(int buf, bool ackError) {
+	void txError(int buf, bool ackError) override {
 		reg[0x30 + 0x10 * buf] |= 0x10;   // TXERR
 		reg[0x2C] |= 0x80;                 // MERRF
 		// An error-passive transmitter's ACK error doesn't count (CAN's exception)
 		if (!(ackError && reg[0x1C] >= 128)) addTec(8);
 	}
-	void lostArbitration(int buf) { reg[0x30 + 0x10 * buf] |= 0x20; }
-	void rxError() {
+	void lostArbitration(int buf) override { reg[0x30 + 0x10 * buf] |= 0x20; }
+	void rxError() override {
 		reg[0x2C] |= 0x80;
 		if (reg[0x1D] < 255) { ++reg[0x1D]; updateEflg(); }
 	}
 	// A frame seen on the bus (or looped back).
-	void receive(uint32_t id, bool ext, bool rtr, uint8_t dlc, const uint8_t* data) {
+	void receive(uint32_t id, bool ext, bool rtr, uint8_t dlc, const uint8_t* data) override {
 		if (reg[0x1D] > 0 && reg[0x1D] < 128) --reg[0x1D];
 		else if (reg[0x1D] >= 128) reg[0x1D] = 120;   // passive receiver back under 128 (simplified)
 		updateEflg();
@@ -226,7 +222,7 @@ public:
 	uint64_t resetGapUs = ~0ull;   // the shortest time from a RESET to the next access
 
 	// Time passes; bus-off recovery after 128 x 11 bit times.
-	void tick(uint64_t us) {
+	void tick(uint64_t us) override {
 		nowUs = us;
 		if (busOffNow && bitrate() != 0 && mode() != 0x80 &&
 		    nowUs - busOffAtUs >= 128ull * 11ull * 1000000ull / bitrate()) {
@@ -367,107 +363,6 @@ private:
 	bool afterReset = false;
 	bool busOffNow = false;
 	uint64_t busOffAtUs = 0;
-};
-
-// The bus: chips joined, frames arbitrated and timed.
-class CanBus {
-public:
-	void attach(Mcp2515& c) { chips.push_back(&c); c.bus = this; }
-	int noise = 0;              // the next n frames are destroyed
-	uint32_t frames = 0, errorFrames = 0;
-	// Frames put on the bus by the test itself (another node, not a chip):
-	// sent at bitrate with an ACK from whoever is listening.
-	struct Raw { uint32_t id; bool ext, rtr; uint8_t dlc; uint8_t data[8]; uint32_t bitrate; };
-	std::vector<Raw> rawQueue;
-
-	static uint32_t bits(bool ext, bool rtr, uint8_t dlc) {
-		const uint32_t n = rtr ? 0 : (dlc > 8 ? 8 : dlc);
-		return (ext ? 67u : 47u) + 8u * n;   // unstuffed, with the 3 bit intermission
-	}
-
-	void advance(uint64_t toUs) {
-		for (Mcp2515* c : chips) c->tick(toUs);
-		while (true) {
-			if (busyUntil > toUs) return;
-			const uint64_t start = busyUntil > lastUs ? busyUntil : lastUs;
-			if (!startFrame(start)) { busyUntil = toUs; break; }
-		}
-		lastUs = toUs;
-	}
-
-private:
-	struct Cand { Mcp2515* chip; Mcp2515::TxFrame f; bool raw; size_t rawIdx; uint32_t rate; };
-
-	static bool before(const Cand& a, const Cand& b) {
-		// Arbitration: the base identifier, then a standard frame before an
-		// extended one with the same base, then the rest, data before remote.
-		const uint32_t ab = a.f.ext ? a.f.id >> 18 : a.f.id, bb = b.f.ext ? b.f.id >> 18 : b.f.id;
-		if (ab != bb) return ab < bb;
-		if (a.f.ext != b.f.ext) return !a.f.ext;
-		if (a.f.ext && a.f.id != b.f.id) return a.f.id < b.f.id;
-		return !a.f.rtr && b.f.rtr;
-	}
-
-	// One frame from start: true if one went (or was destroyed).
-	bool startFrame(uint64_t start) {
-		std::vector<Cand> cands;
-		for (Mcp2515* c : chips) {
-			Cand k; k.chip = c; k.raw = false; k.rawIdx = 0; k.rate = c->bitrate();
-			if (c->canSend() && c->pendingTx(&k.f)) {
-				if (c->mode() == 0x40) {   // loopback: never on the bus
-					c->txDone(k.f.buf);
-					c->receive(k.f.id, k.f.ext, k.f.rtr, k.f.dlc, k.f.data);
-					return true;
-				}
-				cands.push_back(k);
-			}
-		}
-		if (!rawQueue.empty()) {
-			Cand k; k.chip = nullptr; k.raw = true; k.rawIdx = 0; k.rate = rawQueue[0].bitrate;
-			k.f.buf = -1; k.f.id = rawQueue[0].id; k.f.ext = rawQueue[0].ext; k.f.rtr = rawQueue[0].rtr;
-			k.f.dlc = rawQueue[0].dlc; memcpy(k.f.data, rawQueue[0].data, 8);
-			cands.push_back(k);
-		}
-		if (cands.empty()) return false;
-		Cand w = cands[0];
-		for (const Cand& c : cands) if (before(c, w)) w = c;
-		for (const Cand& c : cands) if (c.chip && c.chip != w.chip) c.chip->lostArbitration(c.f.buf);
-		const uint32_t rate = w.rate ? w.rate : 1;
-		busyUntil = start + (uint64_t)bits(w.f.ext, w.f.rtr, w.f.dlc) * 1000000ull / rate + 1;
-		++frames;
-
-		// Who hears it, who acknowledges, who is at the wrong rate.
-		bool ack = false, disturbed = noise > 0;
-		if (noise > 0) --noise;
-		for (Mcp2515* c : chips) {
-			if (c == w.chip || !c->onBus()) continue;
-			if (c->bitrate() != w.rate) { if (c->mode() == 0x00) disturbed = true; continue; }
-			if (c->mode() == 0x00) ack = true;
-		}
-		if (w.raw) ack = true;   // the test's node is acknowledged by its own peers
-		if (disturbed) {
-			++errorFrames;
-			if (w.chip) w.chip->txError(w.f.buf, false);
-			for (Mcp2515* c : chips) if (c != w.chip && c->onBus() && c->mode() == 0x00) c->rxError();
-			if (w.raw) rawQueue.erase(rawQueue.begin());   // the raw node gives up (keeps tests simple)
-			return true;
-		}
-		if (!ack) {
-			++errorFrames;
-			w.chip->txError(w.f.buf, true);
-			return true;
-		}
-		if (w.chip) w.chip->txDone(w.f.buf);
-		else rawQueue.erase(rawQueue.begin());
-		for (Mcp2515* c : chips) {
-			if (c == w.chip || !c->onBus() || c->bitrate() != w.rate) continue;
-			c->receive(w.f.id, w.f.ext, w.f.rtr, w.f.dlc, w.f.data);
-		}
-		return true;
-	}
-
-	std::vector<Mcp2515*> chips;
-	uint64_t busyUntil = 0, lastUs = 0;
 };
 
 // ---- transport 1: a bare iBlockTransport ----

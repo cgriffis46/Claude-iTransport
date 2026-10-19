@@ -163,13 +163,15 @@ struct Timing {
 };
 
 // The exact bit rate with the sample point nearest samplePointPermille:
-// the smallest prescaler that gives a whole number of TQ, 6 to 25, in a
-// bit (the most TQ, so the finest choice of sample point). False if
+// of the prescalers that give a whole number of TQ, 6 to 25, in a bit, the
+// one whose sample point is nearest (on a tie, the most TQ). False if
 // oscHz can't make the bit rate exactly, as an 8 MHz crystal can't make
 // 1 Mbit/s (4 TQ a bit, under the 6 needed). SJW is 1 ("usually enough",
 // section 5.3, and all three reference drivers' default).
 inline bool computeTiming(uint32_t oscHz, uint32_t bitrate, uint16_t samplePointPermille, Timing* t) {
 	if (bitrate == 0 || oscHz == 0 || samplePointPermille < 500 || samplePointPermille > 950) return false;
+	bool found = false;
+	uint32_t bestErr = 0;
 	for (uint32_t brp = 1; brp <= 64; ++brp) {
 		const uint64_t div = 2ull * brp * bitrate;
 		if (oscHz % div != 0) continue;
@@ -185,14 +187,18 @@ inline bool computeTiming(uint32_t oscHz, uint32_t bitrate, uint16_t samplePoint
 		uint32_t ps1 = tseg1 - prop;
 		if (ps1 > 8) { ps1 = 8; prop = tseg1 - 8; }
 		if (prop > 8) continue;
+		const uint32_t sp = 1000u * (1u + tseg1) / n;
+		const uint32_t err = sp > samplePointPermille ? sp - samplePointPermille : samplePointPermille - sp;
+		if (found && err >= bestErr) continue;   // smaller prescalers (more TQ) win ties
+		found = true;
+		bestErr = err;
 		t->prescaler = (uint8_t)brp;
 		t->propSeg = (uint8_t)prop;
 		t->ps1 = (uint8_t)ps1;
 		t->ps2 = (uint8_t)ps2;
 		t->sjw = 1;
-		return true;
 	}
-	return false;
+	return found;
 }
 
 } // namespace mcp251x

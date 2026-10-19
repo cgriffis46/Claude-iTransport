@@ -54,7 +54,8 @@ iRadio/                  radios: the Davis ISS receiver on an RFM69, with
                          RFM95 (SX1276) and SX1262 (SX126x) LoRa radios;
                          a LoRaWAN Class A MAC; a MeshCore node; examples
                          for the RAK4631 (Zephyr) and RAK11310 (Pico SDK)
-iCan/                    CAN: the iCan interface and the MCP2515 over SPI
+iCan/                    CAN: the iCan interface, the MCP2515 over SPI and
+                         an STM32's own bxCAN through ST's HAL
 ```
 
 safeTransport (the Safe interface, safety devices and zones, the safety
@@ -568,7 +569,7 @@ GNSS receivers on a UART (`iTransport`): `nmea/` holds what they share,
   `Stats`, and `iCan` (`start`, `stop`, `send`, `receive`, `state`, error
   counts, `txPending`). Queues are single producer, single consumer:
   `send()` from one thread, `receive()` from one, `main()` in the driver's.
-  No CAN FD. Meant to take an STM32 bxCAN/FDCAN (the L476RG's) later.
+  No CAN FD. Implemented by `mcp2515` and `Stm32BxCan`.
 - `mcp2515<TTransport>` (header only, `mcp2515/src/mcp2515.tpp`), on an
   `iBlockTransport` (instruction and address as the header): param `oscHz`
   (the module's crystal), `intPin` (`onInt()` from INT's falling edge),
@@ -615,6 +616,50 @@ GNSS receivers on a UART (`iTransport`): `nmea/` holds what they share,
   (`-DMCP2515_REF_DIR=<arduino-mcp2515>`, `test/ref/` stands in for
   Arduino.h and SPI.h): arduino-mcp2515 on a simulated chip, exchanging
   frames with this driver.
+- `hw/stm32/`: `Stm32BxCan` (an `iCan` on ST's HAL CAN driver, any bxCAN:
+  F1/F2/F4/F7/L4), `xStm32BxCan` (CMSIS-RTOS2, flag 0x01000000),
+  `BxCanTiming.h` (`bxcan::computeTiming` from PCLK1: exact rate, sample
+  point nearest the one asked for, 8..25 TQ, BS2 >= 2, SJW 1), and
+  `Stm32CanItCallbacks.cpp` (the HAL's weak callbacks: compile it into the
+  application; `USE_HAL_CAN_REGISTER_CALLBACKS` 0). Instances found by
+  handle (3 at most). `start()`: HAL_CAN_DeInit + HAL_CAN_Init (ABOM off,
+  NART off, RFLM off, TXFP = `inOrder`), filter bank 0 32 bit mask 0 ->
+  FIFO 0, notifications RX0 pending/overrun, TX empty, EWG/EPV/BOF + ERROR
+  (no LEC: it would fire on every error frame, so `busErrors` stays 0),
+  HAL_CAN_Start. The HAL busy-waits up to 10 ms for the peripheral in each
+  of those, in `main()`'s thread. RX in the interrupt into a 32 frame
+  queue; TX mailboxes filled by `main()`. ESR every 10 ms (TEC, REC, state)
+  and the HAL state must be LISTENING (else a fault: something stopped it).
+  Bus-off: abort mailboxes, HAL_CAN_Stop, off until `start()` or
+  `autoRestart`. CubeMX: CAN1 on, its RX0/TX/SCE interrupts in NVIC (their
+  handlers call HAL_CAN_IRQHandler). ~2.3 KB code, 0.9 KB RAM an instance
+  (M4F, -Os), plus the HAL's CAN driver.
+- `bxcan_test` (61, `-DSTM32L4_HAL_DIR=<stm32l4xx_hal_driver>`): ST's real
+  `stm32l4xx_hal_can.c` (v1.13.6) compiled as C++ on the PC, over a
+  simulated bxCAN (`test/stm32/sim/SimBxCan.h`): its registers are
+  `sim::Reg` proxies (stand-in `stm32l4xx.h`), so every HAL write gets the
+  hardware's rules (w1c flags, INRQ/INAK, TXRQ, ABRQ, RFOM, FIFO depth 3
+  and overrun, ERRI, TXFP order, bus-off recovery). The rules are general
+  knowledge of ST's reference manual, not checked against RM0351 here.
+  HAL_GetTick() moves on while the HAL busy-waits, so its timeouts end.
+  The stand-in uses ST's real `stm32l4xx_hal_def.h`; its 277 CAN defines
+  are copied verbatim from `stm32l476xx.h` (Apache-2.0), and
+  `bxcan_defs_test` (`-DSTM32L4_CMSIS_DEVICE_DIR=<cmsis_device_l4>`) checks
+  them line by line. `test/sim/SimCanBus.h` holds the shared bus and the
+  `CanNode` interface both simulated controllers implement. Exchanges
+  with MCP2515s (8 and 16 MHz) and a second bxCAN (42 MHz PCLK1) at
+  125k-1M, TXFP order, 300 frames back to back, FIFO overrun with the
+  interrupts held off, queue full, silent loopback, silent, alone, bus-off
+  and autoRestart, HAL timeouts (INAK never, never leaving init), the
+  peripheral stopped behind its back, tick wrap, `xStm32BxCan`; 14
+  deliberate breaks caught.
+- The SparkFun CAN-BUS shield (v13; the owner's, with the NUCLEO-L476RG):
+  MCP2515 with a 16 MHz crystal and an MCP2551, both on 5 V; CS D10, INT
+  D2, SPI D11-D13, LEDs D7/D8, joystick on A1-A5 (to ground, no pull-ups),
+  MCP2515 RESET on the Arduino reset. At VDD 5 V the MCP2515 wants 3.5 V
+  for a high on SCK/SI/CS (datasheet table 13-1): 3.3 V logic is out of
+  spec, and SO/INT come back at 5 V (FT pins needed). The second node: an
+  L432KC with an Adafruit TJA1051T/3 breakout (VIO at 3.3 V).
 
 ### PLCTransport: its own repository now
 The PLC tag database (`PlcTagRegistry`), the CIP tag codec and TCP
@@ -827,7 +872,7 @@ cmake -S iDisplay -B build -DSENSOR_FW_HARDWARE=HOST \
 cmake -S iRadio -B build -DSENSOR_FW_HARDWARE=HOST \
       -DITRANSPORT_BUILD_WIRINGPI=OFF -DSENSOR_FW_BUILD_TESTS=ON   # davis, rfm95, sx126x, aes_cmac, lorawan, meshcore tests
 cmake -S iCan -B build -DSENSOR_FW_HARDWARE=HOST \
-      -DITRANSPORT_BUILD_WIRINGPI=OFF -DSENSOR_FW_BUILD_TESTS=ON   # mcp2515_test (+ mcp2515_ref_test with MCP2515_REF_DIR)
+      -DITRANSPORT_BUILD_WIRINGPI=OFF -DSENSOR_FW_BUILD_TESTS=ON   # mcp2515_test (+ mcp2515_ref_test, bxcan_test, bxcan_defs_test with their dirs)
 ```
 
 Last known results: isensor 33 tests (its 20 drivers plus nmea_parser_test and
@@ -839,8 +884,9 @@ hd44780_test, gui_test, hmi_test, hmi_gen_test, hmi_render_test and itransport's
 davis_rfm69_test, xdavis_rfm69_test, aes_cmac_test, rfm95_test,
 lorawan_frame_test, lorawan_mac_test, meshcore_crypto_test,
 meshcore_packet_test, meshcore_node_test, sx126x_test, sx126x_pico_test
-and itransport's 11), iCan 13 (mcp2515_test, mcp2515_ref_test with
-MCP2515_REF_DIR, and itransport's 11), all passing,
+and itransport's 11), iCan 12 (mcp2515_test and itransport's 11; 15 with
+MCP2515_REF_DIR, STM32L4_HAL_DIR and STM32L4_CMSIS_DEVICE_DIR:
+mcp2515_ref_test, bxcan_test, bxcan_defs_test), all passing,
 at ITRANSPORT_DEBUG 0 and 3. `python3 tools/saleae/test_saleae_log.py`: 9. Each test file also
 has a one-line `g++` build command in its header.
 
@@ -1030,6 +1076,8 @@ STM32L432KC (L4).
 38. `iCan/`: the `iCan` interface and an MCP2515 driver, checked against
     the datasheet, three other drivers and a simulated bus; autowp's
     arduino-mcp2515 run against the same simulation.
+39. `Stm32BxCan`: the STM32's own CAN behind `iCan`, tested by running ST's
+    real HAL CAN driver on the PC over a simulated bxCAN.
 
 ## Open items
 
@@ -1137,7 +1185,13 @@ STM32L432KC (L4).
 - `mcp2515`: not run against a chip. No acceptance filters, one-shot
   mode, TX abort, sleep/wake-up or RXnBF pins. How many frames it keeps
   up with depends on the SPI clock and the thread (the simulation's 10 us a
-  step is a guess). The NUCLEO-L476RG is the first board; its own bxCAN
-  behind `iCan` is not written.
+  step is a guess). The NUCLEO-L476RG with the SparkFun shield is the
+  first board (5 V logic levels: see above).
+- `Stm32BxCan`: not run on a chip. The simulated bxCAN's register rules are
+  from memory of ST's reference manual (RM0351 not read here); whether the
+  MCR RESET bit also clears TEC/REC is assumed (the simulation says yes).
+  No filters beyond accept-all, FIFO 1, time-triggered mode, sleep/wake-up
+  or CAN2/CAN3 filter splitting; the F1's HAL (a different CAN API in old
+  versions) not checked.
 - `iTransport/itransport/REMOVED.txt` is left over from the zip import;
   the files it names are already gone.

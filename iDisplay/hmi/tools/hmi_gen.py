@@ -39,12 +39,32 @@ The JSON (every key is checked; an unknown one is an error):
 value: "width" (default 6, the number's cells; the unit comes after),
 "decimals" (0-6, default 0), "align" ("right" or "left"). time: "format"
 "hhmm" or "hhmmss"; the tag holds seconds (since midnight, or Unix time).
-Text may use printable ASCII and the degree sign (shown with the LCD's
-own). Every item must fit on the display, and items on a screen must not
-overlap.
+choice: "options": [{"label": "AUTO", "value": 0}, ...], the tag shown as
+the label of the option with its value. Text may use printable ASCII and
+the degree sign (shown with the LCD's own). Every item must fit on the
+display, and items on a screen must not overlap.
+
+Editable fields: a value, state or choice with an "edit":
+
+    {"at": [8, 1], "value": "tank.setpoint", "width": 5, "decimals": 1, "unit": " %",
+     "edit": {"label": "Level setpoint", "min": 0, "max": 100, "step": 0.5,
+              "level": "operator"}}
+    {"at": [6, 1], "state": "pump1.enable", "on": "ON", "off": "OFF",
+     "edit": {"label": "Pump 1 enable"}}
+
+A value's edit needs min, max and step: max - min a whole number of steps,
+min and step exact at its decimals, and both ends fitting its width.
+"level" ("operator" or "engineer") asks for that level's PIN first; the
+PINs come from the application (xHmi::setPin), never from the JSON, except
+"samplePins" for the preview and tests. A screen with fields can't use
+"enter" in its keys (Enter starts editing there), its fields can't be on
+the last row (the status line while editing), and the display needs two
+rows or more. "editTimeoutMs" (default 30000) drops an edit left alone;
+"unlockTimeoutMs" (default 120000) ends a PIN's unlock after the last key.
 """
 
 import argparse
+import math
 import json
 import os
 import re
@@ -52,6 +72,9 @@ import sys
 
 KEYS = ['up', 'down', 'enter', 'back', 'left', 'right']
 DEGREE = '\x7f'                       # iDisplay's kDegreeChar
+LEVELS = {'operator': 'Operator', 'engineer': 'Engineer'}
+MAX_CHOICES = 32
+MAX_FIELDS = 16                       # per screen
 MAX_TAGS = 64                         # xHmi::kMaxTags
 MAX_TAG_NAME = 63                     # PlcTagSnapshot::kMaxName
 MAX_SCREENS = 254                     # kHmiNoScreen is 255
@@ -108,8 +131,35 @@ def tag_name(s, where):
     return s
 
 
+def format_number(v, decimals):
+    """xHmi::formatNumber: the text, None for NaN/infinite, '' when too long."""
+    if v != v or v in (float('inf'), float('-inf')):
+        return None
+    p = 1.0
+    for _ in range(min(decimals, 6)):
+        p *= 10
+    a = abs(v) * p
+    if a >= 1e15:
+        return ''
+    u = int(math.floor(a + 0.5))
+    digits = str(u).rjust(decimals + 1, '0')
+    text = digits[:len(digits) - decimals] + '.' + digits[len(digits) - decimals:] if decimals else digits
+    return ('-' if v < 0 and u != 0 else '') + text
+
+
+def whole(x, tol=1e-9):
+    return abs(x - round(x)) <= tol * max(1.0, abs(x))
+
+
+def number(v, where):
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or v != v or v in (float('inf'), float('-inf')):
+        fail(where, 'must be a number')
+    return float(v)
+
+
 def normalize(doc, default_name):
-    check_keys(doc, '', {'name', 'display', 'refreshMs', 'samples', 'screens'}, ('display', 'screens'))
+    check_keys(doc, '', {'name', 'display', 'refreshMs', 'samples', 'samplePins', 'editTimeoutMs',
+                         'unlockTimeoutMs', 'screens'}, ('display', 'screens'))
     name = doc.get('name', default_name)
     if not isinstance(name, str) or not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*', name):
         fail('name', 'must be a C identifier')
@@ -133,6 +183,13 @@ def normalize(doc, default_name):
     cols, rows = display['cols'], display['rows']
 
     refresh = int_in(doc.get('refreshMs', 500), 50, 60000, 'refreshMs')
+    edit_timeout = int_in(doc.get('editTimeoutMs', 30000), 1000, 3600000, 'editTimeoutMs')
+    unlock_timeout = int_in(doc.get('unlockTimeoutMs', 120000), 1000, 86400000, 'unlockTimeoutMs')
+    pins = doc.get('samplePins', {})
+    check_keys(pins, 'samplePins', set(LEVELS))
+    for k, v in pins.items():
+        if not (isinstance(v, str) and re.fullmatch(r'[0-9]{4}', v)):
+            fail(f'samplePins.{k}', 'must be 4 digits, as a string')
 
     screens_in = doc['screens']
     if not isinstance(screens_in, list) or not screens_in:
@@ -175,12 +232,13 @@ def normalize(doc, default_name):
         used = {}                                 # (col, row) -> item index
         for j, it in enumerate(s['items']):
             iw = f'{where}.items[{j}]'
-            kinds = [k for k in ('text', 'value', 'state', 'time') if isinstance(it, dict) and k in it]
+            kinds = [k for k in ('text', 'value', 'state', 'choice', 'time') if isinstance(it, dict) and k in it]
             if len(kinds) != 1:
-                fail(iw, 'needs exactly one of "text", "value", "state" or "time"')
+                fail(iw, 'needs exactly one of "text", "value", "state", "choice" or "time"')
             kind = kinds[0]
-            allowed = {'at', kind} | {'value': {'width', 'decimals', 'unit', 'align'},
-                        'state': {'on', 'off'},
+            allowed = {'at', kind} | {'value': {'width', 'decimals', 'unit', 'align', 'edit'},
+                        'state': {'on', 'off', 'edit'},
+                        'choice': {'options', 'edit'},
                         'time': {'format'},
                         'text': set()}[kind]
             check_keys(it, iw, allowed, ('at',))
@@ -211,13 +269,35 @@ def normalize(doc, default_name):
                 item['on'] = lcd_text(it['on'], iw + '.on')
                 item['off'] = lcd_text(it['off'], iw + '.off')
                 item['width'] = max(len(item['on']), len(item['off']), 2)   # room for "--"
+            elif kind == 'choice':
+                item['tag'] = tag_index(it['choice'], iw + '.choice')
+                check_keys(it, iw, allowed, ('at', 'options'))
+                opts = it['options']
+                if not isinstance(opts, list) or not 1 <= len(opts) <= MAX_CHOICES:
+                    fail(iw + '.options', f'must be a list of 1 to {MAX_CHOICES} options')
+                item['choices'] = []
+                for k, o in enumerate(opts):
+                    ow = f'{iw}.options[{k}]'
+                    check_keys(o, ow, {'label', 'value'}, ('label', 'value'))
+                    label = lcd_text(o['label'], ow + '.label')
+                    if not label:
+                        fail(ow + '.label', 'is empty')
+                    v = number(o['value'], ow + '.value')
+                    if any(c['value'] == v for c in item['choices']):
+                        fail(ow + '.value', f'{o["value"]} is already another option\'s')
+                    item['choices'].append({'label': label, 'value': v})
+                item['width'] = max([len(c['label']) for c in item['choices']] + [2])
             else:
                 item['tag'] = tag_index(it['time'], iw + '.time')
                 fmt = it.get('format', 'hhmm')
                 if fmt not in ('hhmm', 'hhmmss'):
                     fail(iw + '.format', 'must be "hhmm" or "hhmmss"')
                 item['seconds'] = fmt == 'hhmmss'
-            if kind == 'state':
+            if 'edit' in it:
+                item['edit'] = edit_field(it['edit'], item, iw + '.edit', cols)
+                if row == rows - 1:
+                    fail(iw, 'is an editable field on the last row, which is the status line while editing')
+            if kind in ('state', 'choice'):
                 width = item['width']
             elif kind == 'time':
                 width = 8 if item['seconds'] else 5
@@ -228,6 +308,14 @@ def normalize(doc, default_name):
                     fail(iw, f'overlaps {where}.items[{used[(c, row)]}] at column {c}, row {row}')
                 used[(c, row)] = j
             items.append(item)
+        nfields = sum(1 for x in items if 'edit' in x)
+        if nfields:
+            if 'enter' in keys:
+                fail(where + '.keys.enter', 'a screen with editable fields uses Enter to edit them')
+            if rows < 2:
+                fail(where, 'editable fields need a display of two rows or more')
+            if nfields > MAX_FIELDS:
+                fail(where, f'more than {MAX_FIELDS} editable fields')
         screens.append({'id': s['id'], 'keys': keys, 'items': items})
 
     samples = doc.get('samples', {})
@@ -237,7 +325,41 @@ def normalize(doc, default_name):
             fail(f'samples.{k}', 'must be a number, true/false or null')
 
     return {'name': name, 'display': display, 'refreshMs': refresh, 'tags': tags,
-            'samples': samples, 'screens': screens}
+            'samples': samples, 'samplePins': pins, 'editTimeoutMs': edit_timeout,
+            'unlockTimeoutMs': unlock_timeout, 'screens': screens}
+
+
+def edit_field(e, item, where, cols):
+    kind = item['kind']
+    allowed = {'label', 'level'} | ({'min', 'max', 'step'} if kind == 'value' else set())
+    check_keys(e, where, allowed, ('label', 'min', 'max', 'step') if kind == 'value' else ('label',))
+    label = lcd_text(e['label'], where + '.label')
+    if not label:
+        fail(where + '.label', 'is empty')
+    if len(label) > cols:
+        fail(where + '.label', f'is longer than the display\'s {cols} columns')
+    level = e.get('level', 'none')
+    if level != 'none' and level not in LEVELS:
+        fail(where + '.level', 'must be "operator" or "engineer"')
+    out = {'label': label, 'level': level}
+    if kind == 'value':
+        lo, hi, st = number(e['min'], where + '.min'), number(e['max'], where + '.max'), number(e['step'], where + '.step')
+        if not lo < hi:
+            fail(where, 'min must be below max')
+        if not st > 0:
+            fail(where + '.step', 'must be above 0')
+        if not whole((hi - lo) / st):
+            fail(where, f'max - min ({hi - lo:g}) is not a whole number of steps of {st:g}')
+        p = 10 ** item['decimals']
+        for name, v in (('min', lo), ('step', st)):
+            if not whole(v * p, 1e-6):
+                fail(f'{where}.{name}', f'{v:g} can\'t be shown with {item["decimals"]} decimals')
+        for name, v in (('min', lo), ('max', hi)):
+            t = format_number(v, item['decimals'])
+            if not t or len(t) > item['width']:
+                fail(f'{where}.{name}', f'"{t}" doesn\'t fit the field\'s width of {item["width"]}')
+        out.update({'min': lo, 'max': hi, 'step': st})
+    return out
 
 
 def c_string(s):
@@ -254,6 +376,11 @@ def c_string(s):
             out.append('\\%03o' % o)                # octal stops at 3 digits
     out.append('"')
     return ''.join(out)
+
+
+def c_double(v):
+    r = repr(float(v))
+    return r if ('.' in r or 'e' in r) else r + '.0'
 
 
 def c_str_or_null(s):
@@ -273,7 +400,7 @@ extern const idisplay::xHmiLayout {n}_hmi;
 
 def gen_source(h):
     n = h['name']
-    kinds = {'text': 'Text', 'value': 'Value', 'state': 'State', 'time': 'Time'}
+    kinds = {'text': 'Text', 'value': 'Value', 'state': 'State', 'choice': 'Choice', 'time': 'Time'}
     lines = [f'// Generated by iDisplay/hmi/tools/hmi_gen.py from {n}\'s JSON. Don\'t edit:',
              '// change the JSON and generate it again.',
              f'#include "{n}_hmi.h"', '', 'using namespace idisplay;', '', 'namespace {', '']
@@ -286,20 +413,34 @@ def gen_source(h):
     lines.append('')
     for i, s in enumerate(h['screens']):
         lines.append(f'// {s["id"]}')
+        for j, it in enumerate(s['items']):
+            if it['kind'] == 'choice':
+                lines.append(f'const xHmiChoice kChoices{i}_{j}[] = {{')
+                for c in it['choices']:
+                    lines.append(f'    {{{c_string(c["label"])}, {c_double(c["value"])}}},')
+                lines.append('};')
+            if 'edit' in it:
+                e = it['edit']
+                lines.append(f'const xHmiEdit kEdit{i}_{j} = {{{c_string(e["label"])}, {c_double(e.get("min", 0))}, '
+                             f'{c_double(e.get("max", 0))}, {c_double(e.get("step", 0))}, '
+                             f'xHmiLevel::{LEVELS.get(e["level"], "None")}}};')
         lines.append(f'const xHmiItem kItems{i}[] = {{')
         for it in s['items']:
             k = it['kind']
             tag = it.get('tag')
-            lines.append('    {xHmiKind::%s, %d, %d, %d, %d, xHmiAlign::%s, %s, %s, %s, %s, %s, %s},' % (
+            j = s['items'].index(it)
+            lines.append('    {xHmiKind::%s, %d, %d, %d, %d, xHmiAlign::%s, %s, %s, %s, %s, %s, %s, %s, %d, %s},' % (
                 kinds[k], it['col'], it['row'], it.get('width', 0), it.get('decimals', 0),
                 'Left' if it.get('align') == 'left' else 'Right',
                 'true' if it.get('seconds') else 'false',
                 'kHmiNoTag' if tag is None else str(tag),
                 c_str_or_null(it.get('text')), c_str_or_null(it.get('unit')),
                 c_str_or_null(it.get('on')) if k == 'state' else 'nullptr',
-                c_str_or_null(it.get('off')) if k == 'state' else 'nullptr'))
+                c_str_or_null(it.get('off')) if k == 'state' else 'nullptr',
+                f'kChoices{i}_{j}' if k == 'choice' else 'nullptr', len(it.get('choices', [])),
+                f'&kEdit{i}_{j}' if 'edit' in it else 'nullptr'))
         if not s['items']:
-            lines.append('    {xHmiKind::Text, 0, 0, 0, 0, xHmiAlign::Right, false, kHmiNoTag, "", nullptr, nullptr, nullptr},')
+            lines.append('    {xHmiKind::Text, 0, 0, 0, 0, xHmiAlign::Right, false, kHmiNoTag, "", nullptr, nullptr, nullptr, nullptr, 0, nullptr},')
         lines.append('};')
         lines.append('')
     lines.append('const xHmiScreen kScreens[] = {')
@@ -312,7 +453,7 @@ def gen_source(h):
     lines.append('')
     d = h['display']
     lines.append(f'const xHmiLayout {n}_hmi = {{{d["cols"]}, {d["rows"]}, {h["refreshMs"]}, kTags, {len(h["tags"])}, '
-                 f'kScreens, {len(h["screens"])}}};')
+                 f'kScreens, {len(h["screens"])}, {h["editTimeoutMs"]}u, {h["unlockTimeoutMs"]}u}};')
     return '\n'.join(lines) + '\n'
 
 
@@ -331,6 +472,10 @@ def gen_samples(h):
             lines.append(f'    {{{c_string(k)}, false, {float(v)!r}}},')
     lines.append(f'    {{nullptr, false, 0}}')
     lines.append('};')
+    lines.append('')
+    for lvl in ('operator', 'engineer'):
+        pin = h['samplePins'].get(lvl)
+        lines.append(f'static const char* const {n}_hmi_pin_{lvl} = {c_string(pin) if pin else "nullptr"};')
     return '\n'.join(lines) + '\n'
 
 

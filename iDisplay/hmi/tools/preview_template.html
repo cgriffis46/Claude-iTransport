@@ -102,8 +102,10 @@ label { display: block; font-size: 13px; color: var(--muted); margin: 8px 0 4px;
     </div>
     <table id="values"></table>
     <div class="status" id="status" role="status"></div>
+    <p class="note" id="pins"></p>
     <p class="note">Live reads <code>GET /api/tags?names=&hellip;</code> every refresh period. Real numbers arrive with
-      6 significant digits (the API's <code>%g</code>), so a value rounded at its last place can differ from the LCD.</p>
+      6 significant digits (the API's <code>%g</code>), so a value rounded at its last place can differ from the LCD.
+      Edits change the samples only; the preview never writes to the device.</p>
   </aside>
 </main>
 <script>/*HMI_RENDER*/</script>
@@ -146,31 +148,58 @@ label { display: block; font-size: 13px; color: var(--muted); margin: 8px 0 4px;
     + d.cols + ' x ' + d.rows + ' characters · ' + layout.screens.length + ' screen' + (layout.screens.length === 1 ? '' : 's')
     + ' · refresh every ' + layout.refreshMs + ' ms';
 
-  let screen = 0;
   let mode = 'samples';
   const samples = {};
   for (const t of layout.tags) samples[t] = t in layout.samples ? layout.samples[t] : undefined;
   let live = {};
   let timer = null;
+  let blinkOn = true;
+
+  // The HMI itself: the same state machine as xHmi on the device. Its
+  // values are the samples or the live ones; a confirmed edit changes the
+  // sample (Samples) or is refused (Live: the preview never writes to the
+  // device).
+  const hmi = new R.Hmi(layout, {
+    read: (i) => R.tagValue(mode === 'live' ? live[layout.tags[i]] : samples[layout.tags[i]]),
+    write: (i, v) => {
+      const t = layout.tags[i];
+      if (mode === 'live' || samples[t] === undefined || !v) return false;
+      samples[t] = v.kind === 'bool' ? v.b : v.number;
+      buildTable();
+      return true;
+    }
+  }, layout.samplePins);
+  hmi.audit = (tag, before, after, ok) => {
+    const show = (v) => !v ? 'unknown' : v.kind === 'bool' ? String(v.b) : String(v.number);
+    setStatus(ok ? 'Wrote ' + tag + ' = ' + show(after) + ' (was ' + show(before) + ') in the samples.'
+                 : mode === 'live' ? 'Not written: the preview never writes to the device. Use the device\'s own page (with a login) for that.'
+                                   : 'Refused: ' + tag + ' has no sample value.', ok ? 'good' : 'bad');
+  };
 
   function glyph(ch) {
     const c = ch.charCodeAt(0);
     return font[c >= 0x20 && c <= 0x7f ? c - 0x20 : '?'.charCodeAt(0) - 0x20];
   }
 
+  // An HD44780 can't show inverse: it shows its blinking cursor. An
+  // SSD1306 shows inverse and has no cursor. As the drivers do.
   function draw() {
     const th = themes[themeSel.value];
-    const rows = R.renderScreen(layout, screen, (i) => R.tagValue(mode === 'live' ? live[layout.tags[i]] : samples[layout.tags[i]]));
+    const out = hmi.render();
+    const lcd = d.type === 'hd44780';
     ctx.fillStyle = th.bg;
     ctx.fillRect(0, 0, canvas.width, canvas.height);
     for (let r = 0; r < d.rows; ++r) {
       for (let c = 0; c < d.cols; ++c) {
-        const g = glyph(rows[r][c]);
+        const g = glyph(out.rows[r][c]);
+        const inv = !lcd && out.inv[r][c] === '1';
+        const block = lcd && blinkOn && out.cursor && out.cursor[0] === c && out.cursor[1] === r;
         const x0 = geo.pad + c * geo.cellW, y0 = geo.pad + r * geo.cellH;
-        const dotsHigh = d.type === 'hd44780' ? 8 : 7;
-        for (let x = 0; x < 5; ++x) {
-          for (let y = 0; y < dotsHigh; ++y) {
-            const lit = y < 7 && (g[x] >> y) & 1;
+        const w = lcd ? 5 : 6, h = 8;
+        for (let x = 0; x < w; ++x) {
+          for (let y = 0; y < h; ++y) {
+            const ink = x < 5 && y < 7 && (g[x] >> y) & 1;
+            const lit = block || (inv ? !ink : ink);
             if (!lit && !th.off) continue;
             ctx.fillStyle = lit ? th.on : th.off;
             ctx.fillRect(x0 + x * geo.pitch, y0 + y * geo.pitch, geo.dot, geo.dot);
@@ -178,34 +207,49 @@ label { display: block; font-size: 13px; color: var(--muted); margin: 8px 0 4px;
         }
       }
     }
-    const shown = rows.map(s => s.replace(/\x7f/g, '°'));
+    const shown = out.rows.map(s => s.replace(/\x7f/g, '°'));
     document.getElementById('text').textContent = shown.join('\n');
-    canvas.setAttribute('aria-label', 'Screen ' + layout.screens[screen].id + ': ' + shown.map(s => s.trim()).filter(Boolean).join(' / '));
+    canvas.setAttribute('aria-label', 'Screen ' + layout.screens[hmi.screen].id + ': ' + shown.map(s => s.trim()).filter(Boolean).join(' / '));
+    const viewing = hmi.mode === 'view' && !hmi.message;
+    const hasFields = layout.screens[hmi.screen].items.some(it => it.edit);
     for (const b of document.querySelectorAll('.keys button'))
-      b.classList.toggle('dead', R.keyTarget(layout, screen, b.dataset.key) < 0);
+      b.classList.toggle('dead', viewing && R.keyTarget(layout, hmi.screen, b.dataset.key) < 0 && !(b.dataset.key === 'enter' && hasFields));
     for (const b of document.querySelectorAll('#screens .chip'))
-      b.setAttribute('aria-current', String(Number(b.dataset.i) === screen));
+      b.setAttribute('aria-current', String(Number(b.dataset.i) === hmi.screen));
   }
 
-  function press(key) {
-    const to = R.keyTarget(layout, screen, key);
-    if (to >= 0) { screen = to; draw(); }
-  }
+  function press(key, action) { hmi.key(key, action || 'press'); blinkOn = true; draw(); }
 
   const screensBox = document.getElementById('screens');
   layout.screens.forEach((s, i) => {
     const b = document.createElement('button');
     b.className = 'chip'; b.textContent = s.id; b.dataset.i = i;
-    b.addEventListener('click', () => { screen = i; draw(); });
+    b.addEventListener('click', () => { hmi.showScreen(i); draw(); });
     screensBox.appendChild(b);
   });
-  for (const b of document.querySelectorAll('.keys button')) b.addEventListener('click', () => press(b.dataset.key));
+  // A key held down auto-repeats, as an xButton with auto-repeat does.
+  for (const b of document.querySelectorAll('.keys button')) {
+    let hold = null, rep = null;
+    const stop = () => { clearTimeout(hold); clearInterval(rep); hold = rep = null; };
+    b.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      press(b.dataset.key);
+      hold = setTimeout(() => { rep = setInterval(() => press(b.dataset.key, 'repeat'), 100); }, 500);
+    });
+    for (const ev of ['pointerup', 'pointerleave', 'pointercancel']) b.addEventListener(ev, stop);
+    b.addEventListener('keydown', (e) => { if (e.key === ' ') { e.preventDefault(); press(b.dataset.key, e.repeat ? 'repeat' : 'press'); } });
+  }
   document.addEventListener('keydown', (e) => {
-    if (e.target.closest('input, select, textarea')) return;
+    if (e.target.closest('input, select, textarea, button')) return;
     const k = { ArrowUp: 'up', ArrowDown: 'down', ArrowLeft: 'left', ArrowRight: 'right', Enter: 'enter', Escape: 'back', Backspace: 'back' }[e.key];
-    if (k) { e.preventDefault(); press(k); }
+    if (k) { e.preventDefault(); press(k, e.repeat ? 'repeat' : 'press'); }
   });
   themeSel.addEventListener('change', draw);
+
+  // The ticker: a refresh every refreshMs, for the edit and unlock
+  // timeouts and the messages, as xGuiTicker on the device.
+  setInterval(() => { hmi.refresh(); draw(); }, layout.refreshMs);
+  setInterval(() => { blinkOn = !blinkOn; if (d.type === 'hd44780') draw(); }, 500);
 
   // The values table: sample inputs, or the live values read.
   const table = document.getElementById('values');
@@ -237,6 +281,13 @@ label { display: block; font-size: 13px; color: var(--muted); margin: 8px 0 4px;
 
   const status = document.getElementById('status');
   function setStatus(text, cls) { status.textContent = text; status.className = 'status' + (cls ? ' ' + cls : ''); }
+
+  const pinNote = document.getElementById('pins');
+  const pins = layout.samplePins || {};
+  const needsPin = layout.screens.some(s => s.items.some(it => it.edit && it.edit.level !== 'none'));
+  pinNote.textContent = !needsPin ? '' : Object.keys(pins).length
+    ? 'PINs in this preview (the JSON\'s samplePins; the device uses its own): ' + Object.keys(pins).map(k => k + ' ' + pins[k]).join(', ') + '.'
+    : 'Some fields need a PIN, and the JSON has no samplePins: they can\'t be unlocked in this preview.';
 
   async function poll() {
     const base = document.getElementById('base').value.trim().replace(/\/+$/, '');

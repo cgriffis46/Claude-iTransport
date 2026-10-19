@@ -211,7 +211,30 @@ pull request, newest first.
 ### 2026-10-17
 
 #### Added
-- An HMI described in JSON, in `iDisplay/hmi`. Only display screens so far:
+- Editable fields in the JSON-described HMI (`iDisplay/hmi`):
+  - What can be a field: a `value`, `state` or new `choice` item with an
+    `"edit"`. A value field needs `min`, `max` and `step`; any field may
+    have an operator or engineer `level`.
+  - On the panel: Enter picks a field, Enter edits it (asking for the
+    level's 4 digit PIN first), Up/Down change it, and the full screen
+    asks `Write X?` with No picked. Yes writes through the new
+    `iTagSource::write()`, and the panel says `Written` or `Refused`.
+  - Protection: three wrong PINs lock PIN entry for 60 s. An edit left
+    alone for 30 s is dropped, and an unlock ends 2 min after the last
+    key. Both times can be set in the JSON.
+  - Every write goes to `xHmi::setAudit()`'s callback.
+  - The generator refuses fields that can't work, such as Enter mapped
+    on a screen with fields, a field on the last row, or limits that
+    aren't whole steps.
+  - The preview runs the same editing (in JavaScript) with the JSON's
+    `samplePins`. It never writes to the device.
+  - The example gains a settings screen.
+  - Tests: `hmi_test`'s editing checks, and `hmi_render_test` comparing
+    the page with the device for 2400 screens and 600 random key
+    scripts. `xHmi` is now about 4.8 KB of code and 332 bytes of RAM
+    (Cortex-M4).
+  ([#50](https://github.com/cgriffis46/Claude-iTransport/pull/50))
+- An HMI described in JSON, in `iDisplay/hmi`. Only display screens in this first version:
   - `hmi/tools/hmi_gen.py` (Python, stdlib only) checks the JSON strictly
     and writes const `xHmiLayout` tables (kept in flash) plus a preview
     page.

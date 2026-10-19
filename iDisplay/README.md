@@ -326,6 +326,99 @@ static xGui gui(lcd, homeScreen);
   row takes about 3 ms at 400 kHz.
 - **Not supported.** The direct GPIO wiring and the backpack's SPI (74HC595) side.
 
+## A serial terminal: the HMI, the log and a shell
+
+A UART can carry the same GUI as the panel, on a laptop running PuTTY,
+`screen`, minicom or Tera Term (anything VT100, set to UTF-8). Each piece is
+optional:
+
+| Class | What it is |
+| --- | --- |
+| `xTerminal<COLS, ROWS, LOG_ROWS, LOG_COLS>` (`terminal/`) | an `iDisplayDevice` over any `iTransport`. The surface is the panel's size, framed by default, with an optional pane of log lines below it. It sends only the cells that changed (cursor moves, `ESC[7m` inverse, the degree sign as UTF-8). Its two 128 byte buffers take turns, so the UART can send from one while the other is filled. After `stuckMs` (1 s) of refused writes it fails, backs off for 2 s, then repaints everything. |
+| `xTerminalKeys` | the terminal's keyboard as keys: arrows, Enter, Backspace/Delete (and Esc twice) as Back, Ctrl-L to repaint. Attach it to the UART. |
+| `xDisplayMirror` (`inc/`) | one GUI on two displays, the panel and the terminal, given to `xGui` as one display. A display that has failed (an unplugged terminal) doesn't hold up the other. |
+| `xLogLines<LINES, WIDTH>` | the last lines of a text log, fed by the debug log's tap (`dbg::setTap`, itransport's `DebugLog.h`). Shown in the terminal's pane, on a screen (`xLogScreen`: Up/Down scroll back, Left/Right sideways, Back pops), or by the shell. |
+| `xShell` | a command line on a UART of its own (or the same one, without the terminal): `help`, `tags`, `get`, `set`, `pin`, `lock`, `log [n]`. |
+| `xLabel`, `xCell`, `xCellScreen` (`hmi/`) | readings laid out in C++ rather than JSON. An `xLabel` is a caption, a value and a unit on one row; its value comes from a variable, a function (a sensor through `Thermometer`, `Barometer`...) or a tag. An `xCell` is a block of labels with an optional title; `xCellScreen` scrolls cells that have more labels than rows. |
+| `xTagTable` (`hmi/`) | the application's own variables (and functions) as an `iTagSource`, for an HMI, labels or the shell without a PLC tag database. Writes must fit the variable's type exactly. |
+
+```cpp
+#include "xTerminal.h"
+#include "xTerminalKeys.h"
+#include "xDisplayMirror.h"
+#include "xLogLines.h"
+#include "xShell.h"
+
+static xLogLines<8, 48> logLines;                       // the debug log's last lines
+static void sleepMs(uint32_t ms) { osDelay(ms); }
+
+static xTerminalConfig termConfig() {
+    xTerminalConfig c;
+    c.sleep = sleepMs;                                  // while the UART is busy
+    c.log = &logLines;
+    return c;
+}
+static xTerminal<20, 4, 6, 48> term(debugUart, termConfig());   // the panel's 20x4, a 6 line log pane
+static xDisplayMirror both(lcd, term);
+static xGui gui(both, hmi);
+static xTerminalKeys keys(
+    [](xKey k, xKeyAction a, void* g) { static_cast<xGui*>(g)->post(xGuiEvent::keyEvent(k, a)); }, &gui,
+    [](void* t) { static_cast<xTerminalBase*>(t)->redraw(); }, &term);
+
+static xShell shell(shellUart, hmi, &logLines, "plant");     // another UART
+
+// setup:
+dbg::begin(nullptr, port);                              // no UART of its own: the log goes to the tap
+dbg::setTap(xLogLinesBase::tap, &logLines);
+debugUart.setRxSink(keys);
+gui.start(); ticker.start();
+shell.begin();
+// a low priority thread:  for (;;) { dbg::poll(); shell.poll(osKernelGetTickCount()); osDelay(10); }
+```
+
+A shell session:
+
+```
+plant shell: help for the commands
+> tags
+tank.level = 72.5 %
+tank.setpoint = 75.0 %  [0.0..100.0 step 0.1, operator]
+pump1.mode = AUTO  [AUTO|HAND|OFF, operator]
+...
+> set tank.setpoint 80.3
+locked: pin first (operator)
+> pin ****
+unlocked: operator
+op> set tank.setpoint 80.35
+not allowed: tank.setpoint = 75.0 %  [0.0..100.0 step 0.1, operator]
+op> set tank.setpoint 80.3
+written: tank.setpoint = 80.3 %
+```
+
+`set` follows the panel's rules exactly (`xHmi::fieldAccepts`):
+
+- only fields the JSON marks editable;
+- within `min`..`max`, in whole steps from `min`, with no more decimals than the field shows;
+- states as their on/off text, `on`/`off`, `true`/`false` or 1/0, and choices by label or value;
+- the panel's PINs (`setPin`), three wrong ones locking the shell out for 60 s, and an unlock that ends `unlockTimeoutMs` after the last command;
+- the panel's audit callback, called from the shell's thread.
+
+The shell keeps its own unlock and lockout, separate from the panel's. A PIN is
+echoed as stars. The tag source is read from two threads, the GUI's and the
+shell's: PLCTransport's `PlcTagSource` allows that (its registry has a lock);
+give an `xTagTable` `setLock()`.
+
+RAM on a Cortex-M4:
+
+| Class | Bytes |
+| --- | --- |
+| `xTerminal<20, 4>` | 612 |
+| `xTerminal<20, 4, 6, 40>` | 1388 |
+| `xShell` | 968 |
+| `xLogLines<8, 48>` | 476 |
+| `xLabel` | 40 |
+| `xCell` | 20 |
+
 ## Porting from FeatherM0_Davis_ISS_Ethernet
 
 These classes started in that sketch's `.ino`. The screens specific to
@@ -363,7 +456,7 @@ cmake -S iDisplay -B build -DSENSOR_FW_HARDWARE=HOST -DITRANSPORT_BUILD_WIRINGPI
 cmake --build build && ctest --test-dir build
 ```
 
-There are six host tests (plus itransport's):
+There are nine host tests (plus itransport's):
 
 - **`ssd1306_test`** runs the driver against a simulated SSD1306 RAM in three ways: behind a bare `ISensorTransport`, behind the real `I2CTransport`, and over SPI with a D/C pin. It covers the power-up sequence, sending only changed pages, settings, an unplugged chip and recovery, a stuck bus, a refused bus, 128x32, rotation, the SH1106 offset, the tick rollover, and `xssd1306`'s sleeps.
 - **`hd44780_test`** runs the driver against a simulated HD44780 that only sees its pins
@@ -380,6 +473,9 @@ There are six host tests (plus itransport's):
 - **`hmi_test`** draws the example HMI (`hmi/examples/plant.json`, generated at build time) through `xHmi`. It checks the four screens cell by cell, the number formatting (rounding, `-0`, NaN, too long), missing and late tags, failed reads, Unix seconds, keys through `xGui`'s queue, and `xGuiTicker`. For the fields it checks picking, the PIN (wrong, right, engineer over operator, lockout, none set), steps and auto-repeat, limits, the question, Written, Refused and No value, the audit, and both timeouts.
 - **`hmi_render_test`** (needs node) runs the HMI code and layout embedded in the generated preview page against `hmi_test --dump`, for 600 sets of values. It draws every screen (2400) and runs a random key script on each set (600 of them: presses, auto-repeat, PINs right and wrong, edits answered Yes and No, timeouts). Characters, inverse cells, the cursor and the values written must all match the device's. Changes made to the page's code on purpose, such as a different repeat threshold, step rounding, Yes picked first, or an operator PIN accepted for an engineer field, are caught.
 - **`hmi_gen_test`** (Python) checks what the generator accepts and what it rejects, with each error message.
+- **`terminal_test`** replays what `xTerminal` sends on a VT100 model that accepts only the sequences it may send, through a UART that reads each buffer only when its send finishes, so a buffer changed while it is going out shows up as a wrong screen. It checks the frame, minimal updates (byte for byte), inverse, the degree sign, a 400-cell update across several buffers, a stuck UART (failure at 1 s, the backoff, the repaint), redraw, the log pane, the keys, and `xDisplayMirror` with the terminal under `xGui`. It also covers `xLogLines` and `xLogScreen`.
+- **`shell_test`** runs `xShell` over the example HMI: every command, `set`'s rules, PINs, the lockout and the unlock timeout, the audit, line editing (Backspace, Ctrl-C, arrows, a PIN typed as stars), a typed burst past the input ring, and a listing much longer than the output ring with the UART stuck.
+- **`cell_test`** covers `xTagTable` (every type's limits, getters, read-only, the lock), `xLabel` (variables, functions, tags, NaN, too long), `xCell`, `xCellScreen` and `xHmi::fieldAccepts`.
 
 `hmi/test/hmi_preview_ui_test.cjs` drives the preview page in headless
 Chromium against a stand-in for `/api/tags`. Run it with
@@ -387,3 +483,6 @@ Chromium against a stand-in for `/api/tags`. Run it with
 it needs playwright.
 
 Not yet run on hardware. The SSD1306 sequence comes from the datasheet.
+The terminal has been checked only against the VT100 model in its test, not
+against a real terminal program. The sequences it sends are the common VT100/ANSI
+ones (general knowledge).

@@ -84,6 +84,8 @@ public:
     // fields can't be edited (unless a higher level's PIN is set).
     bool setPin(xHmiLevel level, const char* digits);
     void setAudit(AuditFn fn, void* ctx) { audit_ = fn; auditCtx_ = ctx; }
+    AuditFn audit() const { return audit_; }
+    void* auditContext() const { return auditCtx_; }
 
     // The screen shown, by index or id. False: no such screen. Drops any
     // edit.
@@ -115,6 +117,22 @@ public:
     static constexpr size_t kTooLong = (size_t)-1;
     static size_t formatNumber(double v, uint8_t decimals, char* out, size_t cap);
 
+    // For other ways in to the same HMI (xShell, a serial shell), so they
+    // keep its rules:
+    const xHmiLayout& layout() const { return layout_; }
+    iTagSource& source() { return source_; }
+    // The highest level whose PIN is digits; None if none matches.
+    xHmiLevel checkPin(const char* digits) const;
+    bool pinSet(xHmiLevel level) const;
+    // An item's value as the panel shows it, before alignment (Value,
+    // State, Choice): "--" unknown, '#' in every cell when too long.
+    static size_t itemText(const xHmiItem& it, bool known, const xTagValue& v, char* out, size_t cap);
+    // Whether a field may be set to x, as the panel could set it: a Value
+    // within min..max, a whole number of steps from min and no more
+    // decimals than it shows; a State 0 or 1 (written as a Bool); a
+    // Choice one of its values. out is what to write.
+    static bool fieldAccepts(const xHmiItem& it, double x, xTagValue& out);
+
 private:
     bool bound(uint16_t tag);
     bool readTag(uint16_t tag, xTagValue& v);
@@ -128,8 +146,6 @@ private:
     void finishEdit();
     void enterDigit();
     xTagValue pendingValue() const;
-    // The text a field shows for v (as drawn, before alignment).
-    size_t valueText(const xHmiItem& it, bool known, const xTagValue& v, char* out, size_t cap) const;
     void drawItem(iTextSurface& s, const xHmiItem& it, bool picked);
     void drawStatus(iTextSurface& s, const char* a, const char* b, bool inverse);
     void drawConfirm(iTextSurface& s);

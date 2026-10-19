@@ -9,6 +9,19 @@ pull request, newest first.
 
 ### 2026-10-19
 
+#### Fixed
+- Start-to-start periods no longer drift by however late each start is
+  noticed. `SensorStateMachine::nextPeriod()` moves the period's start on by
+  exactly one period, falling back to now when that is a period or more
+  behind (a held thread, a fault) or ahead (a measurement asked for early).
+  The L432KC bring-up's thread adds a tick to every sleep, and its
+  MPL3115A2 measured every 5001 ms (a Saleae capture). Used by `AHT20`,
+  `bmp280`, `HTU21DF`, `lps35hw`, both `lsm303dlhc` halves, `mpl3115a2` and
+  `Si7021` (its periodic start; a requested measurement still restarts the
+  period). `mpl3115a2_test` checks the starts stay on a 5000 ms grid when a
+  tick is added to every sleep (with the old code: 5134, 10135, 15136...).
+  ([#49](https://github.com/cgriffis46/Claude-iTransport/pull/49))
+
 #### Added
 - `mpl3115a2`: both mode (`mpl3115a2_both_mode`) and the altimeter's
   sea-level reference.

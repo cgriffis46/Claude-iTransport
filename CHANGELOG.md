@@ -38,6 +38,7 @@ pull request, newest first.
   - Compiled as C++14 for the L432 and the L476 against ST's L4 HAL and
     CMSIS-RTOS2 headers with no warnings: about 2.3 KB of code and 0.9 KB of
     RAM an instance, plus the HAL's CAN driver. Not run on a chip.
+    ([#47](https://github.com/cgriffis46/Claude-iTransport/pull/47))
 
 - `iCan/`, a new module: `iCan` (`inc/iCan.h`), a CAN controller as the
   application sees it (classic CAN 2.0B frames with 11 or 29 bit
@@ -76,6 +77,7 @@ pull request, newest first.
 - `mcp251x::computeTiming` picks, of the prescalers that make the bit rate
   exactly, the one whose sample point is nearest the one asked for, rather
   than the smallest. The results the tests check are unchanged.
+  ([#47](https://github.com/cgriffis46/Claude-iTransport/pull/47))
 - `AHT20` and `HTU21DF` now take a measurement every period start to start
   (`aht20_period_ms`, `htu21df_period_ms`, 1 s). They used to wait the
   period from when the last reading landed, so the conversion and the

@@ -20,6 +20,13 @@ pull request, newest first.
     then runs from that measurement.
   - The tests now check that readings are exactly a period apart, including
     across the tick counter's wrap. The old drivers fail those checks.
+- `lps35hw` (every 1 s) and `Si7021` (every 2 s) now measure start to start
+  as well, in the same way.
+  - Unchanged: the LPS35HW still takes a `startMeasurement()` request no
+    sooner than `lps35hw_forced_ms` after the last reading.
+  - Unchanged: an Si7021 heater change still starts the period over.
+  - Their tests check the spacing the same way, including the LPS35HW
+    measuring on its own at an ODR above 0.
 
 ### 2026-10-18
 

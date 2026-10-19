@@ -233,6 +233,7 @@ pull request, newest first.
     the page with the device for 2400 screens and 600 random key
     scripts. `xHmi` is now about 4.8 KB of code and 332 bytes of RAM
     (Cortex-M4).
+  ([#50](https://github.com/cgriffis46/Claude-iTransport/pull/50))
 - An HMI described in JSON, in `iDisplay/hmi`. Only display screens in this first version:
   - `hmi/tools/hmi_gen.py` (Python, stdlib only) checks the JSON strictly
     and writes const `xHmiLayout` tables (kept in flash) plus a preview

@@ -7,6 +7,31 @@ pull request, newest first.
 
 ## Unreleased
 
+### 2026-10-19
+
+#### Changed
+- `AHT20` and `HTU21DF` now take a measurement every period start to start
+  (`aht20_period_ms`, `htu21df_period_ms`, 1 s). They used to wait the
+  period from when the last reading landed, so the conversion and the
+  transfers added to it. On the L432KC board readings came 1106 ms and
+  1111 ms apart; now they are 1000 ms apart.
+  - The first measurement still comes a period after start-up.
+  - A `StartMeasurement()` request still measures at once, and the period
+    then runs from that measurement.
+  - The tests now check that readings are exactly a period apart, including
+    across the tick counter's wrap. The old drivers fail those checks.
+- `lps35hw` (every 1 s) and `Si7021` (every 2 s) now measure start to start
+  as well, in the same way.
+  - Unchanged: the LPS35HW still takes a `startMeasurement()` request no
+    sooner than `lps35hw_forced_ms` after the last reading.
+  - Unchanged: an Si7021 heater change still starts the period over.
+  - Their tests check the spacing the same way, including the LPS35HW
+    measuring on its own at an ODR above 0.
+- `bmp280` (every 1 s) measures start to start too. On the L432KC board its
+  readings came 1211 ms apart; its test now checks them 1 s apart, including
+  across the tick counter's wrap.
+  ([#44](https://github.com/cgriffis46/Claude-iTransport/pull/44))
+
 ### 2026-10-18
 
 #### Fixed

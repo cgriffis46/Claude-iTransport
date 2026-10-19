@@ -2,6 +2,7 @@
 #include <math.h>
 #include <string.h>
 #include "xTime.h"
+#include "xFormat.h"
 
 namespace idisplay {
 
@@ -75,11 +76,12 @@ bool xHmi::readTag(uint16_t tag, xTagValue& v) {
     return bound(tag) && source_.read(handles_[tag], v) && v.kind != xTagValue::Kind::None;
 }
 
-size_t xHmi::formatNumber(double v, uint8_t decimals, char* out, size_t cap) {
-    if (cap == 0) return kTooLong;
+// xFormat.h's, here so that a build compiling xHmi.cpp needs no new file.
+size_t formatNumber(double v, uint8_t decimals, char* out, size_t cap) {
+    if (cap == 0) return kFormatTooLong;
     out[0] = 0;
     if (!isfinite(v)) {
-        if (cap < 3) return kTooLong;
+        if (cap < 3) return kFormatTooLong;
         out[0] = '-'; out[1] = '-'; out[2] = 0;
         return 0;
     }
@@ -87,7 +89,7 @@ size_t xHmi::formatNumber(double v, uint8_t decimals, char* out, size_t cap) {
     double p = 1;
     for (uint8_t i = 0; i < decimals; ++i) p *= 10;
     const double a = fabs(v) * p;
-    if (a >= 1e15) return kTooLong;
+    if (a >= 1e15) return kFormatTooLong;
     const uint64_t u = (uint64_t)floor(a + 0.5);    // half away from zero; below 2^53, so exact
 
     char digits[24];
@@ -98,7 +100,7 @@ size_t xHmi::formatNumber(double v, uint8_t decimals, char* out, size_t cap) {
 
     const bool neg = v < 0 && u != 0;                       // no "-0.0"
     const size_t len = n + (neg ? 1 : 0) + (decimals ? 1 : 0);
-    if (len + 1 > cap) return kTooLong;
+    if (len + 1 > cap) return kFormatTooLong;
     size_t k = 0;
     if (neg) out[k++] = '-';
     while (n > 0) {
@@ -107,6 +109,10 @@ size_t xHmi::formatNumber(double v, uint8_t decimals, char* out, size_t cap) {
     }
     out[k] = 0;
     return k;
+}
+
+size_t xHmi::formatNumber(double v, uint8_t decimals, char* out, size_t cap) {
+    return idisplay::formatNumber(v, decimals, out, cap);
 }
 
 uint32_t xHmi::ticks(uint32_t ms) const {
@@ -233,6 +239,47 @@ void xHmi::finishEdit() {
     mode_ = Mode::Confirm;
 }
 
+xHmiLevel xHmi::checkPin(const char* digits) const {
+    if (digits == nullptr) return xHmiLevel::None;
+    for (uint8_t i = 0; i < kPinDigits; ++i) if (digits[i] < '0' || digits[i] > '9') return xHmiLevel::None;
+    if (digits[kPinDigits] != 0) return xHmiLevel::None;
+    for (uint8_t l = 2; l >= 1; --l)
+        if (pinSet_[l] && memcmp(pins_[l], digits, kPinDigits) == 0) return (xHmiLevel)l;
+    return xHmiLevel::None;
+}
+
+bool xHmi::pinSet(xHmiLevel level) const {
+    const uint8_t l = (uint8_t)level;
+    return l >= 1 && l <= 2 && pinSet_[l];
+}
+
+bool xHmi::fieldAccepts(const xHmiItem& it, double x, xTagValue& out) {
+    if (it.edit == nullptr || !isfinite(x)) return false;
+    switch (it.kind) {
+    case xHmiKind::State:
+        if (x != 0 && x != 1) return false;
+        out = xTagValue::boolean(x != 0);
+        return true;
+    case xHmiKind::Choice:
+        for (uint8_t i = 0; i < it.choiceCount; ++i)
+            if (it.choices[i].value == x) { out = xTagValue::num(x); return true; }
+        return false;
+    case xHmiKind::Value: {
+        const xHmiEdit& e = *it.edit;
+        if (x < e.min || x > e.max) return false;
+        const double k = (x - e.min) / e.step;
+        if (fabs(k - floor(k + 0.5)) > 1e-6) return false;
+        double p = 1;
+        for (uint8_t i = 0; i < it.decimals && i < 6; ++i) p *= 10;
+        if (fabs(x * p - floor(x * p + 0.5)) > 1e-6 * (fabs(x * p) > 1 ? fabs(x * p) : 1)) return false;
+        out = xTagValue::num(x);
+        return true;
+    }
+    default:
+        return false;
+    }
+}
+
 void xHmi::enterDigit() {
     if (++digit_ < kPinDigits) return;
     xHmiLevel matched = xHmiLevel::None;
@@ -343,7 +390,7 @@ static void fill(iTextSurface& s, char c, uint8_t n) {
     for (uint8_t i = 0; i < n; ++i) s.putChar(c);
 }
 
-size_t xHmi::valueText(const xHmiItem& it, bool known, const xTagValue& v, char* out, size_t cap) const {
+size_t xHmi::itemText(const xHmiItem& it, bool known, const xTagValue& v, char* out, size_t cap) {
     size_t n = 0;
     const char* text = "--";
     if (!known || v.kind == xTagValue::Kind::None) {
@@ -405,7 +452,7 @@ void xHmi::drawItem(iTextSurface& s, const xHmiItem& it, bool picked) {
         known = readTag(it.tag, v);
     }
     char buf[24];
-    const size_t n = valueText(it, known, v, buf, sizeof buf);
+    const size_t n = itemText(it, known, v, buf, sizeof buf);
     const uint8_t pad = n < it.width ? (uint8_t)(it.width - n) : 0;
     const bool right = it.kind == xHmiKind::Value && it.align == xHmiAlign::Right;
     s.setInverse(picked);
@@ -438,13 +485,13 @@ void xHmi::drawConfirm(iTextSurface& s) {
     uint8_t r = 0;
     if (rows >= 3) { s.setCursor(0, 0); s.print(it->edit->label); r = 1; }
     const xTagValue next = pendingValue();
-    valueText(*it, true, next, buf, sizeof buf);
+    itemText(*it, true, next, buf, sizeof buf);
     s.setCursor(0, r);
     s.print("Write "); s.print(buf); s.print(unit); s.print("?");
     if (rows >= 4) {
         xTagValue now;
         const bool known = readTag(it->tag, now);
-        valueText(*it, known, now, buf, sizeof buf);
+        itemText(*it, known, now, buf, sizeof buf);
         s.setCursor(0, 2);
         s.print("was "); s.print(buf); s.print(unit);
     }

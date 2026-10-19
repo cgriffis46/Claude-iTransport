@@ -3,7 +3,9 @@
 #   inc/          iCan.h: frames, bit rate, modes, the controller's error state
 #   mcp2515/      mcp2515: the Microchip MCP2515 over SPI (an iBlockTransport),
 #                 header only; xmcp2515 (CMSIS-RTOS2); Mcp2515Regs.h
-#   test/         host tests: simulated MCP2515s on a simulated bus
+#   hw/stm32/     Stm32BxCan: an STM32's bxCAN through ST's HAL (sources the
+#                 application compiles), xStm32BxCan, BxCanTiming.h
+#   test/         host tests: simulated MCP2515s and bxCANs on a simulated bus
 #
 # Needs itransport's sensor_transport and isensor's SensorStateMachine.
 # Built on its own, this file adds itransport from ITRANSPORT_DIR and finds
@@ -41,6 +43,14 @@ endif()
 add_library(ican INTERFACE)
 target_include_directories(ican INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/inc)
 
+# --- ican_stm32: bxCAN through ST's HAL ------------------------------------------------
+# Sources only: an STM32 application compiles hw/stm32/src/Stm32BxCan.cpp and
+# Stm32CanItCallbacks.cpp itself (the callbacks override the HAL's weak
+# ones), with its CubeMX main.h on the include path.
+add_library(ican_stm32 INTERFACE)
+target_include_directories(ican_stm32 INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/hw/stm32/inc)
+target_link_libraries(ican_stm32 INTERFACE ican)
+
 # --- mcp2515 (header only) -------------------------------------------------------
 add_library(mcp2515 INTERFACE)
 target_include_directories(mcp2515 INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/mcp2515/inc)
@@ -68,5 +78,38 @@ if(SENSOR_FW_BUILD_TESTS)
         )
         target_link_libraries(mcp2515_ref_test PRIVATE ican sensor_transport sensor_state_machine)
         add_test(NAME mcp2515_ref_test COMMAND mcp2515_ref_test)
+    endif()
+
+    # Stm32BxCan over ST's real HAL CAN driver, compiled as C++ for the PC
+    # against a simulated bxCAN:
+    #   git clone --branch v1.13.6 https://github.com/STMicroelectronics/stm32l4xx_hal_driver
+    set(STM32L4_HAL_DIR "" CACHE PATH "stm32l4xx_hal_driver's folder, for bxcan_test")
+    if(NOT STM32L4_HAL_DIR STREQUAL "")
+        set_source_files_properties(${STM32L4_HAL_DIR}/Src/stm32l4xx_hal_can.c PROPERTIES LANGUAGE CXX)
+        add_executable(bxcan_test
+            test/bxcan_test.cpp
+            hw/stm32/src/Stm32BxCan.cpp
+            hw/stm32/src/Stm32CanItCallbacks.cpp
+            test/stm32/sim/stm32_hal_sim.cpp
+            ${STM32L4_HAL_DIR}/Src/stm32l4xx_hal_can.c
+        )
+        target_include_directories(bxcan_test BEFORE PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/test/stm32/sim
+            ${CMAKE_CURRENT_SOURCE_DIR}/test/sim
+            ${CMAKE_CURRENT_SOURCE_DIR}/test/stub
+            ${STM32L4_HAL_DIR}/Inc
+        )
+        target_link_libraries(bxcan_test PRIVATE ican_stm32 mcp2515)
+        add_test(NAME bxcan_test COMMAND bxcan_test)
+    endif()
+
+    # The CAN defines copied into the stand-in stm32l4xx.h, against ST's header:
+    #   git clone https://github.com/STMicroelectronics/cmsis_device_l4
+    set(STM32L4_CMSIS_DEVICE_DIR "" CACHE PATH "cmsis_device_l4's folder, for bxcan_defs_test")
+    if(NOT STM32L4_CMSIS_DEVICE_DIR STREQUAL "")
+        add_executable(bxcan_defs_test test/bxcan_defs_test.cpp)
+        add_test(NAME bxcan_defs_test COMMAND bxcan_defs_test
+            ${CMAKE_CURRENT_SOURCE_DIR}/test/stm32/sim/stm32l4xx.h
+            ${STM32L4_CMSIS_DEVICE_DIR}/Include/stm32l476xx.h)
     endif()
 endif()

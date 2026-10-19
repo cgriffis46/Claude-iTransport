@@ -35,11 +35,24 @@ struct MockChip {
 	uint32_t convEnd = 0; bool converting = false;
 	uint32_t conversionTime = 60;
 	int resets = 0, oneShots = 0;
+	int altOneShots = 0, baroOneShots = 0;
+	int modeChangesWhileConverting = 0;		// ALT written while a conversion runs
+	std::vector<uint32_t> baroStarts;		// when each barometer one-shot began
 	std::vector<std::pair<uint8_t,uint8_t>> writes;
+	// What a conversion measures: the pressure, and, in altimeter mode,
+	// the altitude the chip reckons from it and BAR_IN (or a fixed one)
+	double pa = 101325.0;
+	double fixedAltitude = NAN;
 
-	MockChip() { reg[0x0C] = 0xC4; setPressure(1013.25f); setTemp(25.5f); }
-	void setPressure(float hPa) { uint32_t raw = (uint32_t)lroundf(hPa * 6400.0f); reg[0x01] = raw >> 16; reg[0x02] = (raw >> 8) & 0xFF; reg[0x03] = raw & 0xF0; }
-	void setAltitude(float m) { int32_t raw = (int32_t)lroundf(m * 65536.0f); reg[0x01] = (raw >> 24) & 0xFF; reg[0x02] = (raw >> 16) & 0xFF; reg[0x03] = (raw >> 8) & 0xF0; }
+	MockChip() { reg[0x0C] = 0xC4; barInDefault(); setPressure(1013.25f); setTemp(25.5f); }
+	void barInDefault() { reg[0x14] = 0xC5; reg[0x15] = 0xE7; }
+	double barInPa() const { return 2.0 * ((reg[0x14] << 8) | reg[0x15]); }
+	// The datasheet's altitude formula, from general knowledge
+	static double altitudeOf(double p, double seaLevel) { return 44330.77 * (1.0 - std::pow(p / seaLevel, 0.1902632)); }
+	void setPressure(float hPa) { pa = hPa * 100.0; putPressure(); }
+	void setAltitude(float m) { fixedAltitude = m; putAltitude(m); }
+	void putPressure() { uint32_t raw = (uint32_t)lround(pa / 100.0 * 6400.0); reg[0x01] = raw >> 16; reg[0x02] = (raw >> 8) & 0xFF; reg[0x03] = raw & 0xF0; }
+	void putAltitude(double m) { int32_t raw = (int32_t)lround(m * 65536.0); reg[0x01] = (raw >> 24) & 0xFF; reg[0x02] = (raw >> 16) & 0xFF; reg[0x03] = (raw >> 8) & 0xF0; }
 	void setTemp(float c) { int16_t raw = (int16_t)lroundf(c * 256.0f); reg[0x04] = (raw >> 8) & 0xFF; reg[0x05] = raw & 0xF0; }
 
 	bool silent() {
@@ -55,17 +68,23 @@ struct MockChip {
 			++resets;
 			for (int i = 0x26; i <= 0x2A; ++i) reg[i] = 0;
 			reg[0x13] = 0;
+			barInDefault();
 			resetting = true; resetUntil = now + 3;
 			return !nackReset;
 		}
-		if (r == 0x26 && (v & 0x02)) { ++oneShots; converting = true; convEnd = now + conversionTime; reg[0x00] = 0; }
+		if (r == 0x26 && converting && ((v ^ reg[0x26]) & 0x80)) ++modeChangesWhileConverting;
+		if (r == 0x26 && (v & 0x02)) { ++oneShots; ++((v & 0x80) ? altOneShots : baroOneShots); if (!(v & 0x80)) baroStarts.push_back(now); converting = true; convEnd = now + conversionTime; reg[0x00] = 0; }
 		reg[r] = v;
 		return true;
 	}
 	bool read(uint8_t r, uint8_t* out) {
 		if (silent()) return false;
 		const bool done = converting && !neverReady && (int32_t)(now - convEnd) >= 0;
-		if (done) { converting = false; reg[0x00] = 0x0E; reg[0x26] &= ~0x02; }	// PTDR, PDR, TDR set; OST clears
+		if (done) {							// PTDR, PDR, TDR set; OST clears
+			converting = false; reg[0x00] = 0x0E; reg[0x26] &= ~0x02;
+			if (reg[0x26] & 0x80) putAltitude(std::isnan(fixedAltitude) ? altitudeOf(pa, barInPa()) : fixedAltitude);
+			else putPressure();
+		}
 		*out = reg[r];
 		if (r == 0x01) reg[0x00] = 0;		// reading the data clears the ready flags
 		return true;
@@ -165,6 +184,30 @@ int run(TSensor& s, MockChip& chip, uint32_t start, uint32_t ms, Reading* last =
 
 static const mpl3115a2_param_t kBarometer = {mpl3115a2::mpl3115a2_barometer_mode, mpl3115a2::MPL3115A2_CTRL_REG1_OS8};
 static const mpl3115a2_param_t kAltimeter = {mpl3115a2::mpl3115a2_altimeter_mode, mpl3115a2::MPL3115A2_CTRL_REG1_OS8};
+static const mpl3115a2_param_t kBoth = {mpl3115a2::mpl3115a2_both_mode, mpl3115a2::MPL3115A2_CTRL_REG1_OS8};
+
+// When each reading came, over ms
+template <typename TSensor>
+std::vector<uint32_t> readingTimes(TSensor& s, MockChip& chip, uint32_t start, uint32_t ms) {
+	std::vector<uint32_t> t;
+	for (uint32_t i = 0; i < ms; ++i) {
+		chip.now = start + i;
+		s.main(chip.now);
+		if (s.newData()) { (void)s.getTemp(); t.push_back(chip.now); }
+	}
+	return t;
+}
+static bool everyMs(const std::vector<uint32_t>& t, uint32_t ms) {
+	if (t.size() < 2) return false;
+	for (size_t i = 1; i < t.size(); ++i) if (t[i] - t[i - 1] != ms) return false;
+	return true;
+}
+// ctrl_reg1's writes after the reset, in order
+static std::vector<uint8_t> ctrlWrites(const MockChip& chip) {
+	std::vector<uint8_t> v;
+	for (auto& w : chip.writes) if (w.first == 0x26 && !(w.second & 0x04)) v.push_back(w.second);
+	return v;
+}
 
 template <typename TTransport>
 void normalRun(const char* name) {
@@ -208,6 +251,67 @@ int main() {
 		chip.setAltitude(-50.25f);
 		run(sensor, chip, 6000, 5500, &r);
 		check(std::fabs(r.alt - (-50.25f)) < 0.001f, "below sea level: -50.25 m");
+	}
+
+	std::printf("both mode: pressure, then altitude, each period\n");
+	{
+		MockChip chip; chip.setPressure(1023.3175f);		// 102331.75 Pa, the L432KC bring-up's first reading
+		mpl3115a2::mpl3115a2<LoopI2C> sensor(kBoth, chip);
+		Reading r;
+		const int n = run(sensor, chip, 0, 11000, &r);
+		const double alt = MockChip::altitudeOf(102331.75, 101326.0);
+		std::printf("        P = %.2f hPa   altitude %.3f m (expected %.3f, BAR_IN 101326 Pa)\n", r.p, r.alt, alt);
+		check(n == 2, "one reading every 5 s, both values in it");
+		check(std::fabs(r.p - 1023.3175f) < 0.01f, "the pressure, from the barometer measurement");
+		check(std::fabs(r.alt - alt) < 0.07, "the altitude, from the altimeter measurement (1/16 m steps)");
+		check(std::fabs(r.t - 25.5f) < 0.001f, "and the temperature");
+		check(chip.baroOneShots == 2 && chip.altOneShots == 2, "two one-shots a period, one of each");
+		const std::vector<uint8_t> want = {0x18, 0x1A, 0x98, 0x9A, 0x18, 0x1A, 0x98, 0x9A};
+		check(ctrlWrites(chip) == want, "ctrl_reg1: 0x18, then per period 0x1A, ALT alone 0x98, then 0x9A");
+		check(chip.modeChangesWhileConverting == 0, "ALT never changed while a conversion runs");
+	}
+
+	std::printf("setSeaLevelPressure(): BAR_IN\n");
+	{
+		MockChip chip; chip.setPressure(1023.3175f);
+		mpl3115a2::mpl3115a2<LoopI2C> sensor(kBoth, chip);
+		check(sensor.seaLevelPressure() == 101326.0f, "the chip's own until set: 101326 Pa");
+		check(!sensor.setSeaLevelPressure(0.0f) && !sensor.setSeaLevelPressure(NAN) && !sensor.setSeaLevelPressure(200000.0f),
+			  "0, NAN and 200000 Pa refused");
+		check(sensor.setSeaLevelPressure(102811.0f), "102811 Pa (30.36 inHg) taken");
+		Reading r;
+		run(sensor, chip, 0, 6000, &r);
+		const double alt = MockChip::altitudeOf(102331.75, 102812.0);
+		std::printf("        altitude %.3f m (expected %.3f, BAR_IN 102812 Pa)\n", r.alt, alt);
+		check(chip.reg[0x14] == 0xC8 && chip.reg[0x15] == 0xCE, "BAR_IN = 0xC8CE (51406 x 2 Pa, rounded)");
+		check(std::fabs(r.alt - alt) < 0.07, "the altitude reckoned from it");
+		check(chip.countReg(0x14) == 1 && chip.countReg(0x15) == 1, "written once, both bytes in one transfer");
+		const int resets = chip.resets;
+		sensor.setSeaLevelPressure(100000.0f);
+		run(sensor, chip, 6000, 5000, &r);
+		check(chip.reg[0x14] == 0xC3 && chip.reg[0x15] == 0x50 && chip.resets == resets, "changed while running: 0xC350, without a restart");
+		check(std::fabs(r.alt - MockChip::altitudeOf(102331.75, 100000.0)) < 0.07, "and the next altitude uses it");
+		chip.neverReady = true;							// the next measurement (~15 s) times out: the driver resets the chip
+		run(sensor, chip, 11000, 7000);
+		chip.neverReady = false;
+		run(sensor, chip, 18000, 6000, &r);
+		check(chip.resets > resets && chip.reg[0x14] == 0xC3 && chip.reg[0x15] == 0x50, "written again after the reset put the default back");
+	}
+
+	std::printf("the period runs from start to start\n");
+	{
+		MockChip chip;
+		mpl3115a2::mpl3115a2<LoopI2C> sensor(kBarometer, chip);
+		check(everyMs(readingTimes(sensor, chip, 0, 26000), 5000), "barometer: a reading every 5000 ms exactly");
+		MockChip chip2; chip2.conversionTime = 250;
+		mpl3115a2::mpl3115a2<LoopI2C> both(kBoth, chip2);
+		const size_t n = readingTimes(both, chip2, 0, 26000).size();
+		const std::vector<uint32_t>& st = chip2.baroStarts;
+		// The first period's barometer one-shot is a transfer sooner: ALT
+		// is already clear; from then on it is set back first.
+		check(n == 5 && st.size() == 5 && st[1] - st[0] >= 5000 && st[1] - st[0] <= 5003 &&
+			  everyMs(std::vector<uint32_t>(st.begin() + 1, st.end()), 5000),
+			  "both, with 250 ms conversions: a period's first one-shot every 5000 ms");
 	}
 
 	std::printf("SetIRQ()\n");
@@ -310,7 +414,7 @@ int main() {
 		for (uint32_t d : g_delays) if (d > longest) longest = d;
 		std::printf("        %d readings in 30 s from %d calls to main(), longest sleep %u ms\n", readings, calls, (unsigned)longest);
 		check(readings == 5, "still measures on schedule");
-		check(longest >= 4990, "sleeps the whole 5 s between measurements");
+		check(longest >= 4800, "sleeps the rest of the 5 s between measurements");
 		check(calls < 200, "wakes only when there is something to do");
 	}
 

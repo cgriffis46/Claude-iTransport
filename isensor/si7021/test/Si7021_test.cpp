@@ -153,7 +153,8 @@ static void check(bool ok, const char* what) {
 
 // Runs main() once per ms, like a bare metal loop. Returns readings seen.
 template <typename TSensor>
-int run(TSensor& s, MockChip& chip, uint32_t start, uint32_t ms, float* t = nullptr, float* h = nullptr) {
+int run(TSensor& s, MockChip& chip, uint32_t start, uint32_t ms, float* t = nullptr, float* h = nullptr,
+        std::vector<uint32_t>* at = nullptr) {
 	int readings = 0;
 	for (uint32_t i = 0; i < ms; ++i) {
 		chip.now = start + i;
@@ -162,6 +163,7 @@ int run(TSensor& s, MockChip& chip, uint32_t start, uint32_t ms, float* t = null
 			float tt, hh; s.readTempHumidity(&tt, &hh);
 			if (t) *t = tt;
 			if (h) *h = hh;
+			if (at) at->push_back(chip.now);
 			++readings;
 		}
 	}
@@ -170,6 +172,13 @@ int run(TSensor& s, MockChip& chip, uint32_t start, uint32_t ms, float* t = null
 
 static const Si7021_param_t kParam = {Si7021_heater_disable, 0, Si7021_RH12_T14};
 
+// Every reading exactly Si7021_period_ms after the one before
+static bool steadyPeriod(const std::vector<uint32_t>& at) {
+	if (at.size() < 2) return false;
+	for (size_t i = 1; i < at.size(); ++i) if (at[i] - at[i - 1] != Si7021_period_ms) return false;
+	return true;
+}
+
 template <typename TTransport>
 void normalRun(const char* name) {
 	std::printf("%s\n", name);
@@ -177,10 +186,11 @@ void normalRun(const char* name) {
 	Si7021<TTransport> sensor(kParam, chip);
 	float t = 0, h = 0; sensor.readTempHumidity(&t, &h);
 	check(std::isnan(t) && std::isnan(h), "NAN before the first reading");
-	int n = run(sensor, chip, 0, 7000, &t, &h);
+	std::vector<uint32_t> at;
+	int n = run(sensor, chip, 0, 7000, &t, &h, &at);
 	std::printf("        T = %.3f C   H = %.3f %%RH   (%d readings in 7 s)\n", t, h, n);
 	check(std::fabs(t - 22.25f) < 0.005f && std::fabs(h - 45.5f) < 0.005f, "temperature 22.25 C and humidity 45.5 %RH");
-	check(n == 3, "a reading about every 2.2 s: the period, then the two measurements");
+	check(n == 3 && steadyPeriod(at), "a reading every 2 s exactly, start to start: the two measurements don't add to the period");
 	check(chip.resets == 1, "reset command sent once");
 	check(chip.rhCommands == n && chip.tCommands == n, "one humidity and one temperature command per reading");
 	check(chip.reg1 == 0x3A && chip.reg1Writes == 1, "user register 1 written once, reserved bits kept as the chip had them (0x3A)");
@@ -293,7 +303,9 @@ int main() {
 		MockChip chip;
 		Si7021<LoopI2C> sensor(kParam, chip);
 		const uint32_t start = 0xFFFFFFFFu - 5000;	// wraps 5 s into the run
-		check(run(sensor, chip, start, 10000) == 4, "readings keep their rhythm across the wrap");
+		std::vector<uint32_t> at;
+		const int n = run(sensor, chip, start, 10000, nullptr, nullptr, &at);
+		check(n >= 4 && steadyPeriod(at), "readings keep their 2 s rhythm across the wrap");
 	}
 
 	std::printf("xSi7021: sleep times under an OS\n");

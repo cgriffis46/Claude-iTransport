@@ -37,11 +37,22 @@ struct MockChip {
 	bool corrupt = false;					// one bit of a reading flipped on the way back
 	float temperature = 25.0f, humidity = 50.0f;
 
-	bool periodic = false; uint16_t periodicCmd = 0; uint32_t lastSample = 0; uint32_t samplePeriod = 100;
+	// Periodic mode: the chip measures on its own clock from the periodic
+	// command on, one result every samplePeriod (from the command: 2000,
+	// 1000, 500, 250 or 100 ms, as Sensirion's datasheet has the rates;
+	// general knowledge here), times clockScale for a chip whose clock runs
+	// slow (> 1) or fast (< 1). The first result a period after the command
+	// (assumed). A fetch reads the latest; results never fetched are lost.
+	bool periodic = false; uint16_t periodicCmd = 0; uint32_t periodicStart = 0;
+	uint32_t samplePeriod = 0; uint32_t samplePeriodOverride = 0; double clockScale = 1.0;
+	uint32_t lastFetched = 0; int lost = 0;
+	uint32_t resultsSoFar() const { return (uint32_t)((double)(uint32_t)(now - periodicStart) / (samplePeriod * clockScale)); }
 	bool heater = false;
 	bool measuring = false; uint32_t convEnd = 0;
 	enum { Nothing, Status, Single, Fetch } pendingRead = Nothing;
 	int resets = 0, singles = 0, fetches = 0, breaks = 0, nacks = 0;
+	int refused = 0;						// commands refused because the chip was in periodic mode
+	bool nackBreakWhenIdle = false;			// whether an idle chip refuses a break isn't known: try both
 	int violations = 0;						// commands sent in periodic mode without a break first, and the like
 	std::vector<uint16_t> commands;
 	uint16_t alert[4] = {0, 0, 0, 0};		// high set, high clear, low clear, low set, as written
@@ -51,8 +62,12 @@ struct MockChip {
 		if (!present || n < 2) return false;
 		const uint16_t cmd = (uint16_t)((b[0] << 8) | b[1]);
 		commands.push_back(cmd);
-		if (periodic && cmd != 0x3093 && cmd != 0xE000) ++violations;	// datasheet: break before anything else
+		// In periodic mode the chip takes only break and fetch; anything else
+		// is refused at its second byte and not obeyed (seen on the L432KC
+		// board: the soft reset refused while the chip was still periodic)
+		if (periodic && cmd != 0x3093 && cmd != 0xE000) { ++violations; ++refused; return false; }
 		if (!periodic && cmd == 0xE000) ++violations;					// fetch data belongs to periodic mode
+		if (!periodic && cmd == 0x3093 && nackBreakWhenIdle) { ++breaks; return false; }
 		switch (cmd) {
 		case 0x30A2: ++resets; periodic = false; heater = false; measuring = false; pendingRead = Nothing; break;
 		case 0x3041: break;
@@ -67,7 +82,12 @@ struct MockChip {
 			alert[cmd == 0x611D ? 0 : cmd == 0x6116 ? 1 : cmd == 0x610B ? 2 : 3] = (uint16_t)((b[2] << 8) | b[3]);
 			break;
 		default:
-			if ((cmd >> 8) >= 0x20 && (cmd >> 8) <= 0x27) { periodic = true; periodicCmd = cmd; lastSample = now; }
+			if ((cmd >> 8) >= 0x20 && (cmd >> 8) <= 0x27) {
+				periodic = true; periodicCmd = cmd; periodicStart = now; lastFetched = 0;
+				const uint8_t r = (uint8_t)(cmd >> 8);
+				samplePeriod = samplePeriodOverride ? samplePeriodOverride
+					: r == 0x20 ? 2000 : r == 0x21 ? 1000 : r == 0x22 ? 500 : r == 0x23 ? 250 : 100;
+			}
 			break;
 		}
 		return true;
@@ -85,8 +105,10 @@ struct MockChip {
 			if ((int32_t)(now - convEnd) < 0) { ++nacks; return false; }	// not ready: no acknowledge
 			measuring = false;
 		} else if (pendingRead == Fetch) {
-			if ((now - lastSample) < samplePeriod) { ++nacks; return false; }	// nothing new since the last fetch
-			lastSample = now;
+			const uint32_t k = resultsSoFar();
+			if (!periodic || k <= lastFetched) { ++nacks; return false; }	// nothing new since the last fetch
+			lost += (int)(k - lastFetched - 1);
+			lastFetched = k;
 		} else { ++nacks; return false; }
 		pendingRead = Nothing;
 		const uint16_t t = (uint16_t)lroundf((temperature + 45.0f) / 175.0f * 65535.0f);
@@ -198,8 +220,13 @@ void singleShot(const char* name) {
 	int n = run(sensor, chip, 0, 3000, &t, &h);
 	std::printf("        T = %.2f C   H = %.2f %%RH   (%d reading in 3 s)\n", t, h, n);
 	check(std::fabs(t - 25.0f) < 0.02f && std::fabs(h - 50.0f) < 0.02f, "temperature 25 C and humidity 50 %RH");
+	{
+		const Thermometer& th = sensor;
+		const Hygrometer& hy = sensor;
+		check(th.getTemperature() == t && hy.getHumidity() == h, "the same reading through Thermometer and Hygrometer");
+	}
 	check(n == 1 && chip.singles == 1, "one measurement at start up, then it waits to be asked");
-	check(chip.commands == std::vector<uint16_t>({0x30A2, 0x3041, 0xF32D, 0x2400}), "commands: reset, clear status, read status, measure");
+	check(chip.commands == std::vector<uint16_t>({0x3093, 0x30A2, 0x3041, 0xF32D, 0x2400}), "commands: break, reset, clear status, read status, measure");
 	check(chip.fetches == 0 && chip.nacks == 0, "the result is read straight back, with no fetch command and no refused read");
 	check(sensor.ForceMeasurement(), "ForceMeasurement() says the request was taken");
 	check(run(sensor, chip, 3000, 300, &t, &h) == 1 && chip.singles == 2, "and one more measurement follows");
@@ -215,8 +242,11 @@ int main() {
 		SHT31<LoopI2C> sensor(kPeriodic, chip);
 		float t = NAN, h = NAN;
 		int n = run(sensor, chip, 0, 7000, &t, &h);
+		std::printf("        %d readings in 7 s, %d fetches, %d refused, %d results lost\n", n, chip.fetches, chip.nacks, chip.lost);
 		check(chip.periodicCmd == 0x2737, "10 measurements a second, high repeatability, sends 0x2737");
-		check(n == 3 && chip.fetches == 3 && chip.singles == 0, "a reading fetched every 2 s");
+		check(n >= 67 && n == (int)chip.lastFetched && chip.lost == 0 && chip.singles == 0, "every result fetched once, 10 a second");
+		check(chip.nacks <= 2, "hardly a refused fetch");
+		check(sensor.fetchPeriodMs() == 100, "fetchPeriodMs() 100 at 10 mps");
 		check(std::fabs(t - 25.0f) < 0.02f && std::fabs(h - 50.0f) < 0.02f, "values correct");
 		check(chip.violations == 0, "no command sent that periodic mode does not allow");
 	}
@@ -227,20 +257,60 @@ int main() {
 			{_2mps_high_Res, 0x2236}, {_2mps_med_Res, 0x2220}, {_2mps_low_Res, 0x222B},
 			{_4mps_high_Res, 0x2334}, {_4mps_med_Res, 0x2322}, {_4mps_low_Res, 0x2329},
 			{_10mps_high_Res, 0x2737}, {_10mps_med_Res, 0x2721}, {_10mps_low_Res, 0x272A}};
-		bool ok = true;
+		bool ok = true, rate = true;
 		for (const auto& r : rates) {
 			MockChip chip; SHT31_param_t p = {true, false, r.rate};
 			SHT31<LoopI2C> sensor(p, chip);
-			run(sensor, chip, 0, 400);
+			const int n = run(sensor, chip, 0, 20000);
 			if (chip.periodicCmd != r.cmd) ok = false;
+			// every result read, once, at the chip's own rate (20 s: 9 at 0.5 mps ... 199 at 10)
+			if (n != (int)chip.lastFetched || chip.lost != 0 || (int)chip.lastFetched < (int)(20000 / chip.samplePeriod) - 3
+				|| sensor.fetchPeriodMs() != chip.samplePeriod) {
+				rate = false;
+				std::printf("        rate 0x%04X: %d readings, %u results, %d lost, %d refused\n", r.cmd, n, (unsigned)chip.lastFetched, chip.lost, chip.nacks);
+			}
 		}
 		check(ok, "each of the 15 sample rates sends its own command");
+		check(rate, "and each is fetched at its own rate, 0.5 to 10 a second, no result lost");
 	}
 	{
-		MockChip chip; chip.samplePeriod = 5000;		// chip slower than the driver asks
+		MockChip chip; chip.samplePeriodOverride = 5000;	// chip far slower than the rate it was given
 		SHT31<LoopI2C> sensor(kPeriodic, chip);
 		const int n = run(sensor, chip, 0, 9000);
 		check(n == 1 && chip.nacks >= 2 && chip.resets == 1, "a fetch with nothing new is not an error: no reset, the next reading still arrives");
+	}
+	{
+		// A chip whose clock runs 3 % slow or 3 % fast against the MCU's,
+		// at 1 a second for 60 s
+		const SHT31_param_t p = {true, false, _1mps_high_Res};
+		MockChip slow; slow.clockScale = 1.03;
+		SHT31<LoopI2C> s1(p, slow);
+		const int n1 = run(s1, slow, 0, 60000);
+		MockChip fast; fast.clockScale = 0.97;
+		SHT31<LoopI2C> s2(p, fast);
+		const int n2 = run(s2, fast, 0, 60000);
+		std::printf("        slow chip: %d readings, %d refused, %d lost; fast chip: %d readings, %d refused, %d lost\n",
+			n1, slow.nacks, slow.lost, n2, fast.nacks, fast.lost);
+		check(n1 == (int)slow.lastFetched && slow.lost <= 1 && slow.nacks <= 6 && slow.resets == 1,
+			"a slow chip: followed after a few refused fetches, each tried again soon");
+		check(n2 >= 56 && fast.lost <= 3 && fast.resets == 1, "a fast chip: an occasional result lost, nothing worse");
+	}
+
+	std::printf("chip still in periodic mode at start up (the MCU reset, the chip kept its power)\n");
+	for (int idleNack = 0; idleNack < 2; ++idleNack) {
+		MockChip chip;
+		chip.periodic = true; chip.periodicCmd = 0x2130; chip.samplePeriod = 1000;	// left running by the last firmware
+		chip.nackBreakWhenIdle = idleNack != 0;
+		SHT31<LoopI2C> sensor(kSingle, chip);
+		const int n = run(sensor, chip, 0, 3000);
+		check(chip.indexOf(0x3093) == 0 && chip.indexOf(0x30A2) == 1 && chip.refused == 0 && chip.resets == 1 && n == 1,
+			"a break first, then the soft reset is taken and the reading arrives");
+	}
+	{
+		MockChip chip; chip.nackBreakWhenIdle = true;		// an idle chip that refuses the break
+		SHT31<LoopI2C> sensor(kPeriodic, chip);
+		const int n = run(sensor, chip, 0, 3000);
+		check(chip.resets == 1 && n >= 25, "an idle chip refusing the start-up break: no harm, periodic readings arrive");
 	}
 
 	std::printf("requests while in periodic mode\n");
@@ -251,10 +321,10 @@ int main() {
 		const int at = (int)chip.commands.size();
 		sensor.ForceMeasurement();
 		const int n = run(sensor, chip, 500, 200);
-		check(n == 1 && chip.singles == 1, "ForceMeasurement(): a single measurement within 200 ms");
+		check(n >= 1 && chip.singles == 1, "ForceMeasurement(): a single measurement within 200 ms");
 		check(chip.indexOf(0x3093, at) >= 0 && chip.indexOf(0x3093, at) < chip.indexOf(0x2400, at), "periodic mode is stopped with a break first");
 		check(chip.indexOf(0x2737, at) > chip.indexOf(0x2400, at) && chip.periodic, "and started again afterwards");
-		check(run(sensor, chip, 700, 4500) == 2, "periodic readings carry on");
+		check(run(sensor, chip, 700, 4500) >= 42, "periodic readings carry on");
 
 		sensor.SetPeriodicMode(_2mps_med_Res);
 		run(sensor, chip, 5200, 200);
@@ -372,13 +442,15 @@ int main() {
 		MockChip chip;
 		SHT31<LoopI2C> sensor(kPeriodic, chip);
 		const uint32_t start = 0xFFFFFFFFu - 4500;	// wraps 4.5 s into the run
-		check(run(sensor, chip, start, 9000) == 4, "readings keep their 2 s rhythm across the wrap");
+		const int n = run(sensor, chip, start, 9000);
+		check(n >= 87 && chip.lost == 0, "readings keep their 100 ms rhythm across the wrap, none lost");
 	}
 
 	std::printf("xSHT31: sleep times under an OS\n");
-	{
+	for (int fast = 0; fast < 2; ++fast) {
 		MockChip chip;
-		xSHT31<MockBus> sensor(kPeriodic, chip);
+		const SHT31_param_t p = {true, false, fast ? _10mps_high_Res : _1mps_high_Res};
+		xSHT31<MockBus> sensor(p, chip);
 		// Like a thread: main(), then advance the clock by however long
 		// main() slept, plus the one tick the loop gives up every cycle.
 		uint32_t now = 0; int calls = 0, readings = 0; uint32_t longest = 0;
@@ -390,10 +462,17 @@ int main() {
 			now += g_slept + 1;
 		}
 		for (uint32_t d : g_delays) if (d > longest) longest = d;
-		std::printf("        %d readings in 20 s from %d calls to main(), longest sleep %u ms\n", readings, calls, (unsigned)longest);
-		check(readings >= 8, "still fetches on schedule");
-		check(longest == 100, "never sleeps longer than 100 ms, so a request is seen promptly");
-		check(calls < 400, "wakes only when there is something to do");
+		std::printf("        %s: %d readings in 20 s from %d calls to main(), longest sleep %u ms, %d refused, %d lost\n",
+			fast ? "10 a second" : "1 a second", readings, calls, (unsigned)longest, chip.nacks, chip.lost);
+		if (!fast) {
+			check(readings >= 19 && chip.lost == 0, "1 a second: every result fetched");
+			check(longest == 100, "never sleeps longer than 100 ms, so a request is seen promptly");
+			check(calls < 400, "wakes only when there is something to do");
+		} else {
+			// The loop's extra tick a cycle makes each fetch land a little
+			// late, so the odd result is lost at 10 a second.
+			check(readings >= 180 && chip.lost <= 20 && calls < 2000, "10 a second: about every result, ~8 calls a fetch");
+		}
 	}
 
 	std::printf("\n%s\n", g_failures ? "FAILED" : "all passed");

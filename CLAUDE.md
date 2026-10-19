@@ -225,8 +225,10 @@ GNSS receivers on a UART (`iTransport`): `nmea/` holds what they share,
   pressure, then altitude, ALT written alone in standby before OST).
   `setSeaLevelPressure()` writes BAR_IN (2 Pa steps), again after each
   reset (default 101326 Pa). The formula and the BAR_IN default are general
-  knowledge, not checked against NXP's datasheet; run on a chip in
-  barometer mode only (L432KC bring-up, 2026-10-19).
+  knowledge, not checked against NXP's datasheet. Run on a chip (L432KC
+  bring-up, 2026-10-19) in barometer and both modes: the chip's altitude
+  came out 1.2 m below that formula at -81 m (BAR_IN default), steadily;
+  the host test's tolerance assumes the formula exactly.
 - `ds1307<TTransport>` (DS1307 real-time clock, I2C 0x68): writes the
   control register (`ds1307_sqw_t`, the SQW/OUT pin), then reads the seven
   time registers in one transfer every `period_ms` (the chip latches them
@@ -863,6 +865,8 @@ command-style chips, `mmc56x3`/`lsm303dlhc` for the newest):
   faked (`LoopI2C`); cover absent/wrong chips, stuck and refused
   transfers, stalled measurements, tick rollover, and the `x*` sleep
   times.
+- A period runs start to start: move it on with `nextPeriod(_lastStart,
+  nowMs, period)`, not `_lastStart = nowMs` (which adds each late wake-up).
 - Code must build as C++14 (`-std=gnu++14 -fno-exceptions -fno-rtti`),
   which is what STM32CubeIDE uses, even though CMake asks for C++17.
 

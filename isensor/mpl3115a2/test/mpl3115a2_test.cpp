@@ -414,6 +414,17 @@ int main() {
 		for (uint32_t d : g_delays) if (d > longest) longest = d;
 		std::printf("        %d readings in 30 s from %d calls to main(), longest sleep %u ms\n", readings, calls, (unsigned)longest);
 		check(readings == 5, "still measures on schedule");
+		// The loop adds a tick to every sleep, as the L432KC bring-up's
+		// thread does: the starts must stay on a 5000 ms grid, not drift a
+		// tick a period (5001 ms, seen on the board).
+		const std::vector<uint32_t>& st = chip.baroStarts;
+		bool onGrid = st.size() == 5;
+		for (size_t i = 1; i < st.size(); ++i)
+			if (st[i] - st[0] < i * 5000u || st[i] - st[0] > i * 5000u + 2) onGrid = false;
+		std::printf("        one-shots at");
+		for (uint32_t t : st) std::printf(" %u", (unsigned)t);
+		std::printf(" ms\n");
+		check(onGrid, "the starts keep to a 5000 ms grid: a late wake-up doesn't carry over");
 		check(longest >= 4800, "sleeps the rest of the 5 s between measurements");
 		check(calls < 200, "wakes only when there is something to do");
 	}

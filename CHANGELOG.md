@@ -38,6 +38,7 @@ pull request, newest first.
   `startMeasurement()` request still reads at once. The tests check readings
   exactly 100 ms apart, including across the tick counter's wrap; the old
   drivers fail those checks.
+  ([#45](https://github.com/cgriffis46/Claude-iTransport/pull/45))
 
 ### 2026-10-18
 

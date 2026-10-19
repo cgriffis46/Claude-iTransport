@@ -130,6 +130,11 @@ pull request, newest first.
     ([#46](https://github.com/cgriffis46/Claude-iTransport/pull/46))
 
 #### Changed
+- CLAUDE.md and iDisplay's README: `xTerminal` has run in PuTTY on a real
+  UART (the L432KC bring-up), not only against the test's VT100 model: the
+  drawing, the log pane and Ctrl-L. The arrow keys and `xShell` haven't been
+  tried there.
+  ([#52](https://github.com/cgriffis46/Claude-iTransport/pull/52))
 - `mpl3115a2`: the 5 s period runs from the start of one measurement to the
   start of the next, so the conversion no longer adds to it. On the L432KC
   bring-up it was 5.11 s (a Saleae capture).

@@ -49,6 +49,7 @@ pull request, newest first.
   `formatNumber()` is declared in `xFormat.h` for the labels and
   the shell; `xHmi::formatNumber()` still works.
 - Tests: `terminal_test` (on a VT100 model), `shell_test` and `cell_test`.
+  ([#51](https://github.com/cgriffis46/Claude-iTransport/pull/51))
 - `mpl3115a2`: both mode (`mpl3115a2_both_mode`) and the altimeter's
   sea-level reference.
   - Both mode makes two one-shot measurements each period: the pressure

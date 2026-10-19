@@ -31,6 +31,14 @@ pull request, newest first.
   readings came 1211 ms apart; its test now checks them 1 s apart, including
   across the tick counter's wrap.
   ([#44](https://github.com/cgriffis46/Claude-iTransport/pull/44))
+- `lsm303dlhc_accel` and `lsm303dlhc_mag` read every `period_ms` start to
+  start. On the L432KC board the magnetometer's readings came 1003 ms apart
+  and the accelerometer's 1005 ms (the accelerometer also waits for a fresh
+  sample). The first reading still comes a period after start-up, and a
+  `startMeasurement()` request still reads at once. The tests check readings
+  exactly 100 ms apart, including across the tick counter's wrap; the old
+  drivers fail those checks.
+  ([#45](https://github.com/cgriffis46/Claude-iTransport/pull/45))
 
 ### 2026-10-18
 

@@ -24,6 +24,7 @@ pull request, newest first.
     change, the rewrite after a reset, and the start-to-start period. The
     mock now reckons the altitude from BAR_IN with the datasheet's formula
     (from general knowledge). Three deliberate breaks are caught.
+    ([#48](https://github.com/cgriffis46/Claude-iTransport/pull/48))
 
 - `Stm32BxCan` and `xStm32BxCan` (`iCan/hw/stm32`): an STM32's own CAN
   controller (bxCAN: F1, F2, F4, F7, L4...) through ST's HAL CAN driver, as
@@ -92,6 +93,7 @@ pull request, newest first.
 - `mpl3115a2`: the 5 s period runs from the start of one measurement to the
   start of the next, so the conversion no longer adds to it. On the L432KC
   bring-up it was 5.11 s (a Saleae capture).
+  ([#48](https://github.com/cgriffis46/Claude-iTransport/pull/48))
 - `mcp251x::computeTiming` picks, of the prescalers that make the bit rate
   exactly, the one whose sample point is nearest the one asked for, rather
   than the smallest. The results the tests check are unchanged.

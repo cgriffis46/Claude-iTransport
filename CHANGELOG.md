@@ -20,6 +20,7 @@ pull request, newest first.
   `Si7021` (its periodic start; a requested measurement still restarts the
   period). `mpl3115a2_test` checks the starts stay on a 5000 ms grid when a
   tick is added to every sleep (with the old code: 5134, 10135, 15136...).
+  ([#49](https://github.com/cgriffis46/Claude-iTransport/pull/49))
 
 #### Added
 - `mpl3115a2`: both mode (`mpl3115a2_both_mode`) and the altimeter's

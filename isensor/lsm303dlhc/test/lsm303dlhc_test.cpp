@@ -187,14 +187,21 @@ template <typename T> static void get(lsm303dlhc_mag<T>& s, Vec& v) { s.getMag(&
 
 // Runs main() once per ms, like a bare metal loop. Returns readings seen.
 template <typename TSensor>
-int run(TSensor& s, MockChip& chip, uint32_t start, uint32_t ms, Vec* last = nullptr) {
+int run(TSensor& s, MockChip& chip, uint32_t start, uint32_t ms, Vec* last = nullptr, std::vector<uint32_t>* at = nullptr) {
 	int readings = 0;
 	for (uint32_t i = 0; i < ms; ++i) {
 		chip.now = start + i;
 		s.main(chip.now);
-		if (s.newData()) { Vec v; get(s, v); if (last) *last = v; ++readings; }
+		if (s.newData()) { Vec v; get(s, v); if (last) *last = v; if (at) at->push_back(chip.now); ++readings; }
 	}
 	return readings;
+}
+
+// Readings exactly period ms apart.
+static bool steadyPeriod(const std::vector<uint32_t>& at, uint32_t period) {
+	if (at.size() < 2) return false;
+	for (size_t i = 1; i < at.size(); ++i) if (at[i] - at[i - 1] != period) return false;
+	return true;
 }
 
 static lsm303dlhc_accel_param_t accelParam() {
@@ -222,13 +229,14 @@ void accelRun(const char* name) {
 	lsm303dlhc_accel<TTransport> sensor(accelParam(), chip);
 	Vec v; get(sensor, v);
 	check(std::isnan(v.x) && std::isnan(v.y) && std::isnan(v.z), "NAN before the first reading");
-	const int n = run(sensor, chip, 0, 1050, &v);
+	std::vector<uint32_t> at;
+	const int n = run(sensor, chip, 0, 1050, &v, &at);
 	std::printf("        x = %.3f  y = %.3f  z = %.3f m/s^2   (%d readings in 1.05 s)\n", v.x, v.y, v.z, n);
 	const float lsb = 0.001f * G;
 	check(near(v.x, 0.5f * G, lsb) && near(v.y, -G, lsb) && near(v.z, 0.25f * G, lsb), "0.5 g, -1 g and 0.25 g, to 1 mg");
-	// The period runs from the end of one reading, and a reading can
-	// wait up to one sample (10 ms at 100 Hz) for fresh data.
-	check(n >= 9 && n <= 10, "a reading about every 100 ms");
+	// The period runs from the start of one reading to the next, so
+	// waiting for a fresh sample doesn't add to it.
+	check(n == 10 && steadyPeriod(at, 100), "a reading every 100 ms exactly, start to start");
 	check(chip.reg[0x20] == 0x57, "CTRL_REG1_A = 100 Hz, normal mode, x y z on (0x57)");
 	check(chip.reg[0x23] == 0x88, "CTRL_REG4_A = block data update, +-2 g, high resolution (0x88)");
 	check(chip.dataReads == n, "each reading is one auto-increment read of all six bytes");
@@ -241,10 +249,11 @@ void magRun(const char* name) {
 	lsm303dlhc_mag<TTransport> sensor(magParam(), chip);
 	Vec v; get(sensor, v);
 	check(std::isnan(v.x) && std::isnan(v.y) && std::isnan(v.z), "NAN before the first reading");
-	const int n = run(sensor, chip, 0, 1050, &v);
+	std::vector<uint32_t> at;
+	const int n = run(sensor, chip, 0, 1050, &v, &at);
 	std::printf("        x = %.2f  y = %.2f  z = %.2f uT   (%d readings in 1.05 s)\n", v.x, v.y, v.z, n);
 	check(near(v.x, 20.0f, 0.1f) && near(v.y, -35.0f, 0.1f) && near(v.z, 45.0f, 0.11f), "20, -35 and 45 uT, with z's own sensitivity");
-	check(n == 10, "a reading every 100 ms");
+	check(n == 10 && steadyPeriod(at, 100), "a reading every 100 ms exactly, start to start");
 	check(chip.reg[0x00] == 0x18 && chip.reg[0x01] == 0x20 && chip.reg[0x02] == 0x00,
 		"CRA_REG_M = 75 Hz (0x18), CRB_REG_M = +-1.3 gauss (0x20), MR_REG_M = continuous (0x00)");
 	check(chip.dataReads == n, "each reading is one six byte read");
@@ -370,7 +379,8 @@ int main() {
 		MockAccel chip;
 		lsm303dlhc_accel<AccelI2C> sensor(accelParam(), chip);
 		const uint32_t start = 0xFFFFFFFFu - 500;	// wraps half a second into the run
-		check(run(sensor, chip, start, 1050) == 10, "readings keep their rhythm across the wrap");
+		std::vector<uint32_t> at;
+		check(run(sensor, chip, start, 1050, nullptr, &at) == 10 && steadyPeriod(at, 100), "readings keep their rhythm across the wrap, 100 ms apart");
 	}
 
 	std::printf("xlsm303dlhc: sleep times under an OS\n");

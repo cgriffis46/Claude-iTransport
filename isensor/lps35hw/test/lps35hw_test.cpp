@@ -154,7 +154,8 @@ static void check(bool ok, const char* what) {
 
 // Runs main() once per ms, like a bare metal loop. Returns readings seen.
 template <typename TSensor>
-int run(TSensor& s, MockChip& chip, uint32_t start, uint32_t ms, float* t = nullptr, float* p = nullptr) {
+int run(TSensor& s, MockChip& chip, uint32_t start, uint32_t ms, float* t = nullptr, float* p = nullptr,
+        std::vector<uint32_t>* at = nullptr) {
 	int readings = 0;
 	for (uint32_t i = 0; i < ms; ++i) {
 		chip.now = start + i;
@@ -163,10 +164,18 @@ int run(TSensor& s, MockChip& chip, uint32_t start, uint32_t ms, float* t = null
 			float tt, pp; s.tempPressure(&tt, &pp);
 			if (t) *t = tt;
 			if (p) *p = pp;
+			if (at) at->push_back(chip.now);
 			++readings;
 		}
 	}
 	return readings;
+}
+
+// Every reading exactly lps35hw_period_ms after the one before
+static bool steadyPeriod(const std::vector<uint32_t>& at) {
+	if (at.size() < 2) return false;
+	for (size_t i = 1; i < at.size(); ++i) if (at[i] - at[i - 1] != lps35hw_period_ms) return false;
+	return true;
 }
 
 static lps35hw_param_t makeParam() {
@@ -187,10 +196,11 @@ void normalRun(const char* name, bool spi) {
 	lps35hw<TTransport> sensor(makeParam(), chip);
 	float t = 0, p = 0; sensor.tempPressure(&t, &p);
 	check(std::isnan(t) && std::isnan(p), "NAN before the first reading");
-	int n = run(sensor, chip, 0, 3500, &t, &p);
+	std::vector<uint32_t> at;
+	int n = run(sensor, chip, 0, 3500, &t, &p, &at);
 	std::printf("        T = %.2f C   P = %.2f hPa   (%d readings in 3.5 s)\n", t, p, n);
 	check(std::fabs(p - 1013.25f) < 0.001f && std::fabs(t - 25.12f) < 0.001f, "pressure 1013.25 hPa and temperature 25.12 C");
-	check(n == 3, "a reading about every 1.1 s: the period, then the measurement");
+	check(n == 3 && steadyPeriod(at), "a reading every 1 s exactly, start to start: the conversion doesn't add to the period");
 	const uint8_t dis = spi ? 0x08 : 0x00;	// i2c_dis
 	check(chip.resets == 1 && chip.count(0x11, 0x14 | dis) == 1, "one software reset, and only one");
 	check(chip.reg[0x10] == 0x0E, "ctrl_reg1 still holds low-pass on, low-pass config, block data update (0x0E)");
@@ -233,8 +243,9 @@ int main() {
 		lps35hw_param_t param = makeParam(); param.odr = lps35hw_odr_10hz;
 		lps35hw<LoopI2C> sensor(param, chip);
 		float t = NAN, p = NAN;
-		const int n = run(sensor, chip, 0, 3500, &t, &p);
-		check(n == 3 && chip.oneShots == 0, "latest result read each period, with no one-shot trigger");
+		std::vector<uint32_t> at;
+		const int n = run(sensor, chip, 0, 3500, &t, &p, &at);
+		check(n == 3 && chip.oneShots == 0 && steadyPeriod(at), "latest result read each period, 1 s apart, with no one-shot trigger");
 		check(chip.reg[0x10] == 0x2E, "ctrl_reg1 carries the 10 Hz rate (0x2E)");
 	}
 
@@ -300,7 +311,9 @@ int main() {
 		MockChip chip;
 		lps35hw<LoopI2C> sensor(makeParam(), chip);
 		const uint32_t start = 0xFFFFFFFFu - 2500;	// wraps 2.5 s into the run
-		check(run(sensor, chip, start, 6000) == 5, "readings keep their rhythm across the wrap");
+		std::vector<uint32_t> at;
+		const int n = run(sensor, chip, start, 6000, nullptr, nullptr, &at);
+		check(n >= 5 && steadyPeriod(at), "readings keep their 1 s rhythm across the wrap");
 	}
 
 	std::printf("xlps35hw: sleep times under an OS\n");

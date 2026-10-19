@@ -170,7 +170,8 @@ constant tables for `xHmi` and a page that previews them in a browser.
 Every value comes from a tag, read by name through an `iTagSource`. For
 the PLC tag database, that is PLCTransport's `PlcTagSource`. The same JSON
 runs on a character LCD or an SSD1306, both of which are `iTextSurface`s.
-This first version shows values only: no fields that edit them yet.
+Values, states and choices can be made editable fields, written back to their
+tags after a confirmation (see Editable fields below).
 
 ```json
 {
@@ -199,6 +200,7 @@ This first version shows values only: no fields that edit them yet.
 | `text` | fixed text (printable ASCII and °) |
 | `value` | a tag as a number, right-aligned (or `"align": "left"`) in `width` cells, rounded to `decimals` (0-6), then `unit`. `--` if the tag is missing or not a number; `#####` if it doesn't fit |
 | `state` | `on` or `off` text: true or non-zero is on. `--` if missing |
+| `choice` | the `label` of the entry in `options` (`[{"label": "AUTO", "value": 0}, ...]`) whose value the tag holds; `--` for any other |
 | `time` | a tag holding seconds (since midnight, or Unix time) as `HH:MM` or `HH:MM:SS` (`"format": "hhmmss"`) |
 
 `keys` maps `up`, `down`, `enter`, `back`, `left` and `right` to the screen
@@ -217,7 +219,7 @@ python3 iDisplay/hmi/tools/hmi_gen.py plant.json --out-dir Core/Src/hmi
 
 That writes the following files:
 
-- `plant_hmi.h` and `plant_hmi.cpp`: `extern const idisplay::xHmiLayout plant_hmi`, all const and kept in flash. The example's tables are about 1 KB, and `xHmi` is about 1.6 KB of code (Cortex-M4, -Os). In STM32CubeIDE, run the script when the JSON changes and compile the `.cpp` with the application. With CMake, `idisplay_add_hmi(app plant.json)` does it at build time.
+- `plant_hmi.h` and `plant_hmi.cpp`: `extern const idisplay::xHmiLayout plant_hmi`, all const and kept in flash. The example's tables are about 2 KB, and `xHmi` is about 4.8 KB of code and 332 bytes of RAM (Cortex-M4, -Os). In STM32CubeIDE, run the script when the JSON changes and compile the `.cpp` with the application. With CMake, `idisplay_add_hmi(app plant.json)` does it at build time.
 - `plant_preview.html`: the HMI drawn dot by dot with the display's 5x7 font. The JSON is embedded in the page. You can click the keys or use the arrow keys, Enter and Escape, and choose the display's colours. Values come from the JSON's `samples` (editable on the page) or, in **Live** mode, from the device's `GET /api/tags?names=...` every `refreshMs`. For Live mode, serve the page from the device: upload it through `/files.html` and open it there. A page opened from disk, or from another server, can't read the device, because the web server sends no CORS headers (it would have to allow other sites to read the tags). The address field is there for a proxy, or for a server that does allow it.
 
 On the device:
@@ -229,6 +231,9 @@ On the device:
 static PlcTagSource tags(registry);       // the PLC tag database
 static xHmi hmi(plant_hmi, tags);         // the home screen
 static xGui gui(lcd, hmi);
+
+hmi.setPin(xHmiLevel::Operator, "2580");  // if fields have levels; never in the JSON
+hmi.setAudit(logWrite, nullptr);          // who wrote what
 static xGuiTicker ticker(gui, plant_hmi.refreshMs);
 
 gui.start();
@@ -236,6 +241,57 @@ ticker.start();                           // posts a refresh every 500 ms
 ```
 
 The ticker only posts refreshes into the GUI's one-slot queue; it doesn't draw anything. A refresh that arrives while a key is waiting is dropped. On each refresh `xHmi` reads its tags and redraws, and the HD44780 and SSD1306 drivers send only the characters (or pages) that changed. A tag that isn't in the database shows as `--`, and `xHmi` looks for it again on each redraw, so tags registered after the GUI starts are picked up. `missingCount()` and `missing(i)` name the tags it can't find.
+
+### Editable fields
+
+A `value`, `state` or `choice` with an `"edit"` is a field the operator can
+change:
+
+```json
+{"at": [10, 0], "value": "tank.setpoint", "width": 5, "decimals": 1, "unit": " %",
+ "edit": {"label": "Level setpoint", "min": 0, "max": 100, "step": 0.1, "level": "operator"}},
+{"at": [10, 1], "choice": "pump1.mode", "options": [{"label": "AUTO", "value": 0}, {"label": "HAND", "value": 1}],
+ "edit": {"label": "Pump 1 mode", "level": "operator"}},
+{"at": [15, 1], "state": "pump1.enable", "on": "ON", "off": "OFF", "edit": {"label": "Pump 1 enable"}}
+```
+
+On the panel, on a screen with fields:
+
+| Keys | What happens |
+| --- | --- |
+| Enter | picks the first field: inverse on an OLED, the blinking cursor on an LCD, and its label on the last row |
+| Up / Down, Back | the previous / next field; Back stops picking |
+| Enter | edits the picked field, starting from the tag's value. A field with a `level` first asks for that level's 4 digit PIN (Up/Down change a digit, Enter takes it, Back goes back one), unless it is unlocked already. An engineer PIN unlocks operator fields too. Three wrong PINs lock PIN entry for 60 s |
+| Up / Down | change the value: a number by `step` (on auto-repeat too; after ten repeats, ten steps at a time), never outside `min`..`max`; a state flips; a choice moves through its list. Back drops the edit |
+| Enter | if nothing changed, back to picking. Otherwise the whole screen asks `Write 75.3 %?` (and shows the old value on a 4 row display), with `>No` picked |
+| Up / Down, Enter | choose Yes or No and answer. Yes writes and shows `Written`, or `Refused` if the tag source refused it (a read-only tag, a value its type can't hold); No goes back to the edit |
+
+Some things to know:
+
+- **Leaving an edit:** an edit or pick left alone for `editTimeoutMs` (30 s by default) is dropped, unwritten.
+- **Unlock time:** an unlock ends `unlockTimeoutMs` (2 min) after the last key, and when the GUI goes Home. A lockout doesn't end on Home.
+- **Timeouts need the ticker:** both are counted in refreshes.
+- **Audit:** every write, accepted or not, goes to the audit callback with the tag, its old and new value, and the level unlocked.
+- **No PIN set:** a level with no PIN set can't be unlocked, so its fields can't be edited (`Locked`).
+- **Value written:** the value written is exactly what the field showed, rounded to its decimals: 75.3, not 75.30000000000001.
+
+The generator also refuses fields that can't work:
+- a screen with fields that maps `enter` (Enter edits there);
+- a field on the last row (the status line while editing);
+- a display of one row;
+- a value without `min`, `max` and `step`, or with `max - min` not a whole number of steps;
+- `min` or `step` not exact at the field's decimals;
+- `min` or `max` too wide for the field;
+- more than 16 fields on a screen.
+
+The PINs never come from the JSON: the application sets them. The JSON's
+optional `"samplePins": {"operator": "1111"}` is only for the preview and the
+tests.
+
+In the preview, fields edit the same way, using the sample PINs. In Samples mode
+a confirmed edit changes the sample. In Live mode the preview never writes to
+the device: Yes shows `Refused`, and the page says why. Writes from a browser go
+through the device's own page, with its login and allow-list.
 
 How numbers are drawn (rounding half away from zero, `--`, `#`, `-0` shown as `0`) is the same on the device and in the page; a test checks the two against each other. The one difference in Live mode is that the web API sends REAL values with 6 significant digits, so a value right at a rounding boundary can come out one digit different. The device does its number formatting in `double`, which the M4's FPU doesn't do in hardware. That doesn't matter for a few dozen values a refresh.
 
@@ -321,8 +377,8 @@ There are six host tests (plus itransport's):
 - **`gui_test`** covers text and canvas drawing, the screen stack, menu scrolling and navigation, the three fields, button debouncing, long press and auto-repeat (including the tick rollover and a
   late tick), `Held`/`Repeat` in menus and fields, and `xGui` and `xGuiButtonGroup` over a simulated
   one-slot queue and timer. That last part includes dropped presses and repeats, refresh, and a failed display.
-- **`hmi_test`** draws the example HMI (`hmi/examples/plant.json`, generated at build time) through `xHmi`. It checks the three screens cell by cell, the number formatting (rounding, `-0`, NaN, too long), missing and late tags, failed reads, Unix seconds, keys through `xGui`'s queue, and `xGuiTicker`.
-- **`hmi_render_test`** (needs node) draws the example with the renderer and layout embedded in the generated preview page, with 300 sets of values from `hmi_test --dump`. It checks that all 900 screens match the device's cell for cell.
+- **`hmi_test`** draws the example HMI (`hmi/examples/plant.json`, generated at build time) through `xHmi`. It checks the four screens cell by cell, the number formatting (rounding, `-0`, NaN, too long), missing and late tags, failed reads, Unix seconds, keys through `xGui`'s queue, and `xGuiTicker`. For the fields it checks picking, the PIN (wrong, right, engineer over operator, lockout, none set), steps and auto-repeat, limits, the question, Written, Refused and No value, the audit, and both timeouts.
+- **`hmi_render_test`** (needs node) runs the HMI code and layout embedded in the generated preview page against `hmi_test --dump`, for 600 sets of values. It draws every screen (2400) and runs a random key script on each set (600 of them: presses, auto-repeat, PINs right and wrong, edits answered Yes and No, timeouts). Characters, inverse cells, the cursor and the values written must all match the device's. Changes made to the page's code on purpose, such as a different repeat threshold, step rounding, Yes picked first, or an operator PIN accepted for an engineer field, are caught.
 - **`hmi_gen_test`** (Python) checks what the generator accepts and what it rejects, with each error message.
 
 `hmi/test/hmi_preview_ui_test.cjs` drives the preview page in headless

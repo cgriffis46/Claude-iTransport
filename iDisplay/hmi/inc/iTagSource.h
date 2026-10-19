@@ -33,6 +33,13 @@ public:
     virtual int32_t find(const char* name) = 0;
     // False if the value can't be had now; out is then ignored.
     virtual bool read(int32_t handle, xTagValue& out) = 0;
+    // Writes an editable field's new value (a Number or a Bool), already
+    // inside the field's limits. False if the source refused it: a
+    // read-only tag, a value its type can't hold (2.5 into an integer),
+    // or a source that only reads (the default). A source that sends
+    // writes far away (CAN, Ethernet) returns true once the write is
+    // queued; it must not wait for the answer here.
+    virtual bool write(int32_t handle, const xTagValue& value) { (void)handle; (void)value; return false; }
 };
 
 } // namespace idisplay

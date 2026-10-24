@@ -10,6 +10,14 @@ pull request, newest first.
 ### 2026-10-24
 
 #### Added
+- `bme680` implements isensor's `Barometer`, `Thermometer`, `Hygrometer`
+  and `Altimeter`, so a `SeaLevelBarometer` can wrap it like the bme280.
+  The getters are const, NAN until the first reading and after a failure,
+  and leave `newData()` alone. The altitude comes from the pressure and a
+  sea-level reference (`setSeaLevelPressure()`, 101325 Pa until set) by
+  the standard atmosphere's formula, as `BMP280Sensor` does. Tested in
+  `bme680_test`, including a `SeaLevelBarometer` around the driver.
+  ([#54](https://github.com/cgriffis46/Claude-iTransport/pull/54))
 - `ds3231` (`isensor/ds3231`): a DS3231 real-time clock driver, non-blocking
   on `SensorStateMachine`, and a `Thermometer`.
   - Each period (start to start) it reads all 19 registers, 0x00..0x12, in
@@ -50,6 +58,12 @@ pull request, newest first.
   `ds1307_weekday()`, `ds1307_valid()`, `ds1307_to_unix()` and
   `ds1307_from_unix()` keep their names; `ds1307_test` passes unchanged.
   ([#53](https://github.com/cgriffis46/Claude-iTransport/pull/53))
+
+#### Fixed
+- `bme680`: periods start to start through `SensorStateMachine::nextPeriod()`,
+  so a thread that wakes late no longer pushes every later measurement back
+  (checked in `bme680_test` with every sleep a tick late: it failed before).
+  ([#54](https://github.com/cgriffis46/Claude-iTransport/pull/54))
 
 ### 2026-10-19
 

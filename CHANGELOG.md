@@ -7,6 +7,50 @@ pull request, newest first.
 
 ## Unreleased
 
+### 2026-10-24
+
+#### Added
+- `ds3231` (`isensor/ds3231`): a DS3231 real-time clock driver, non-blocking
+  on `SensorStateMachine`, and a `Thermometer`.
+  - Each period (start to start) it reads all 19 registers, 0x00..0x12, in
+    one transfer: the time, both alarms, control, status, aging and
+    temperature.
+  - Writes are queued and each is one transfer: the time (then OSF
+    cleared), the alarms, status, control, the aging offset, and a
+    temperature conversion (CONV, skipped while BSY) after an aging change.
+  - Control is built from the parameters and the alarms, never read back
+    and modified. A read that finds control or the 32kHz enable changed
+    (a reset without a battery, another master) writes it again and counts
+    it (`reconfigs()`).
+  - OSF set: `timeValid()` false until `setTime()`.
+  - Status writes clear only the flags meant (0 clears, 1 keeps), so an
+    alarm flag set since the last read isn't lost.
+  - Alarms 1 and 2 (`setAlarm()`, `disableAlarm()`, `alarmFired()`): every
+    second (1 only), every minute, second (1 only), minute, hour, date or
+    weekday matches. Flags are polled and cleared; with INTCN the INT/SQW
+    pin goes low for an enabled alarm, and `readNow()` may be called from
+    its interrupt.
+  - The INT/SQW pin as a 1 Hz..8.192 kHz square wave (optionally on
+    battery), and the 32kHz output on or off.
+  - `ds3231_probe_regs()`: a read-only look at 0x0E..0x12 to tell a DS3231
+    from a DS1307 at the same address.
+  - The register map, the alarm masks, the status flag rules, CONV/BSY,
+    the aging step and the reset values are general knowledge (RTClib and
+    Linux's rtc-ds1307.c agree), not yet checked against the datasheet.
+  - `ds3231_test` (90 checks): a simulated chip at register level (time,
+    alarm matching each second, flag rules, conversions, power loss,
+    the pointer wrapping after 0x12) over a bare transport and the real
+    `I2CTransport`. Nine deliberate breaks are caught.
+  ([#53](https://github.com/cgriffis46/Claude-iTransport/pull/53))
+
+#### Changed
+- `RtcDate.h` (`isensor/inc`): the date and time (`rtc::rtc_time_t`),
+  weekday, validity, Unix conversions, BCD and the hours register, shared
+  by the RTC drivers. `ds1307_time_t` is now a typedef of it, and
+  `ds1307_weekday()`, `ds1307_valid()`, `ds1307_to_unix()` and
+  `ds1307_from_unix()` keep their names; `ds1307_test` passes unchanged.
+  ([#53](https://github.com/cgriffis46/Claude-iTransport/pull/53))
+
 ### 2026-10-19
 
 #### Fixed

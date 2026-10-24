@@ -490,5 +490,7 @@ NUCLEO-L432KC sensor bring-up on 2026-10-19: an `xTerminal<40, 7, 14, 79>` with
 an `xCell` of five `xLabel`s under `xGui`. The frame, the inverse title, the
 degree sign, the updates and the log pane drew correctly, and Ctrl-L
 repainted. The arrow keys had nothing to do on that screen, so whether they
-reach `xTerminalKeys` from PuTTY hasn't been seen. `xShell` and `xDisplayMirror`
-have run only in the tests.
+reach `xTerminalKeys` from PuTTY hasn't been seen. A `> ` prompt on the cell's
+last row took typing and Backspace (the owner's report); whether that line is
+`xShell` or the bring-up's own command line wasn't checked here. `xShell`'s
+commands and `xDisplayMirror` have run only in the tests.

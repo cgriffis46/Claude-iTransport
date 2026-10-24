@@ -41,6 +41,7 @@ pull request, newest first.
     alarm matching each second, flag rules, conversions, power loss,
     the pointer wrapping after 0x12) over a bare transport and the real
     `I2CTransport`. Nine deliberate breaks are caught.
+  ([#53](https://github.com/cgriffis46/Claude-iTransport/pull/53))
 
 #### Changed
 - `RtcDate.h` (`isensor/inc`): the date and time (`rtc::rtc_time_t`),
@@ -48,6 +49,7 @@ pull request, newest first.
   by the RTC drivers. `ds1307_time_t` is now a typedef of it, and
   `ds1307_weekday()`, `ds1307_valid()`, `ds1307_to_unix()` and
   `ds1307_from_unix()` keep their names; `ds1307_test` passes unchanged.
+  ([#53](https://github.com/cgriffis46/Claude-iTransport/pull/53))
 
 ### 2026-10-19
 

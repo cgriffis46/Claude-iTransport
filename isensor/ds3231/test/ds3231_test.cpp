@@ -9,10 +9,14 @@
  *       ../../../iTransport/itransport/src/I2CTransport.cpp \
  *       ../../../iTransport/itransport/src/DebugLog.cpp -o ds3231_test
  *
- * The simulated chip's rules (register map, reset values, alarm masks,
- * status flags cleared by 0 and kept by 1, CONV/BSY, a conversion every
- * 64 s, the pointer wrapping after 0x12) are general knowledge, as the
- * driver's are: not yet checked against the datasheet.
+ * The simulated chip's rules are from Maxim's DS3231 datasheet (19-5170,
+ * Rev 10): the register map and its wrap after 12h, the power-on values
+ * (time 2000-01-01 day 1, control 0x1C, status 0x88, temperature 0 C
+ * until the first conversion: here at once), the alarm masks (Table 2),
+ * A1F/A2F cleared by 0 and kept by 1 (OSF the same, assumed), a
+ * conversion every 64 s, CONV held until its conversion ends with BSY
+ * rising about 2 ms after it, and CONV ignored during a conversion.
+ * How long a conversion takes (200 ms here) is a guess.
  */
 
 #include <cstdio>
@@ -65,8 +69,9 @@ struct MockChip {
 	uint32_t base = 946684800;				// 2000-01-01 00:00:00 at power-on
 	uint32_t setAtMs = 0;
 	uint32_t lastSecond = 946684800;		// alarms checked up to here
-	uint32_t convEndMs = 0;
-	bool converting = false;
+	uint32_t convEndMs = 0, bsyAtMs = 0;
+	bool converting = false, userConv = false;
+	int convIgnored = 0;					// CONV written while a conversion ran
 	uint32_t lastAutoConvMs = 0;
 	int timeWrites = 0, convs = 0;
 	bool intLowSeen = false;				// INT/SQW driven low at some point
@@ -75,8 +80,10 @@ struct MockChip {
 	MockChip() { powerOn(); }
 	void powerOn() {
 		for (auto& r : reg) r = 0;
+		reg[0x03] = 1;						// day of the week 01
 		reg[0x0E] = 0x1C;					// RS2, RS1, INTCN
 		reg[0x0F] = 0x88;					// OSF, EN32kHz
+		converting = false;
 		base = 946684800; setAtMs = now; lastSecond = base;
 		putTemp();
 	}
@@ -120,12 +127,18 @@ struct MockChip {
 			if (matches(2, lastSecond)) reg[0x0F] |= 0x02;
 		}
 		if (!converting && now - lastAutoConvMs >= 64000) { lastAutoConvMs = now; startConv(); }
+		if (converting && (int32_t)(now - bsyAtMs) >= 0) reg[0x0F] |= 0x04;
 		if (converting && (int32_t)(now - convEndMs) >= 0) {
-			converting = false; reg[0x0F] &= (uint8_t)~0x04; reg[0x0E] &= (uint8_t)~0x20; putTemp();
+			converting = false; userConv = false; reg[0x0F] &= (uint8_t)~0x04; reg[0x0E] &= (uint8_t)~0x20; putTemp();
 		}
 		if (intLow()) intLowSeen = true;
 	}
-	void startConv() { converting = true; ++convs; convEndMs = now + 200; reg[0x0F] |= 0x04; }
+	// The chip's own conversion: BSY at once. A user's (CONV): BSY about 2 ms later.
+	void startConv(bool user = false) {
+		converting = true; userConv = user; ++convs; convEndMs = now + 200;
+		bsyAtMs = user ? now + 2 : now;
+		if (!user) reg[0x0F] |= 0x04;
+	}
 
 	void write(uint8_t r, uint8_t v) {
 		tick();
@@ -137,8 +150,9 @@ struct MockChip {
 			s = (uint8_t)((s & ~0x08) | (v & 0x08));							// EN32kHz as written
 			reg[0x0F] = s;
 		} else if (r == 0x0E) {
-			reg[0x0E] = v;
-			if ((v & 0x20) && !converting) startConv();
+			const bool convHeld = userConv && converting;	// CONV stays 1 until its conversion ends
+			reg[0x0E] = (uint8_t)(v | (convHeld ? 0x20 : 0));
+			if (v & 0x20) { if (converting) ++convIgnored; else startConv(true); }
 		} else if (r == 0x11 || r == 0x12) {
 			// read-only
 		} else {
@@ -417,6 +431,22 @@ int main() {
 		rtc.setAging(3);
 		run(rtc, chip, 2250, 50);
 		check(chip.reg[0x10] == 3 && chip.countReg(0x0E) == writesBefore, "while BSY: aging written, no CONV");
+	}
+
+	{
+		MockChip chip;
+		ds3231<MockBus> rtc(ds3231_param_t(), chip);
+		run(rtc, chip, 0, 1100);
+		const int convs = chip.convs;
+		rtc.setAging(-5);
+		uint32_t now = 1100;
+		while (!chip.converting) { chip.now = now; rtc.main(now); ++now; }	// its CONV just written
+		rtc.setAging(7);						// BSY not up yet; CONV is
+		run(rtc, chip, now, 2500);
+		int8_t aging = 0;
+		check(chip.convIgnored == 0, "a second aging change during the conversion: no CONV written into it");
+		check(chip.convs == convs + 2 && chip.reg[0x10] == 7 && rtc.getAging(&aging) && aging == 7,
+			  "its own conversion once the first finished (seen by a read): both applied");
 	}
 
 	std::printf("the chip reset behind the driver's back\n");

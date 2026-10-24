@@ -17,6 +17,7 @@ pull request, newest first.
   many Refresh events in a row with no key or other event between them
   (the sketch's unused `DisplayTimeout`). Off by default; nothing happens
   at home. `gui_test` checks both (two deliberate breaks caught).
+  ([#57](https://github.com/cgriffis46/Claude-iTransport/pull/57))
 - `bme680` implements isensor's `Barometer`, `Thermometer`, `Hygrometer`
   and `Altimeter`, so a `SeaLevelBarometer` can wrap it like the bme280.
   The getters are const, NAN until the first reading and after a failure,

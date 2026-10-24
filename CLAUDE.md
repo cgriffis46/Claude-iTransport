@@ -419,6 +419,12 @@ GNSS receivers on a UART (`iTransport`): `nmea/` holds what they share,
   with `hmi_test --dump` (2400 screens and 600 key scripts, inverse,
   cursor and values written). `idisplay_add_hmi()` runs the
   generator from CMake; CubeIDE users run it by hand.
+  Direction (the owner's, 2026-10-24): HMI screens are designed in JSON
+  and turned into iDisplay's own primitives. Today that happens at compile
+  time (hmi_gen.py -> const tables); eventually it should also happen on
+  the fly (JSON loaded at run time, e.g. from storage or the web server).
+  Keep new screen features expressible in the JSON and the tables plain
+  data, so a run-time loader can fill the same `xHmiLayout`.
   `xHmi` also gives other ways in its rules: `checkPin()`, `pinSet()`,
   `itemText()` (a value as the panel shows it), `fieldAccepts()` (min..max,
   whole steps from min, no more decimals than shown; state 0/1 as a bool;

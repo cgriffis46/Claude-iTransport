@@ -265,7 +265,11 @@ GNSS receivers on a UART (`iTransport`): `nmea/` holds what they share,
   RTC drivers share; `ds1307_time_t` is its `rtc_time_t`.
 - Sensor interfaces (`isensor/inc`, pure): `Barometer` (Pa), `Thermometer`
   (C), `Hygrometer` (%RH), `Altimeter` (m). `bme280` implements the first
-  three, `SHT31` Thermometer and Hygrometer, `BMP280Sensor` (old style)
+  three, `bme680` all four (altitude from the pressure and
+  `setSeaLevelPressure()`, 101325 Pa until set, h = 44330 (1 -
+  (p/p0)^(1/5.255)); a SeaLevelBarometer's altimeter setting as p0 puts
+  it ~2.5 m below that elevation, the setting's 0.3 hPa correction),
+  `SHT31` Thermometer and Hygrometer, `BMP280Sensor` (old style)
   Barometer/Altimeter/Thermometer; their getters are const, NAN until the
   first reading, and don't touch `newData()`. `SeaLevelBarometer` wraps any
   `Barometer` (a reference, not owned) with an elevation and an offset
@@ -312,7 +316,9 @@ GNSS receivers on a UART (`iTransport`): `nmea/` holds what they share,
   `-DBME68X_DIR=<BME68x_SensorAPI>`, `bme680_ref_int_test`/`_float_test`:
   Bosch's API and the driver on the same simulated chip, 2000 random
   calibrations/readings/settings, bit-exact against its integer build.
-  ~3.5 KB code (M4F, -Os), 192 bytes RAM over the transport. No parallel
+  Barometer, Thermometer, Hygrometer and Altimeter (see the sensor
+  interfaces below); periods start to start through `nextPeriod()`.
+  ~3.8 KB code (M4F, -Os), 216 bytes RAM over the transport. No parallel
   or sequential mode (BME688 heater profiles), 3-wire SPI or self test;
   not run on a chip.
 - `bmp390<TTransport>` (Bosch BMP390, and the BMP388: chip ID 0x60/0x50,
@@ -445,6 +451,11 @@ GNSS receivers on a UART (`iTransport`): `nmea/` holds what they share,
   the frame, inverse title, degree sign, changed cells and the log pane
   drew right, and Ctrl-L repainted. The arrow keys had nothing to do on
   that screen, so whether PuTTY's arrows reach `xTerminalKeys` is unseen.
+  A `> ` prompt on the cell's last row took typing and Backspace (the
+  owner's report, 2026-10-24). Whether that line is `xShell` or the
+  bring-up's own command line (its commands `o`, `a`, `t`, `h` are the
+  bring-up's) wasn't checked here: the bring-up's source isn't in this
+  repository.
 
 ### iRadio
 - `davis/` pure logic (`davis_protocol` library): `DavisProtocol` (hop
@@ -1223,9 +1234,10 @@ STM32L432KC (L4).
   direct GPIO, not the 74HC595/SPI side). No inactivity timeout back to home (post `Home` from an
   application timer). FeatherM0_Davis_ISS_Ethernet's screens have not
   been moved onto it. The terminal has run in PuTTY on a real UART (the
-  L432KC bring-up, see above), but not minicom or screen; the arrow keys
-  there, `xShell` and `xDisplayMirror` only against the test's VT100
-  model; no JSON description of `xCell` layouts yet.
+  L432KC bring-up, see above), but not minicom or screen. The arrow keys
+  there, `xShell`'s commands and `xDisplayMirror` have run only against
+  the test's VT100 model (typing and Backspace at a prompt have run on
+  the board); no JSON description of `xCell` layouts yet.
 - `iRadio`: not run against an RFM69 or an ISS. `Stm32RtcClock` not run
   on a chip (compiled against the F407/L432/L476 HAL headers only). Repeater packets are
   delivered on request but never used for timing; no transmit.

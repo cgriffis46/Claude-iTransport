@@ -19,6 +19,7 @@
 #include <vector>
 #include "xbme680.h"	// pulls in bme680.h. stub/cmsis_os2.h stands in for the RTOS
 #include "Bme680Loop.h"
+#include "SeaLevelBarometer.h"
 
 using namespace BME680;
 
@@ -316,6 +317,71 @@ int main() {
 		check(longest >= 160 && longest <= 168 && over100 <= readings,
 			"sleeps through each measurement in one go (168 ms), never more than 100 ms otherwise");
 		check(calls < 500, "wakes only when there is something to do");
+	}
+
+	std::printf("isensor's interfaces: Barometer, Thermometer, Hygrometer, Altimeter\n");
+	{
+		SimBme680 chip; setup(chip);
+		bme680<LoopI2C> sensor(params(), chip);
+		const Barometer& baro = sensor;
+		const Thermometer& thermo = sensor;
+		const Hygrometer& hygro = sensor;
+		const Altimeter& alti = sensor;
+		check(std::isnan(baro.getPressure()) && std::isnan(thermo.getTemperature()) && std::isnan(hygro.getHumidity())
+			&& std::isnan(alti.getAltitude()), "NAN before the first reading");
+		run(sensor, chip, 0, 20);
+		while (!sensor.newData() && chip.now < 1000) sensor.main(++chip.now);
+		check(sensor.newData(), "a reading");
+		check(baro.getPressure() == 100000.0f && thermo.getTemperature() == 23.45f && hygro.getHumidity() == 45.003f,
+			"100000 Pa, 23.45 C, 45.003 %RH, the same as getReading()");
+		check(sensor.newData(), "they leave newData() alone");
+		// h = 44330 (1 - (p / p0)^(1 / 5.255)), worked out here in double
+		const double h0 = 44330.0 * (1.0 - std::pow(100000.0 / 101325.0, 1.0 / 5.255));
+		std::printf("        altitude %.2f m from 101325 Pa (%.2f m in double)\n", alti.getAltitude(), h0);
+		check(sensor.seaLevelPressure() == 101325.0f && std::fabs(alti.getAltitude() - h0) < 0.05,
+			"altitude from the standard atmosphere's 101325 Pa until it is set");
+		check(sensor.setSeaLevelPressure(100000.0f) && std::fabs(alti.getAltitude()) < 0.01,
+			"0 m when the sea-level pressure is the pressure measured");
+		check(!sensor.setSeaLevelPressure(0.0f) && !sensor.setSeaLevelPressure(-5.0f) && !sensor.setSeaLevelPressure(NAN)
+			&& !sensor.setSeaLevelPressure(INFINITY) && sensor.seaLevelPressure() == 100000.0f,
+			"0, negative, NAN and infinite sea-level pressures refused, the last one kept");
+
+		// Wrapped in a SeaLevelBarometer at 110 m: its altimeter setting,
+		// given back as the sea-level pressure, puts the altitude about
+		// 2.5 m low (the setting's 0.3 hPa station correction).
+		SeaLevelBarometer slb(sensor, 110.0f);
+		const float qnh = slb.getPressure();
+		check(sensor.setSeaLevelPressure(qnh), "the altimeter setting taken as the sea-level pressure");
+		std::printf("        altimeter setting %.1f Pa at 110 m; altitude from it %.2f m\n", qnh, alti.getAltitude());
+		check(std::fabs(qnh - baro::altimeterSettingPa(100000.0f, 110.0f)) < 0.01f && alti.getAltitude() > 107.0f && alti.getAltitude() < 110.0f,
+			"a SeaLevelBarometer wraps it; the altitude from its setting is within 3 m below its elevation");
+
+		chip.neverDone = true;
+		run(sensor, chip, chip.now + 1, 1500);
+		check(std::isnan(baro.getPressure()) && std::isnan(alti.getAltitude()) && std::isnan(slb.getPressure()),
+			"NAN again after a failure, and through the SeaLevelBarometer");
+	}
+
+	std::printf("periods start to start, whatever the thread's lateness\n");
+	{
+		SimBme680 chip; setup(chip);
+		xbme680<MockBus> sensor(params(), chip);
+		// Every sleep overruns by a tick, as the L432KC bring-up's thread
+		// does: the starts must still keep to a 1000 ms grid.
+		uint32_t now = 0;
+		while (now < 10500) {
+			chip.now = now; g_slept = 0;
+			sensor.main(now);
+			if (sensor.newData()) { bme680_reading_t r; sensor.getReading(&r); }
+			now += g_slept + 1;
+		}
+		bool grid = chip.triggers.size() >= 10;
+		for (size_t i = 2; i < chip.triggers.size(); ++i)
+			if (chip.triggers[i].at - chip.triggers[1].at != 1000u * (i - 1)) grid = false;
+		std::printf("        %zu measurements, started at %u, %u, %u ... %u ms\n", chip.triggers.size(),
+			(unsigned)chip.triggers[0].at, (unsigned)chip.triggers[1].at, (unsigned)chip.triggers[2].at,
+			(unsigned)chip.triggers.back().at);
+		check(grid, "every start exactly a period after the one before");
 	}
 
 	std::printf("\n%s\n", g_failures ? "FAILED" : "all passed");

@@ -151,7 +151,7 @@ arduino, linux, rp2040, zephyr and esp32. Sources use flat `#include "Foo.h"`; e
   `IDF_PYTHON_CHECK_CONSTRAINTS=no` and `IDF_COMPONENT_MANAGER=0`).
 
 ### isensor drivers
-`aht20 bme280 bme680 bmp280 bmp390 bno085 ds1307 DS18B20 HMC6352 htu21df lps35hw lsm303dlhc mmc56x3
+`aht20 bme280 bme680 bmp280 bmp390 bno085 ds1307 ds3231 DS18B20 HMC6352 htu21df lps35hw lsm303dlhc mmc56x3
 mpl3115a2 PM25 sht31 si7021 ublox_gps mtk3339 teseo`, plus `nmea` (what the
 GNSS drivers share), `SensorBase`/`BMP280Sensor` (the older style) and
 `SensorStateMachine`.
@@ -244,6 +244,23 @@ GNSS receivers on a UART (`iTransport`): `nmea/` holds what they share,
   a time set goes first, then a RAM write, then a RAM read.
   `xds1307` sleeps with osDelay (at most 100 ms). Registers and START
   latching from the DS1307 datasheet (Maxim 19-5215); not run on a chip.
+- `ds3231<TTransport>` (DS3231 real-time clock, I2C 0x68, and a
+  `Thermometer`): each period (start to start) one read of 0x00..0x12
+  (time, alarms, control, status, aging, temperature); queued writes, one
+  transfer each, in the order time, alarm 1, alarm 2, status, control,
+  aging, CONV. Control built from the parameters and alarms, never RMW; a
+  read finding it (or EN32kHz) changed writes it again (`reconfigs()`).
+  OSF: `timeValid()` false until `setTime()` (time, then OSF cleared).
+  Status writes: 0 clears a flag, 1 keeps it, so only the flags meant are
+  cleared. Alarms 1/2 polled and cleared (`alarmFired()`), INT/SQW low with
+  INTCN, `readNow()` from its interrupt; both disabled at start-up. SQW 1 Hz
+  to 8.192 kHz (BBSQW), 32kHz on/off, aging offset then CONV unless BSY.
+  `ds3231_probe_regs()` tells it from a DS1307 (with the L432KC bring-up's
+  check that the pointer wraps from 0x12 to the seconds). Everything is
+  general knowledge, not checked against the datasheet (the owner is
+  sending it); not run on a chip. `ds3231_test` (90 checks, 9 breaks
+  caught). `RtcDate.h` (`isensor/inc`, namespace `rtc`): the date code both
+  RTC drivers share; `ds1307_time_t` is its `rtc_time_t`.
 - Sensor interfaces (`isensor/inc`, pure): `Barometer` (Pa), `Thermometer`
   (C), `Hygrometer` (%RH), `Altimeter` (m). `bme280` implements the first
   three, `bme680` all four (altitude from the pressure and
@@ -947,8 +964,8 @@ cmake -S iCan -B build -DSENSOR_FW_HARDWARE=HOST \
       -DITRANSPORT_BUILD_WIRINGPI=OFF -DSENSOR_FW_BUILD_TESTS=ON   # mcp2515_test (+ mcp2515_ref_test, bxcan_test, bxcan_defs_test with their dirs)
 ```
 
-Last known results: isensor 33 tests (its 20 drivers plus nmea_parser_test and
-sea_level_barometer_test, plus itransport's 11; 36 with BME68X_DIR and BMP3_DIR), iTransport 11, iNetTransport 29 without the optional source
+Last known results: isensor 34 tests (its 21 drivers plus nmea_parser_test and
+sea_level_barometer_test, plus itransport's 11; 37 with BME68X_DIR and BMP3_DIR), iTransport 11, iNetTransport 29 without the optional source
 trees (34 with LWIP_DIR, MBEDTLS_DIR, LITTLEFS_DIR, FATFS_DIR and
 WINC_REF_DIR: 32 before the Zephyr and ESP32 transport tests, not re-run since),
 iDisplay 20 (ssd1306_test,

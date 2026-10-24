@@ -59,6 +59,7 @@ pull request, newest first.
   temperature format. Corrected: BBSQW keeps only the square wave going on
   battery (with BBSQW 0 the pin is high impedance there). The simulated
   chip now follows the datasheet's CONV/BSY timing and power-on day 1.
+  ([#56](https://github.com/cgriffis46/Claude-iTransport/pull/56))
 - CLAUDE.md and iDisplay's README: on the L432KC bring-up in PuTTY, a `> `
   prompt on the `xCell`'s last row took typing and Backspace (the owner's
   report). Whether it is `xShell` or the bring-up's own command line wasn't
@@ -81,6 +82,7 @@ pull request, newest first.
   next changed); its conversion now starts once a read shows the first
   ended. `ds3231_test` (92 checks) has the case; the previous driver fails
   it.
+  ([#56](https://github.com/cgriffis46/Claude-iTransport/pull/56))
 - `bme680`: periods start to start through `SensorStateMachine::nextPeriod()`,
   so a thread that wakes late no longer pushes every later measurement back
   (checked in `bme680_test` with every sleep a tick late: it failed before).

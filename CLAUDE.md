@@ -371,10 +371,12 @@ GNSS receivers on a UART (`iTransport`): `nmea/` holds what they share,
   (1 ms ticks can be short by up to 1 ms). `xhd44780` sleeps with osDelay.
 - `gui/` (no RTOS): `xScreen`/`xNavigator`, `xGuiCore` (screen stack,
   home at the bottom), `xMenu`/`xMenuScreen`, `xYesNoField`,
-  `xChoiceField`, `xTextField`, `xTimeHHMM`/`xTimeHHMMSS` (a time of
+  `xChoiceField`, `xTextField` (`setMask('*')` for passwords: only the
+  character being edited shows), `xTimeHHMM`/`xTimeHHMMSS` (a time of
   day at a fixed place; `update(s)` writes it there, from `render()`;
   dashes until set), `xButton` (ISR-safe debounce; plain,
-  long press or auto-repeat via `xButtonConfig`).
+  long press or auto-repeat via `xButtonConfig`). `xGuiCore::setIdleHome(n)`:
+  home after n Refresh events in a row with no other event (0 off).
 - `hw/freertos/`: `xGui` (the GUI task), `xGuiButton`, and
   `xGuiButtonGroup` (periodic osTimer that posts `Held`/`Repeat`; a pin
   interrupt cannot start a CMSIS-RTOS2 timer), CMSIS-RTOS2 only. The owner's design rule: buttons only post to the GUI's event
@@ -1231,13 +1233,15 @@ STM32L432KC (L4).
   encapsulation; OPC-UA; a ROS2 altitude publisher from `pBMP280` (RPi5),
   the KR260 zone controller.
 - `iDisplay`: the HD44780 driver covers the I2C backpacks only (not
-  direct GPIO, not the 74HC595/SPI side). No inactivity timeout back to home (post `Home` from an
-  application timer). FeatherM0_Davis_ISS_Ethernet's screens have not
+  direct GPIO, not the 74HC595/SPI side). FeatherM0_Davis_ISS_Ethernet's screens have not
   been moved onto it. The terminal has run in PuTTY on a real UART (the
   L432KC bring-up, see above), but not minicom or screen. The arrow keys
   there, `xShell`'s commands and `xDisplayMirror` have run only against
   the test's VT100 model (typing and Backspace at a prompt have run on
-  the board); no JSON description of `xCell` layouts yet.
+  the board); no JSON description of `xCell` layouts yet. A password with
+  `kCharsetPrintable` needs command glyphs outside ASCII, which only the
+  HD44780 (custom characters) can draw; no Wi-Fi network list screen
+  (no driver scans yet).
 - `iRadio`: not run against an RFM69 or an ISS. `Stm32RtcClock` not run
   on a chip (compiled against the F407/L432/L476 HAL headers only). Repeater packets are
   delivered on request but never used for timing; no transmit.

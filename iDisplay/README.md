@@ -437,6 +437,36 @@ the weather station stay in the application. What changed:
 | `oled.print(...)` on a global `Adafruit_FeatherOLED` | `render(iTextSurface& s)`: `s.print(...)`; `s.graphics()` for pixels |
 | One copied ISR per button (`xUp`, `xDown`, `xEnter`) | One `xGuiButton` per pin; the ISR passes it the pin level |
 | `BUTTON_HELD` (declared, never sent) | `Held` (long press) and `Repeat` (auto-repeat), from `xGuiButtonGroup`'s timer |
+| `DisplayTimeout` (declared, never used) | `gui.core().setIdleHome(refreshes)`: home after that many ticker refreshes with no key |
+| Password `TextField` drawn in clear | `xTextField::setMask('*')`: only the character being edited shows |
+
+For a password (a Wi-Fi network's, say), mask the field and give it the
+characters a password may use:
+
+```cpp
+static xTextFieldN<64> password(xTextField::kCharsetPrintable);   // 63 characters
+password.setMask('*');
+password.setCommandGlyphs('\x01', '\x02');   // '<' and '>' are in the set: see below
+```
+
+`kCharsetPrintable` holds every printable ASCII character, so the delete and
+end commands need glyphs outside it. Only an HD44780 can draw those, as
+two custom characters (`defineChar(1, ...)`, `defineChar(2, ...)`); the 5x7
+font (OLED) and the terminal draw both as `?`, so delete and end can't be
+told apart there. On those, use a charset without `<` and `>` and keep the
+default glyphs.
+
+To go back to the home screen when the panel is left alone, set an idle
+timeout on the GUI before starting it, in refreshes of the ticker:
+
+```cpp
+gui.core().setIdleHome(60000 / plant_hmi.refreshMs);   // a minute
+gui.start(); ticker.start();
+```
+
+Any other event (a key, including a repeat or a release, or a screen
+opened from another thread) starts the count again. At home nothing
+happens.
 
 Problems in the sketch's version that this fixes:
 

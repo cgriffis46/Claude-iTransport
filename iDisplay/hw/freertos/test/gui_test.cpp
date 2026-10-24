@@ -163,6 +163,48 @@ static void stack() {
     check(t.row(0) == "home 1", "render clears and draws the top screen");
 }
 
+static void idleHome() {
+    std::printf("xGuiCore: back home when idle\n");
+    FakeText t(16, 4);
+    CountingScreen home("home"), a("a"), b("b");
+    xGuiCore gui(t, home);
+    gui.start();
+    gui.handle(xGuiEvent::push(a));
+    for (int i = 0; i < 50; ++i) gui.handle(xGuiEvent::refresh());
+    check(&gui.top() == &a && a.refreshes == 50, "off by default: refreshes never go home");
+    gui.setIdleHome(3);
+    gui.handle(xGuiEvent::push(b));
+    gui.handle(xGuiEvent::refresh());
+    gui.handle(xGuiEvent::refresh());
+    check(&gui.top() == &b && b.refreshes == 2 && gui.idleRefreshes() == 2, "two refreshes: still there");
+    gui.handle(xGuiEvent::keyEvent(xKey::Down, xKeyAction::Pressed));
+    check(gui.idleRefreshes() == 0, "a key starts the count again");
+    gui.handle(xGuiEvent::refresh());
+    gui.handle(xGuiEvent::refresh());
+    check(&gui.top() == &b, "two more after the key: still there");
+    gui.handle(xGuiEvent::keyEvent(xKey::Down, xKeyAction::Repeat));
+    gui.handle(xGuiEvent::keyEvent(xKey::Down, xKeyAction::Released));
+    gui.handle(xGuiEvent::refresh());
+    gui.handle(xGuiEvent::refresh());
+    check(&gui.top() == &b, "so does a repeat or a release");
+    const int enters = home.enters;
+    const int bRefreshes = b.refreshes;
+    check(gui.handle(xGuiEvent::refresh()) && &gui.top() == &home && gui.depth() == 1, "the third in a row: home, and redraw");
+    check(home.enters == enters + 1 && b.refreshes == bRefreshes, "home entered again; the refresh not given to the old screen");
+    for (int i = 0; i < 10; ++i) gui.handle(xGuiEvent::refresh());
+    check(&gui.top() == &home && home.enters == enters + 1 && home.refreshes == 10, "at home: refreshes go to it, no re-entering");
+    gui.handle(xGuiEvent::push(a));
+    gui.handle(xGuiEvent::refresh());
+    gui.handle(xGuiEvent::refresh());
+    check(&gui.top() == &a, "a screen opened from another thread starts the count again");
+    gui.handle(xGuiEvent::refresh());
+    check(&gui.top() == &home, "and goes home three refreshes after it");
+    gui.setIdleHome(0);
+    gui.handle(xGuiEvent::push(a));
+    for (int i = 0; i < 10; ++i) gui.handle(xGuiEvent::refresh());
+    check(&gui.top() == &a, "0 turns it off again");
+}
+
 static int g_actionCalls = 0;
 static void* g_actionCtx = nullptr;
 static void action(xNavigator&, void* ctx) { ++g_actionCalls; g_actionCtx = ctx; }
@@ -298,6 +340,34 @@ static void fields() {
     longer.render(narrow);
     check(narrow.editCol == 7 && narrow.editRow == 0, "and marks that cell for a display without inverse");
     check(narrow.row(0) == "  ROUNDS" && narrow.inverseAt(7, 0) && !narrow.inverseAt(6, 0), "scrolled: the cursor on the last column");
+
+    // A password: masked except the character being edited.
+    char pw[16] = "hunter2";
+    xTextField p(pw, sizeof pw, xTextField::kCharsetAlnum);
+    p.setMask('*');
+    p.begin();
+    t.clear(); p.render(t);
+    check(t.row(0) == "h******" && t.inverseAt(0, 0), "masked: only the character under the cursor shows");
+    p.onKey(xKey::Enter, press); p.onKey(xKey::Enter, press); p.onKey(xKey::Enter, press);
+    t.clear(); p.render(t);
+    check(t.row(0) == "***t***" && t.inverseAt(3, 0), "moving along: the ones behind are masked too");
+    p.onKey(xKey::Down, press);
+    t.clear(); p.render(t);
+    check(t.row(0) == "***u***", "stepping shows the new candidate");
+    for (int i = 0; i < 4; ++i) p.onKey(xKey::Enter, press);
+    t.clear(); p.render(t);
+    check(t.row(0) == "*******>", "at the end: all masked, end shown");
+    check(p.onKey(xKey::Enter, press) == xFieldResult::Done && std::strcmp(pw, "hunuer2") == 0 && p.mask() == '*',
+          "value() and the buffer are the real text");
+    FakeText tiny(4, 1);
+    p.begin();
+    for (int i = 0; i < 6; ++i) p.onKey(xKey::Enter, press);
+    tiny.setCursor(0, 0);
+    p.render(tiny);
+    check(tiny.row(0) == "***2" && tiny.inverseAt(3, 0), "scrolled sideways, still masked");
+    p.setMask(0);
+    t.clear(); p.render(t);
+    check(t.row(0) == "hunuer2", "mask 0: shown in full again");
 }
 
 static void buttons() {
@@ -621,6 +691,7 @@ static void timeOfDay() {
 int main() {
     textSurface();
     stack();
+    idleHome();
     menu();
     fields();
     buttons();

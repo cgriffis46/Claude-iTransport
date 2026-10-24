@@ -17,6 +17,7 @@ pull request, newest first.
   sea-level reference (`setSeaLevelPressure()`, 101325 Pa until set) by
   the standard atmosphere's formula, as `BMP280Sensor` does. Tested in
   `bme680_test`, including a `SeaLevelBarometer` around the driver.
+  ([#54](https://github.com/cgriffis46/Claude-iTransport/pull/54))
 - `ds3231` (`isensor/ds3231`): a DS3231 real-time clock driver, non-blocking
   on `SensorStateMachine`, and a `Thermometer`.
   - Each period (start to start) it reads all 19 registers, 0x00..0x12, in
@@ -62,6 +63,7 @@ pull request, newest first.
 - `bme680`: periods start to start through `SensorStateMachine::nextPeriod()`,
   so a thread that wakes late no longer pushes every later measurement back
   (checked in `bme680_test` with every sleep a tick late: it failed before).
+  ([#54](https://github.com/cgriffis46/Claude-iTransport/pull/54))
 
 ### 2026-10-19
 

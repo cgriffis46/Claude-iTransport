@@ -256,10 +256,12 @@ GNSS receivers on a UART (`iTransport`): `nmea/` holds what they share,
   INTCN, `readNow()` from its interrupt; both disabled at start-up. SQW 1 Hz
   to 8.192 kHz (BBSQW), 32kHz on/off, aging offset then CONV unless BSY.
   `ds3231_probe_regs()` tells it from a DS1307 (with the L432KC bring-up's
-  check that the pointer wraps from 0x12 to the seconds). Everything is
-  general knowledge, not checked against the datasheet (the owner is
-  sending it); not run on a chip. `ds3231_test` (90 checks, 9 breaks
-  caught). `RtcDate.h` (`isensor/inc`, namespace `rtc`): the date code both
+  check that the pointer wraps from 0x12 to the seconds). Checked against
+  Maxim's datasheet (19-5170 Rev 10, the owner's): a conversion runs while
+  BSY or CONV is set (BSY rises ~2 ms after CONV), and CONV is never
+  written during one; BBSQW is only the square wave on battery; what writing
+  1 to OSF does isn't stated (written 1 except to clear it). Not run on a
+  chip. `ds3231_test` (92 checks, 9 breaks caught). `RtcDate.h` (`isensor/inc`, namespace `rtc`): the date code both
   RTC drivers share; `ds1307_time_t` is its `rtc_time_t`.
 - Sensor interfaces (`isensor/inc`, pure): `Barometer` (Pa), `Thermometer`
   (C), `Hygrometer` (%RH), `Altimeter` (m). `bme280` implements the first

@@ -9,6 +9,26 @@ pull request, newest first.
 
 ### 2026-10-24
 
+#### Fixed
+- `ds3231`: a conversion counts as running while BSY or CONV is set, and
+  from the driver's own CONV write until a read shows both clear. The
+  datasheet says CONV stays 1 until the conversion it started ends, while
+  BSY only rises about 2 ms after it, and that CONV can't start a
+  conversion during one. A second aging change made during a conversion
+  used to write CONV into it (so it wasn't applied until the temperature
+  next changed); its conversion now starts once a read shows the first
+  ended. `ds3231_test` (92 checks) has the case; the previous driver fails
+  it.
+
+#### Changed
+- `ds3231` checked against Maxim's DS3231 datasheet (19-5170, Rev 10): the
+  address, the register map and its wrap after 12h, the START latch, the
+  alarm mask table, the control and status bits and power-on values,
+  A1F/A2F (writing 1 leaves them), OSF, CONV/BSY, the aging offset, the
+  temperature format. Corrected: BBSQW keeps only the square wave going on
+  battery (with BBSQW 0 the pin is high impedance there). The simulated
+  chip now follows the datasheet's CONV/BSY timing and power-on day 1.
+
 #### Added
 - `ds3231` (`isensor/ds3231`): a DS3231 real-time clock driver, non-blocking
   on `SensorStateMachine`, and a `Thermometer`.

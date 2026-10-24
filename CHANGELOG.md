@@ -7,6 +7,22 @@ pull request, newest first.
 
 ## Unreleased
 
+### 2026-10-24
+
+#### Added
+- `bme680` implements isensor's `Barometer`, `Thermometer`, `Hygrometer`
+  and `Altimeter`, so a `SeaLevelBarometer` can wrap it like the bme280.
+  The getters are const, NAN until the first reading and after a failure,
+  and leave `newData()` alone. The altitude comes from the pressure and a
+  sea-level reference (`setSeaLevelPressure()`, 101325 Pa until set) by
+  the standard atmosphere's formula, as `BMP280Sensor` does. Tested in
+  `bme680_test`, including a `SeaLevelBarometer` around the driver.
+
+#### Fixed
+- `bme680`: periods start to start through `SensorStateMachine::nextPeriod()`,
+  so a thread that wakes late no longer pushes every later measurement back
+  (checked in `bme680_test` with every sleep a tick late: it failed before).
+
 ### 2026-10-19
 
 #### Fixed

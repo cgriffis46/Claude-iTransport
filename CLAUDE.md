@@ -246,7 +246,11 @@ GNSS receivers on a UART (`iTransport`): `nmea/` holds what they share,
   latching from the DS1307 datasheet (Maxim 19-5215); not run on a chip.
 - Sensor interfaces (`isensor/inc`, pure): `Barometer` (Pa), `Thermometer`
   (C), `Hygrometer` (%RH), `Altimeter` (m). `bme280` implements the first
-  three, `SHT31` Thermometer and Hygrometer, `BMP280Sensor` (old style)
+  three, `bme680` all four (altitude from the pressure and
+  `setSeaLevelPressure()`, 101325 Pa until set, h = 44330 (1 -
+  (p/p0)^(1/5.255)); a SeaLevelBarometer's altimeter setting as p0 puts
+  it ~2.5 m below that elevation, the setting's 0.3 hPa correction),
+  `SHT31` Thermometer and Hygrometer, `BMP280Sensor` (old style)
   Barometer/Altimeter/Thermometer; their getters are const, NAN until the
   first reading, and don't touch `newData()`. `SeaLevelBarometer` wraps any
   `Barometer` (a reference, not owned) with an elevation and an offset
@@ -293,7 +297,9 @@ GNSS receivers on a UART (`iTransport`): `nmea/` holds what they share,
   `-DBME68X_DIR=<BME68x_SensorAPI>`, `bme680_ref_int_test`/`_float_test`:
   Bosch's API and the driver on the same simulated chip, 2000 random
   calibrations/readings/settings, bit-exact against its integer build.
-  ~3.5 KB code (M4F, -Os), 192 bytes RAM over the transport. No parallel
+  Barometer, Thermometer, Hygrometer and Altimeter (see the sensor
+  interfaces below); periods start to start through `nextPeriod()`.
+  ~3.8 KB code (M4F, -Os), 216 bytes RAM over the transport. No parallel
   or sequential mode (BME688 heater profiles), 3-wire SPI or self test;
   not run on a chip.
 - `bmp390<TTransport>` (Bosch BMP390, and the BMP388: chip ID 0x60/0x50,

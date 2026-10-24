@@ -52,6 +52,11 @@ pull request, newest first.
   ([#53](https://github.com/cgriffis46/Claude-iTransport/pull/53))
 
 #### Changed
+- CLAUDE.md and iDisplay's README: on the L432KC bring-up in PuTTY, a `> `
+  prompt on the `xCell`'s last row took typing and Backspace (the owner's
+  report). Whether it is `xShell` or the bring-up's own command line wasn't
+  checked; `xShell`'s commands are still tried only in the tests.
+  ([#55](https://github.com/cgriffis46/Claude-iTransport/pull/55))
 - `RtcDate.h` (`isensor/inc`): the date and time (`rtc::rtc_time_t`),
   weekday, validity, Unix conversions, BCD and the hours register, shared
   by the RTC drivers. `ds1307_time_t` is now a typedef of it, and

@@ -449,6 +449,11 @@ GNSS receivers on a UART (`iTransport`): `nmea/` holds what they share,
   the frame, inverse title, degree sign, changed cells and the log pane
   drew right, and Ctrl-L repainted. The arrow keys had nothing to do on
   that screen, so whether PuTTY's arrows reach `xTerminalKeys` is unseen.
+  A `> ` prompt on the cell's last row took typing and Backspace (the
+  owner's report, 2026-10-24). Whether that line is `xShell` or the
+  bring-up's own command line (its commands `o`, `a`, `t`, `h` are the
+  bring-up's) wasn't checked here: the bring-up's source isn't in this
+  repository.
 
 ### iRadio
 - `davis/` pure logic (`davis_protocol` library): `DavisProtocol` (hop
@@ -1227,9 +1232,10 @@ STM32L432KC (L4).
   direct GPIO, not the 74HC595/SPI side). No inactivity timeout back to home (post `Home` from an
   application timer). FeatherM0_Davis_ISS_Ethernet's screens have not
   been moved onto it. The terminal has run in PuTTY on a real UART (the
-  L432KC bring-up, see above), but not minicom or screen; the arrow keys
-  there, `xShell` and `xDisplayMirror` only against the test's VT100
-  model; no JSON description of `xCell` layouts yet.
+  L432KC bring-up, see above), but not minicom or screen. The arrow keys
+  there, `xShell`'s commands and `xDisplayMirror` have run only against
+  the test's VT100 model (typing and Backspace at a prompt have run on
+  the board); no JSON description of `xCell` layouts yet.
 - `iRadio`: not run against an RFM69 or an ISS. `Stm32RtcClock` not run
   on a chip (compiled against the F407/L432/L476 HAL headers only). Repeater packets are
   delivered on request but never used for timing; no transmit.

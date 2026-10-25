@@ -134,7 +134,8 @@ arduino, linux, rp2040, zephyr and esp32. Sources use flat `#include "Foo.h"`; e
   Installed without a TX ring buffer (`uart_write_bytes()` with one can
   wait for ever: its free-size count is data bytes, the ring's items
   carry headers); `write()` copies into a FreeRTOS queue without waiting
-  (64 bytes at most, false when full) and a writer task calls
+  (128 bytes at most, DebugLog's and xTerminal's pieces; false when full)
+  and a writer task calls
   `uart_write_bytes()`. A reader task waits for the first byte, takes
   what else is buffered, and hands bytes to the sink (from a task, not an
   interrupt: the driver has no per-byte callback). `pumpRx()`/`pumpTx()`
@@ -149,6 +150,49 @@ arduino, linux, rp2040, zephyr and esp32. Sources use flat `#include "Foo.h"`; e
   PyPI with `pip install -r tools/requirements/requirements.core.txt`
   (dl.espressif.com, and so its own PyPI mirror, is blocked here; set
   `IDF_PYTHON_CHECK_CONSTRAINTS=no` and `IDF_COMPONENT_MANAGER=0`).
+  The Xtensa toolchain (`idf_tools.py install xtensa-esp-elf`, GCC
+  esp-13.2.0_20240530) builds for the S3; `idf_tools.py export` fails
+  while other tools are missing, so put its `bin` on `PATH` by hand.
+  Espressif's QEMU (`idf_tools.py install qemu-xtensa`, needs the
+  `libslirp0` package) has an `esp32s3` machine with UARTs, GPIO and
+  USB-Serial-JTAG but no I2C controller; `esptool merge_bin
+  --fill-flash-size 2MB @flash_args` makes its flash image.
+- `hw/esp32/` also: `EspIdfI2CTransport` (an `ISensorTransport`, the
+  `Stm32HalI2CTransport` constructor shape: bus, 7-bit address, mutex) on
+  `EspIdfI2CBus`, which owns ESP-IDF's `i2c_master` bus and a worker task.
+  hal*() only queues the transfer (a queue of one; the transport holds the
+  bus mutex until it lands); the worker runs ESP-IDF's blocking call and
+  ends it with `BusTransport::onTransferComplete(bus, failed)`, waking the
+  driver's thread through `FreeRtosTransport`'s flag. ESP-IDF ends every
+  transfer within `xferTimeoutMs` (50) and resets its own state machine
+  after a timeout; it logs each NACK as an error ("i2c.master"). Device
+  handles per address made on first use (16). Blocking `probe()`,
+  `readRegs()`, `write()`, `read()`, `reset()` for a scan, with the mutex
+  held. `pump()` is the worker's loop body, public for the test.
+  `esp32_i2c_test` (stand-ins `sim/driver/i2c_master.h`, `sim/freertos/semphr.h`,
+  and `SimCmsis.h` defining ARM's real cmsis_os2.h calls single threaded).
+- `hw/esp32/src/EspIdfCmsisOs2.cpp` with ARM's `cmsis_os2.h` (V2.1.3,
+  Apache-2.0, unchanged, in `hw/esp32/inc`): CMSIS-RTOS2 on ESP-IDF's
+  FreeRTOS, what this codebase calls (kernel, threads, thread flags,
+  delays, mutexes, message queues, timers); anything else fails to link.
+  Ticks are FreeRTOS ticks: an application running the drivers sets
+  `CONFIG_FREERTOS_HZ=1000`. Stack sizes in bytes (divided by
+  `sizeof(StackType_t)`, 1 on ESP-IDF). Priorities CMSIS / 4 (Normal 6).
+  Thread flags are the notification value at the last index (set
+  `CONFIG_FREERTOS_TASK_NOTIFICATION_ARRAY_ENTRIES=2` to keep them off
+  index 0); a wait reads the value first and blocks only if unsatisfied
+  (FreeRTOS's notify-wait blocks while nothing is pending, even with the
+  bits set) and clears only on success. A plain mutex released by a
+  non-holder returns osErrorResource (FreeRTOS asserts). No static
+  allocation. `esp32_cmsis_os2_test` (`-DFREERTOS_KERNEL_DIR=<FreeRTOS-Kernel
+  V10.5.1>`): FreeRTOS's own kernel on its POSIX port, `test/esp32/kernel/`
+  mapping `freertos/...` onto it and standing in for `xPortInIsrContext()`
+  (`SimIsr`; task-only calls abort "in an interrupt"). Its threads park
+  instead of being deleted: on the POSIX port a deleted task's pthread is
+  reaped by the idle task, which deadlocked against a `pthread_create()`
+  preempted by the tick about one run in thirty.
+- `hw/esp32/inc/EspIdfDebugPort.h`: DebugLog's port (esp_timer ms,
+  `portENTER_CRITICAL_SAFE` spinlock, GPIO pins).
 
 ### isensor drivers
 `aht20 bme280 bme680 bmp280 bmp390 bno085 ds1307 ds3231 DS18B20 HMC6352 htu21df lps35hw lsm303dlhc mmc56x3
@@ -980,19 +1024,21 @@ cmake -S iCan -B build -DSENSOR_FW_HARDWARE=HOST \
 ```
 
 Last known results: isensor 34 tests (its 21 drivers plus nmea_parser_test and
-sea_level_barometer_test, plus itransport's 11; 37 with BME68X_DIR and BMP3_DIR), iTransport 11, iNetTransport 29 without the optional source
-trees (34 with LWIP_DIR, MBEDTLS_DIR, LITTLEFS_DIR, FATFS_DIR and
+sea_level_barometer_test, plus itransport's 12; 38 with BME68X_DIR and BMP3_DIR), iTransport 12 (13 with
+FREERTOS_KERNEL_DIR: esp32_cmsis_os2_test), iNetTransport 30 without the optional source
+trees (35 with LWIP_DIR, MBEDTLS_DIR, LITTLEFS_DIR, FATFS_DIR and
 WINC_REF_DIR: 32 before the Zephyr and ESP32 transport tests, not re-run since),
-iDisplay 20 (ssd1306_test,
+iDisplay 21 (ssd1306_test,
 hd44780_test, gui_test, hmi_test, hmi_gen_test, hmi_render_test, cell_test,
-terminal_test, shell_test and itransport's 11), iRadio 23 (davis_test,
+terminal_test, shell_test and itransport's 12), iRadio 24 (davis_test,
 davis_rfm69_test, xdavis_rfm69_test, aes_cmac_test, rfm95_test,
 lorawan_frame_test, lorawan_mac_test, meshcore_crypto_test,
 meshcore_packet_test, meshcore_node_test, sx126x_test, sx126x_pico_test
-and itransport's 11), iCan 12 (mcp2515_test and itransport's 11; 15 with
+and itransport's 12), iCan 13 (mcp2515_test and itransport's 12; 16 with
 MCP2515_REF_DIR, STM32L4_HAL_DIR and STM32L4_CMSIS_DEVICE_DIR:
 mcp2515_ref_test, bxcan_test, bxcan_defs_test), all passing,
-at ITRANSPORT_DEBUG 0 and 3. `python3 tools/saleae/test_saleae_log.py`: 9. Each test file also
+at ITRANSPORT_DEBUG 0 and 3 (2026-10-25; iNetTransport's xMqtt_test failed
+once at level 3 that day and passed every rerun). `python3 tools/saleae/test_saleae_log.py`: 9. Each test file also
 has a one-line `g++` build command in its header.
 
 `SENSOR_FW_HARDWARE` is `STM32` (default; needs `CMSIS_RTOS_INCLUDE_DIR`,
@@ -1054,7 +1100,15 @@ STM32L432KC (L4).
 - Link order in an application: MMC56x3/LSM303DLHC library, then
   iSensor, then iTransport. The repo's README.md has the full setup.
 
-## Working with the owner
+## Related repositories: the example projects
+
+cgriffis46/STM32-xSensor-Library (STM32CubeIDE projects: the NUCLEO-L432KC
+sensor bring-up, the GPS clocks, the L476RG CAN example) and
+cgriffis46/ESP32-xSensor-Library (ESP-IDF projects: `esp32s3-sensor-bringup`,
+the L432KC bring-up ported to the ESP32-S3-DevKitC-1 on `hw/esp32`). Each
+project vendors what it uses with its own `sync_from_claude_itransport.sh`,
+which records the commit in `SOURCE.txt`; fix bugs here, then sync.
+
 
 - Develop on a `claude/...` branch, commit, push, then ask before
   opening a pull request. When asked, open it against `main` and merge
@@ -1187,6 +1241,11 @@ STM32L432KC (L4).
     `xDisplayMirror` (panel and terminal together), the debug log's last
     lines (`dbg::setTap`, `xLogLines`, `xLogScreen`), `xShell` (set by
     the panel's rules), `xLabel`/`xCell` and `xTagTable`.
+41. The ESP32: `EspIdfI2CTransport` (a worker task per bus on ESP-IDF's
+    `i2c_master`) and CMSIS-RTOS2 on ESP-IDF's FreeRTOS
+    (`EspIdfCmsisOs2.cpp`, tested on FreeRTOS's own kernel), so the `x*`
+    drivers and xGui run unchanged; ESP32-xSensor-Library's ESP32-S3
+    sensor bring-up built on them.
 
 ## Open items
 
@@ -1308,5 +1367,10 @@ STM32L432KC (L4).
   No filters beyond accept-all, FIFO 1, time-triggered mode, sleep/wake-up
   or CAN2/CAN3 filter splitting; the F1's HAL (a different CAN API in old
   versions) not checked.
+- ESP32: `EspIdfI2CTransport`, the CMSIS-RTOS2 shim and the ESP32-S3
+  bring-up have not run on a chip; the shim has run on FreeRTOS's kernel on
+  a PC (one core), not ESP-IDF's SMP port, and the bring-up only in QEMU
+  (no I2C there). No ESP32 SPI, `iBlockTransport` or 1-Wire transport yet
+  (the L432KC bring-up's DS18B20 option has no ESP32 counterpart).
 - `iTransport/itransport/REMOVED.txt` is left over from the zip import;
   the files it names are already gone.

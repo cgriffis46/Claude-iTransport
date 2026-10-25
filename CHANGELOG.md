@@ -7,6 +7,39 @@ pull request, newest first.
 
 ## Unreleased
 
+### 2026-10-25
+
+#### Added
+- ESP32 support for the I2C drivers and the GUI (`iTransport/itransport/hw/esp32`),
+  for the ESP32-S3 bring-up in ESP32-xSensor-Library:
+  - `EspIdfI2CTransport` and `EspIdfI2CBus`: I2C through ESP-IDF's `i2c_master`
+    (checked against v5.3.2). A transport's call only queues the transfer;
+    the bus's worker task runs ESP-IDF's blocking call and ends it with
+    `BusTransport::onTransferComplete()`, which wakes the driver's thread
+    through `FreeRtosTransport` as the STM32's I2C interrupt does. One
+    ESP-IDF device handle per address, made on first use (16 at most).
+    Blocking `probe`/`readRegs`/`write`/`read`/`reset` for a bus scan.
+    `esp32_i2c_test` (95 checks) behind stand-in ESP-IDF headers.
+  - `EspIdfCmsisOs2.cpp`: CMSIS-RTOS2 on ESP-IDF's FreeRTOS (ARM's own
+    `cmsis_os2.h` V2.1.3, Apache-2.0, copied unchanged): kernel ticks,
+    threads, thread flags, delays, mutexes, message queues and timers, so the
+    `x*` drivers, `FreeRtosTransport` and `xGui` run unchanged. Thread flags
+    are read before waiting and cleared only when a wait succeeds. That
+    matters because a FreeRTOS notify-wait blocks while no notification is
+    pending, even with the bits wanted already set. Releasing a plain mutex
+    the caller doesn't hold returns `osErrorResource`; FreeRTOS would assert.
+    `esp32_cmsis_os2_test` (155 checks) runs it on FreeRTOS's own kernel
+    (V10.5.1, as in ESP-IDF v5.3.2) on its POSIX port, including
+    `EspIdfI2CTransport` with a real worker task and two threads sharing
+    the bus. Built when `FREERTOS_KERNEL_DIR` is given. 12 deliberate breaks
+    were tried against the two tests and all were caught.
+  - `EspIdfDebugPort.h`: DebugLog's port (esp_timer ms, a spinlock, GPIO pins).
+
+#### Changed
+- `EspIdfUartTransport::kMaxWrite` is 128 bytes (was 64): DebugLog and
+  iDisplay's `xTerminal` hand a UART up to 128 bytes at a time, and a refused
+  write is retried, so both would have stalled for ever.
+
 ### 2026-10-24
 
 #### Added

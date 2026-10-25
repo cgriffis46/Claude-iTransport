@@ -39,6 +39,7 @@ pull request, newest first.
 - `EspIdfUartTransport::kMaxWrite` is 128 bytes (was 64): DebugLog and
   iDisplay's `xTerminal` hand a UART up to 128 bytes at a time, and a refused
   write is retried, so both would have stalled for ever.
+  ([#58](https://github.com/cgriffis46/Claude-iTransport/pull/58))
 
 ### 2026-10-24
 

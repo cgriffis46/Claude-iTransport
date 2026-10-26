@@ -1,7 +1,7 @@
 # iRadio
 
 Radio transceivers and the protocols spoken over them: a receiver for the Davis
-Vantage Pro2 / Vue ISS on an RFM69 (SX1231), LoRa radio drivers for the RFM95W
+Vantage Pro2 / Vue ISS on an RFM69 (SX1231) or an RFM95W (SX1276, FSK mode), LoRa radio drivers for the RFM95W
 (SX1276) and the SX1262 (SX126x), and on top of either one a LoRaWAN 1.0.4 Class A end
 device (US915, The Things Network) or a MeshCore mesh node. An example runs the MeshCore
 node on a RAK4631 (nRF52840 + SX1262) under Zephyr, another on a RAK11310 (RP2040 +
@@ -14,11 +14,13 @@ davis/            davis_protocol (pure logic, no radio, no RTOS):
                     DavisSchedule   which channel to listen on, and until when
                     DavisWeather    one station's latest readings and rain total
                   davis_rfm69<TTransport>: the receiver, a non-blocking state machine
-hw/freertos/      xdavis_rfm69: the receiver in its own FreeRTOS task, with a packet
-                  queue, a log stream buffer, a command queue and DIO0 wake-up
+                  davis_sx1276<TTransport>: the same receiver on an RFM95W in FSK mode
+hw/freertos/      xdavis<TReceiver>: a receiver in its own FreeRTOS task, with a packet
+                  queue, a log stream buffer, a command queue and DIO0 (and DIO2)
+                  wake-up; xdavis_rfm69 and xdavis_sx1276 are the two
 rfm95/            rfm95<TTransport>: the RFM95W / SX1276 in LoRa mode (header only),
                   xrfm95 (CMSIS-RTOS2), SX1276Regs.h, LoRaPhy.h (FRF, time on air,
-                  RSSI and SNR)
+                  RSSI and SNR); SX1276FskRegs.h (FSK mode, for davis_sx1276)
 sx126x/           sx126x<TTransport>: the SX1262 / SX1268 in LoRa mode over an
                   iBlockTransport (header only), xsx126x (CMSIS-RTOS2), SX126xCmds.h
                   (opcodes, registers, frequency steps, sync word, image calibration)
@@ -32,7 +34,8 @@ hw/zephyr/        ZephyrSx126xPins: an SX126x's BUSY, NRESET, DIO1 (and power) p
                   Zephyr GPIOs (header only)
 examples/zephyr/  rak4631_meshcore: a MeshCore node on a RAK4631 under Zephyr
 examples/pico/    rak11310_meshcore: a MeshCore node on a RAK11310 with the Pico SDK
-test/             host tests, a simulated RFM69 and simulated ISS stations (sim/),
+test/             host tests, a simulated RFM69, a simulated SX1276 in FSK mode
+                  (sim/SimDavisSx1276.h) and simulated ISS stations (sim/),
                   simulated SX1276 and SX1262 radios sharing an air (sim/SimAir.h,
                   sim/SimSX1276.h, sim/SimSX126x.h), a
                   simulated TTN gateway and network server (sim/SimLoRaWanServer.h),
@@ -208,6 +211,47 @@ Bugs from the sketch's decode that are fixed in `decode()`:
 - **Gust index** was `packet[5] & 0xf0 >> 4`, which is `packet[5] & 0x0F` because of
   operator precedence.
 - **Rain** stored a stale value instead of the counter.
+
+## The Davis receiver on an RFM95W (SX1276, FSK mode)
+
+`davis_sx1276<TTransport>` is `davis_rfm69` on the other radio: the same schedule,
+settings, `davis_param_t` fields, `DavisPacket`s, `stats()` and clock handling, so a
+board with an RFM95W can be a Davis receiver. `xdavis_sx1276` is it in a FreeRTOS task
+(the same `xdavis` as `xdavis_rfm69`).
+
+```cpp
+#include "xdavis_sx1276.h"
+
+static davis_sx1276_param_t radioParam() {
+    davis_sx1276_param_t p = davis_sx1276_default_param();
+    p.dio0_interrupt = true;                     // DIO0: PayloadReady
+    p.dio2_interrupt = true;                     // DIO2: SyncAddress (for the RSSI)
+    return p;
+}
+static xdavis_sx1276<Stm32HalSPITransport> radio(radioParam(), &hspi3, RFM_CS_GPIO_Port, RFM_CS_Pin, spi3Mutex);
+
+void HAL_GPIO_EXTI_Callback(uint16_t pin) {
+    if (pin == RFM_DIO0_Pin) radio.onDio0FromISR();
+    if (pin == RFM_DIO2_Pin) radio.onDio2FromISR();
+}
+```
+
+What differs from the RFM69:
+
+| | RFM69 (`davis_rfm69`) | SX1276 (`davis_sx1276`) |
+|---|---|---|
+| Version | 0x24 | 0x12 |
+| Mode | standby | sleep, sleep, standby: LongRangeMode (LoRa) only changes in sleep, and the reset value's LowFrequencyModeOn is cleared |
+| Calibration | none | image calibration in the band (its middle channel) at startup and after `setBand()`; a fault if it takes over 100 ms |
+| RSSI, frequency error | read after PayloadReady | read at SyncAddress (DIO2, or polled), while the packet is on the air; RegRssiValue is live, so after PayloadReady it reads the noise. The frequency error is the AFC correction |
+| Sync word | 2 bit errors allowed | no tolerance (the chip has none) |
+| RSSI threshold | gates reception | written to RegRssiThresh, but reception starts on a detected preamble |
+| After a packet | AutoRxRestart | AutoRestartRxMode, and RestartRxWithoutPllLock when it stays on the channel |
+
+Wire DIO2, or poll (both interrupts off, `poll_ms` 2). With DIO0 alone the sync word goes
+by between the 100 ms backstop polls, the RSSI is read after the packet, and
+`stats().rssi_late` counts it. Registers from Semtech's LoRaMac-node; not run against an
+RFM95 or an ISS.
 
 ## The RFM95 (SX1276) LoRa radio
 
@@ -461,8 +505,8 @@ cmake -S iRadio -B build -DSENSOR_FW_HARDWARE=HOST -DITRANSPORT_BUILD_WIRINGPI=O
 cmake --build build && ctest --test-dir build
 ```
 
-There are twelve tests: `davis_test`, `davis_rfm69_test`, `xdavis_rfm69_test`,
-`aes_cmac_test`, `rfm95_test`, `lorawan_frame_test`, `lorawan_mac_test`,
+There are fourteen tests: `davis_test`, `davis_rfm69_test`, `xdavis_rfm69_test`,
+`davis_sx1276_test`, `xdavis_sx1276_test`, `aes_cmac_test`, `rfm95_test`, `lorawan_frame_test`, `lorawan_mac_test`,
 `meshcore_crypto_test`, `meshcore_packet_test`, `meshcore_node_test`, `sx126x_test` and
 `sx126x_pico_test`.
 
@@ -507,6 +551,24 @@ There are twelve tests: `davis_test`, `davis_rfm69_test`, `xdavis_rfm69_test`,
   - commands and the wake-up they cause;
   - that DIO0 cuts sleeps short, so receive times land on the exact ms;
   - the RTC timestamp path (`onDio0FromISRAt()`), with intervals exact to the tick.
+
+- **`davis_sx1276_test`** runs `davis_sx1276` against a simulated SX1276 in FSK mode
+  (`sim/SimDavisSx1276.h`) and the same ISS stations. The chip resets with
+  LowFrequencyModeOn set, keeps LongRangeMode unless asleep, raises SyncAddress (DIO2)
+  2.5 ms into a packet and drops its RSSI to the noise when the packet ends, takes no
+  second packet until restarted, and counts packets received without an image
+  calibration within 20 MHz.
+  - It covers: start-up (and from LoRa mode), polled, DIO0 and DIO2, DIO0 alone (RSSI
+    late, counted), the real `SPITransport`, CRC errors, outages and loss, two stations,
+    no radio, an RFM69 on the bus, a stuck bus, a calibration that never ends, and the
+    EU band (calibrated again) across the rollover, and RTC timestamps.
+  - Breaking any of these on purpose makes it fail: the image calibration, the sleeps
+    before FSK, AutoRestartRxMode, reading the RSSI at SyncAddress, the DIO2 mapping,
+    the deviation. (Dropping the extra RestartRxWithoutPllLock does not: AutoRestartRxMode
+    covers it.)
+- **`xdavis_sx1276_test`**: the same task layer with the SX1276: polled, DIO0 and DIO2
+  waking the task (RSSI read on the air, long sleeps), commands, and a band change that
+  calibrates again.
 
 - **`aes_cmac_test`**: AES-128 against FIPS-197 (Appendix C.1 and B) and AES-CMAC
   against RFC 4493's four examples (0, 16, 40 and 64 bytes), fed whole and in pieces.

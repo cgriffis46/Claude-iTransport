@@ -101,9 +101,11 @@ add_library(idisplay_hmi STATIC
     hmi/inc/xFormat.h
     hmi/inc/xTagTable.h
     hmi/inc/xCell.h
+    hmi/inc/xTagJson.h
     hmi/src/xHmi.cpp
     hmi/src/xTagTable.cpp
     hmi/src/xCell.cpp
+    hmi/src/xTagJson.cpp
 )
 target_include_directories(idisplay_hmi PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/hmi/inc)
 target_link_libraries(idisplay_hmi PUBLIC idisplay_gui)
@@ -205,6 +207,17 @@ if(SENSOR_FW_BUILD_TESTS)
     )
     target_link_libraries(terminal_test PRIVATE idisplay_terminal)
     add_test(NAME terminal_test COMMAND terminal_test)
+
+    # tag_json_test: the /api/tags answer the preview page's Live mode
+    # reads; tag_json_page_test (with node) parses it with the page's code.
+    add_executable(tag_json_test hmi/test/tag_json_test.cpp)
+    target_link_libraries(tag_json_test PRIVATE idisplay_hmi)
+    add_test(NAME tag_json_test COMMAND tag_json_test)
+    find_program(NODE_EXECUTABLE node)
+    if(NODE_EXECUTABLE)
+        add_test(NAME tag_json_page_test COMMAND ${NODE_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/hmi/test/tag_json_page_test.cjs
+                 $<TARGET_FILE:tag_json_test>)
+    endif()
 
     # hmi_test draws the example HMI (hmi/examples/plant.json) through xHmi
     # and xGui; hmi_render_test (with node) draws the same with the

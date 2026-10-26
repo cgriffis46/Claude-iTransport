@@ -59,6 +59,18 @@ pull request, newest first.
   at the factory setting. `xgzp6857d_test` (37 checks over a bare transport
   and the real I2CTransport; four breaks caught). Not run on a chip.
 
+- `writeTagsJson()` (`iDisplay/hmi`, `xTagJson.h`): the answer to
+  `GET /api/tags?names=...` that the HMI preview page's Live mode reads,
+  from any `iTagSource` (an `xTagTable` of the application's variables, so a
+  device without PLCTransport can serve the page itself). Numbers to 6
+  significant digits without printf (through `formatNumber`), booleans,
+  `null` for NaN/infinity or a failed read (the page shows `--`), `"error"`
+  for an unknown name (listed as not on the device), names percent-decoded
+  and JSON-escaped, 64 names and 64 bytes a name at most, 0 rather than a
+  cut-off answer when the buffer is too small. No iNetTransport dependency.
+  `tag_json_test` (26 checks) and `tag_json_page_test` (node: the answer
+  parsed by the page's own `hmi_render.js`).
+
 #### Fixed
 - `ds18b20`: a failure (no presence, a bus fault, a bad CRC) now sets the
   reading to NAN (`onFail()`), as every driver's should; before, an

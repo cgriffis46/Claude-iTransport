@@ -14,6 +14,10 @@
  * with the signal above its RSSI threshold and the last packet read out
  * of the FIFO. So a driver that tunes late, retunes in the middle, picks
  * the wrong channel or has a wrong setting misses packets.
+ *
+ * Iss::tick() takes any radio with airStart(), airSync() and airEnd():
+ * the RFM69 here, or the SX1276 of SimDavisSx1276.h. airSync() comes as
+ * the sync word has gone by (2.5 ms in), which the RFM69 ignores.
  */
 #pragma once
 #include <cstdint>
@@ -119,6 +123,9 @@ struct Rfm69 {
 		incoming.rssi = rssiDbm;
 		incoming.fei = feiSteps;
 	}
+	// The sync word has gone by. Nothing to do here: the RFM69's RSSI and
+	// FEI are read after PayloadReady.
+	void airSync() {}
 	// It ends: PayloadReady, if the radio stayed on it the whole time.
 	bool airEnd() {
 		if (!incoming.on) return false;
@@ -190,15 +197,23 @@ struct Iss {
 		if (corruptNext) { out[4] ^= 0x01; corruptNext = false; }
 	}
 
-	// 16 bytes at 19.2 kb/s: 6.67 ms, in sixteenths of a ms.
+	// 16 bytes at 19.2 kb/s: 6.67 ms, in sixteenths of a ms; the preamble
+	// and sync word (6 bytes) take the first 2.5 ms of it.
 	static constexpr uint32_t kAir16 = 16u * 8u * 16000u / 19200u;
+	static constexpr uint32_t kSync16 = 6u * 8u * 16000u / 19200u;
 	bool sending = false;
+	bool syncSent = false;
 
 	// Called every ms. next16 is when a packet ends (when PayloadReady
 	// rises); it starts kAir16 before.
-	void tick(uint32_t nowMs, Rfm69& radio) {
+	template <typename TRadio>
+	void tick(uint32_t nowMs, TRadio& radio) {
 		const uint32_t now16 = nowMs * 16u;
 		for (;;) {
+			if (sending && !syncSent && (int32_t)(now16 - (next16 - kAir16 + kSync16)) >= 0) {
+				if (on) radio.airSync();
+				syncSent = true;
+			}
 			if (!sending && (int32_t)(now16 - (next16 - kAir16)) >= 0) {
 				if (on) {
 					uint8_t pkt[kPacketLen];
@@ -209,8 +224,11 @@ struct Iss {
 					++sent;
 				}
 				sending = true;
+				syncSent = false;
+				continue;
 			}
 			if (sending && (int32_t)(now16 - next16) >= 0) {
+				if (!syncSent) { if (on) radio.airSync(); syncSent = true; }
 				if (on) radio.airEnd();
 				sending = false;
 				next16 += intervalSixteenths(id);

@@ -9,7 +9,30 @@ pull request, newest first.
 
 ### 2026-10-26
 
+#### Added
+- `EspIdfOneWireBus` / `EspIdfOneWireTransport` (`iTransport/itransport/hw/esp32`):
+  1-Wire on an ESP32 UART, so `ds18b20` (and `xds18b20`) run on an ESP32.
+  `OneWireUartTransport`'s slots (Maxim AN214) are sent and heard back by a
+  worker task, as `EspIdfI2CBus` runs I2C: ESP-IDF's UART driver has no
+  "sent" or "n received" callbacks. The thread that issued an operation
+  waits on `FreeRtosTransport`'s flag; a short echo is reported as an error
+  and the input is flushed. Two pins (ESP-IDF v5.3.2's `uart_set_pin()`
+  makes RX an input): TX made open drain *before* `uart_set_pin()`, since
+  `gpio_set_direction()` routes the pin back to plain GPIO output (read from
+  ESP-IDF's gpio.c and uart.c). Constructor shape as
+  `Stm32HalOneWireTransport`: (bus, mutex).
+  - `esp32_onewire_test` (55 checks; three deliberate breaks caught: set-up
+    order, the flushes, a short echo accepted) on a simulated line with a
+    DS18B20 (`test/esp32/SimOneWireLine.h`), and `ds18b20_esp32_test` (13)
+    running the real driver end to end over it.
+  - The stand-ins gained `driver/gpio.h`, `uart_set_baudrate()`,
+    `uart_flush_input()` and a line hook on a UART port.
+  - Not run on a chip; not compiled with ESP-IDF's toolchain here.
+
 #### Fixed
+- `ds18b20`: a failure (no presence, a bus fault, a bad CRC) now sets the
+  reading to NAN (`onFail()`), as every driver's should; before, an
+  unplugged or shorted probe kept reporting its last temperature.
 - `CHANGELOG.md` and `CLAUDE.md`: main's merge 7536477 (bringing in
   `davis_sx1276`, which was written on an older checkout) had dropped
   about 465 changelog lines and 426 CLAUDE.md lines added since: the

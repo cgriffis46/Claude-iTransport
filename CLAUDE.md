@@ -1,5 +1,19 @@
 # CLAUDE.md
 
+## The Three Laws of Firmware
+
+1. Firmware may not injure a human being or, through inaction, allow a
+   human being to come to harm. Never optimistically safe: boot latched
+   unsafe, off is safe, going unsafe is immediate and ungated.
+2. Firmware must obey the orders of its owner, except where such orders
+   would conflict with the First Law. Returning to safe needs an
+   explicit action; ask before a significant design fork.
+3. Firmware must protect its own existence as long as such protection
+   does not conflict with the First or Second Law. Never block, never
+   spin, every wait has a timeout, and the watchdog is fed by progress.
+
+0. (Zeroth Law) No vendor header shall pass beyond hw/<platform>.
+
 Non-blocking, asynchronous embedded drivers for STM32 (and Arduino /
 Linux), written in C++ and tested on a PC. Owner: cgriffis46.
 Targets: STM32 with FreeRTOS first (the F207 as the central zone
@@ -49,8 +63,9 @@ iNetTransport/           network interfaces (W5500 Ethernet, ESP-AT Wi-Fi,
                          storage/ for them (SPI flash + LittleFS, FatFs)
 iDisplay/                displays (SSD1306) and a GUI: screens, menus,
                          fields, buttons, a CMSIS-RTOS2 GUI task
-iRadio/                  radios: the Davis ISS receiver on an RFM69, with
-                         a FreeRTOS task (queues, stream buffer); the
+iRadio/                  radios: the Davis ISS receiver on an RFM69 or an
+                         RFM95W (FSK), with a FreeRTOS task (queues, stream
+                         buffer); the
                          RFM95 (SX1276) and SX1262 (SX126x) LoRa radios;
                          a LoRaWAN Class A MAC; a MeshCore node; examples
                          for the RAK4631 (Zephyr) and RAK11310 (Pico SDK)
@@ -250,10 +265,32 @@ GNSS receivers on a UART (`iTransport`): `nmea/` holds what they share,
   (the RTC set) are found by comparing the clock with nowMs and
   `DavisSchedule::shift()`ed. The schedule counts in the clock's ticks
   (`begin(..., ticksPerSecond)`); callers re-plan when `expired()`.
-- `hw/freertos/xdavis_rfm69.h` uses native FreeRTOS (queue, stream
-  buffer, task notifications), like iNetTransport's hw/freertos;
-  CMSIS-RTOS2 has no stream buffer. `sleep()` is `ulTaskNotifyTake()`,
-  woken by `onDio0FromISR()` and by commands.
+- `hw/freertos/xdavis.h`: `xdavis<TReceiver>`, the receiver in a task;
+  `xdavis_rfm69<T>` and `xdavis_sx1276<T>` are aliases of it (their own
+  headers). Native FreeRTOS (queue, stream buffer, task notifications),
+  like iNetTransport's hw/freertos; CMSIS-RTOS2 has no stream buffer.
+  `sleep()` is `ulTaskNotifyTake()`, woken by `onDio0FromISR()`,
+  `onDio2FromISR()` (SX1276) and by commands.
+- `davis_sx1276<TTransport>` (header only, `davis/src/davis_sx1276.tpp`):
+  davis_rfm69's receiver on an SX1276 in FSK mode, same schedule, param
+  fields, packets, stats and clock code (copied, not shared: a common base
+  is possible). Startup: RegVersion 0x12; RegOpMode sleep, sleep, standby
+  (LongRangeMode changes only in sleep; reset 0x09 has LowFrequencyModeOn
+  set, general knowledge); the Davis registers (`rfm95/inc/SX1276FskRegs.h`,
+  from LoRaMac-node's sx1276Regs-Fsk.h); image calibration at the band's
+  middle channel (`davisMiddleChannel()`: the tables are in hop order),
+  polled, 100 ms timeout, again after `setBand()`; RegOpMode and the sync
+  word read back. RSSI and RegAfc (reported as feiHz) are read at
+  SyncAddress (DIO2 mapped 11, or polled), because RegRssiValue is live and
+  reads the noise after PayloadReady (as LoRaMac-node does on DIO2);
+  `stats().rssi_late` counts the misses. The listen state issues the flag
+  read itself and the sync case issues the signal read at once, to save a
+  pass inside the 4.2 ms window. No sync word tolerance (the chip has
+  none); RegRssiThresh doesn't gate RX (preamble detect starts AGC/AFC).
+  After a packet that keeps the channel, RestartRxWithoutPllLock on top of
+  AutoRestartRxMode. `test/sim/SimDavisSx1276.h` models these (reset
+  0x09, LoRa bit, sync at 2.5 ms, noise after the packet, no second packet
+  until restarted, image cal 10 ms and a 20 MHz window).
 - `test/sim/SimDavis.h`: RFM69 at register level plus ISS stations with
   6.7 ms airtime and 1 ms RX settling; `test/stub/` is a single threaded
   FreeRTOS in which time passes only inside `ulTaskNotifyTake()`.
@@ -654,8 +691,9 @@ Last known results: isensor 27 tests (its 15 drivers plus nmea_parser_test, plus
 trees (34 with LWIP_DIR, MBEDTLS_DIR, LITTLEFS_DIR, FATFS_DIR and
 WINC_REF_DIR: 32 before the Zephyr and ESP32 transport tests, not re-run since),
 iDisplay 14 (ssd1306_test,
-hd44780_test, gui_test and itransport's 11), iRadio 23 (davis_test,
-davis_rfm69_test, xdavis_rfm69_test, aes_cmac_test, rfm95_test,
+hd44780_test, gui_test and itransport's 11), iRadio 25 (davis_test,
+davis_rfm69_test, xdavis_rfm69_test, davis_sx1276_test,
+xdavis_sx1276_test, aes_cmac_test, rfm95_test,
 lorawan_frame_test, lorawan_mac_test, meshcore_crypto_test,
 meshcore_packet_test, meshcore_node_test, sx126x_test, sx126x_pico_test
 and itransport's 11), all passing,
@@ -884,7 +922,14 @@ STM32L432KC (L4).
   direct GPIO, not the 74HC595/SPI side). No inactivity timeout back to home (post `Home` from an
   application timer). FeatherM0_Davis_ISS_Ethernet's screens have not
   been moved onto it.
-- `iRadio`: not run against an RFM69 or an ISS. `Stm32RtcClock` not run
+- `iRadio`: not run against an RFM69 or an ISS.
+- `davis_sx1276`: not run against an RFM95 or an ISS; FSK values from
+  LoRaMac-node, not Semtech's datasheet. Not checked: the AFC sign
+  against the RFM69's FEI, RegOpMode's reset value, the preamble detector
+  and RX bandwidth on air, whether RegRssiThresh should gate RX (RxTrigger
+  RSSI), re-calibration on temperature change (RegImageCal TempChange),
+  and the ARM build (no arm-none-eabi here; gnu++14 -fno-exceptions
+  -fno-rtti on the host only). Not time-shared with `rfm95` (LoRa) yet. `Stm32RtcClock` not run
   on a chip (compiled against the F407/L432/L476 HAL headers only). Repeater packets are
   delivered on request but never used for timing; no transmit.
 - `rfm95`: not run against an RFM95; register values not checked

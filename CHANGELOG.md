@@ -7,6 +7,33 @@ pull request, newest first.
 
 ## Unreleased
 
+### 2026-10-24
+
+#### Added
+- `davis_sx1276<TTransport>` (iRadio `davis/`): the Davis ISS receiver on an
+  RFM95W (SX1276) in FSK mode, with `xdavis_sx1276` for FreeRTOS.
+  - The same schedule, settings, packets, stats and clock handling as
+    `davis_rfm69`; `davis_sx1276_param_t` adds `dio2_interrupt`.
+  - Startup puts the chip to sleep before FSK (LongRangeMode only changes
+    in sleep), clears LowFrequencyModeOn, calibrates the image (RX chain)
+    in the band, and reads the mode and sync word back. `setBand()`
+    calibrates again.
+  - RSSI and the AFC correction are read at SyncAddress (DIO2, or
+    polled), while the packet is on the air; `stats().rssi_late` counts
+    packets where that was missed.
+  - `SX1276FskRegs.h`: the FSK registers used, from Semtech's
+    LoRaMac-node.
+  - Tested in `davis_sx1276_test` and `xdavis_sx1276_test` against a new
+    simulated SX1276 in FSK mode (`test/sim/SimDavisSx1276.h`). Not run
+    against an RFM95 or an ISS.
+
+#### Changed
+- `xdavis_rfm69` is now `xdavis<davis_rfm69<TTransport>>`: the task layer
+  moved, unchanged, into `hw/freertos/inc/xdavis.h` so the SX1276 receiver
+  shares it. `xdavis_rfm69<TTransport>` is an alias and is used as before.
+- `test/sim/SimDavis.h`: `Iss::tick()` takes any simulated radio, and
+  calls `airSync()` as the sync word goes by.
+
 ### 2026-10-11
 
 #### Added

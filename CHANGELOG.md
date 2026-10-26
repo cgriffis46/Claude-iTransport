@@ -29,6 +29,25 @@ pull request, newest first.
     `uart_flush_input()` and a line hook on a UART port.
   - Not run on a chip; not compiled with ESP-IDF's toolchain here.
 
+- `iAnalogInput` (`iTransport/itransport/inc`): an analog input as a driver
+  sees it, the latest averaged millivolts with their time and sample count;
+  `read()` never waits.
+- `EspIdfAdcScanner` (`hw/esp32`): ADC1 channels sampled by the ADC's DMA
+  (ESP-IDF's continuous mode, checked against v5.3.2), averaged per window
+  and calibrated per channel (curve fitting), each an `iAnalogInput`. Not
+  `adc_oneshot_read()`, which in v5.3.2 waits for the conversion in a loop
+  inside a critical section. The pattern keeps the S3's 4 bit channel
+  (ESP-IDF's example masks it to 3 bits, which would turn channels 8 and 9
+  into 0 and 1). Published with a seqlock. `esp32_adc_test` (34 checks; two
+  breaks caught) behind new stand-ins `sim/esp_adc/`.
+- `isensor/analog`: `analog::PhProbe` (two-point calibration in buffers,
+  Nernst slope by absolute temperature, pivoting on pH 7) and
+  `analog::EcProbe` (zero point and one standard, EC brought to 25 C with
+  alpha 0.02, TDS on the 500 or 700 scale), both over an `iAnalogInput`,
+  board-independent, NAN when uncalibrated, stale, invalid or out of range.
+  The electrochemistry is general knowledge, not a probe maker's datasheet.
+  `analog_probe_test` (38 checks).
+
 #### Fixed
 - `ds18b20`: a failure (no presence, a bus fault, a bad CRC) now sets the
   reading to NAN (`onFail()`), as every driver's should; before, an

@@ -48,6 +48,17 @@ pull request, newest first.
   The electrochemistry is general knowledge, not a probe maker's datasheet.
   `analog_probe_test` (38 checks).
 
+- `xgzp6857d<TTransport>` (`isensor/xgzp6857d`): CFSensor's XGZP6857D (and
+  the XGZP68xxD family) gauge pressure sensor on I2C (0x6D). Reads 0xA5 once
+  as a check, then each period (start to start) writes 0x0A to 0x30 (Sco and
+  a combined conversion), polls until Sco clears (40 ms at most) and reads
+  0x06..0x0A: Pa = signed 24 bit count / K (K from the part's range: 512 for
+  0-10 kPa), C = signed 16 bit count / 256. `xxgzp6857d` sleeps with
+  osDelay. From ESPHome's and Zephyr's drivers, which agree; CFSensor's
+  datasheet couldn't be downloaded here. The oversampling register is left
+  at the factory setting. `xgzp6857d_test` (37 checks over a bare transport
+  and the real I2CTransport; four breaks caught). Not run on a chip.
+
 #### Fixed
 - `ds18b20`: a failure (no presence, a bus fault, a bad CRC) now sets the
   reading to NAN (`onFail()`), as every driver's should; before, an

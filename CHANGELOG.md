@@ -27,7 +27,7 @@ pull request, newest first.
     running the real driver end to end over it.
   - The stand-ins gained `driver/gpio.h`, `uart_set_baudrate()`,
     `uart_flush_input()` and a line hook on a UART port.
-  - Not run on a chip; not compiled with ESP-IDF's toolchain here.
+  - Not run on a chip; not compiled with ESP-IDF's toolchain here. ([#59](https://github.com/cgriffis46/Claude-iTransport/pull/59))
 
 - `iAnalogInput` (`iTransport/itransport/inc`): an analog input as a driver
   sees it, the latest averaged millivolts with their time and sample count;
@@ -46,7 +46,7 @@ pull request, newest first.
   alpha 0.02, TDS on the 500 or 700 scale), both over an `iAnalogInput`,
   board-independent, NAN when uncalibrated, stale, invalid or out of range.
   The electrochemistry is general knowledge, not a probe maker's datasheet.
-  `analog_probe_test` (38 checks).
+  `analog_probe_test` (38 checks). ([#59](https://github.com/cgriffis46/Claude-iTransport/pull/59))
 
 - `xgzp6857d<TTransport>` (`isensor/xgzp6857d`): CFSensor's XGZP6857D (and
   the XGZP68xxD family) gauge pressure sensor on I2C (0x6D). Reads 0xA5 once
@@ -57,7 +57,7 @@ pull request, newest first.
   osDelay. From ESPHome's and Zephyr's drivers, which agree; CFSensor's
   datasheet couldn't be downloaded here. The oversampling register is left
   at the factory setting. `xgzp6857d_test` (37 checks over a bare transport
-  and the real I2CTransport; four breaks caught). Not run on a chip.
+  and the real I2CTransport; four breaks caught). Not run on a chip. ([#59](https://github.com/cgriffis46/Claude-iTransport/pull/59))
 
 - `writeTagsJson()` (`iDisplay/hmi`, `xTagJson.h`): the answer to
   `GET /api/tags?names=...` that the HMI preview page's Live mode reads,
@@ -69,19 +69,19 @@ pull request, newest first.
   and JSON-escaped, 64 names and 64 bytes a name at most, 0 rather than a
   cut-off answer when the buffer is too small. No iNetTransport dependency.
   `tag_json_test` (26 checks) and `tag_json_page_test` (node: the answer
-  parsed by the page's own `hmi_render.js`).
+  parsed by the page's own `hmi_render.js`). ([#59](https://github.com/cgriffis46/Claude-iTransport/pull/59))
 
 #### Changed
 - The HMI preview page (`hmi_gen.py`'s `preview_template.html`) opens in
   Live mode when its address ends in `#live`, so a device serving it (and
   redirecting `/` to it) shows its own values at once, never the JSON's
   made-up samples. Without `#live` it opens on the samples, as before.
-  `hmi_preview_ui_test.cjs` checks it in Chromium (a break caught).
+  `hmi_preview_ui_test.cjs` checks it in Chromium (a break caught). ([#59](https://github.com/cgriffis46/Claude-iTransport/pull/59))
 
 #### Fixed
 - `ds18b20`: a failure (no presence, a bus fault, a bad CRC) now sets the
   reading to NAN (`onFail()`), as every driver's should; before, an
-  unplugged or shorted probe kept reporting its last temperature.
+  unplugged or shorted probe kept reporting its last temperature. ([#59](https://github.com/cgriffis46/Claude-iTransport/pull/59))
 - `CHANGELOG.md` and `CLAUDE.md`: main's merge 7536477 (bringing in
   `davis_sx1276`, which was written on an older checkout) had dropped
   about 465 changelog lines and 426 CLAUDE.md lines added since: the

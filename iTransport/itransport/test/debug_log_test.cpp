@@ -161,6 +161,49 @@ static void testNoUart() {
     CHECK(u.wire == "1 0 a b\r\n");
 }
 
+// The tap: the same text as the UART, each piece once, also with no UART.
+static std::string g_tapped;
+static int g_tapCalls = 0;
+static void tapInto(const char* text, size_t len, void* ctx) {
+    ++g_tapCalls;
+    static_cast<std::string*>(ctx)->append(text, len);
+}
+
+static void testTap() {
+    dbg::reset();
+    g_tapped.clear();
+    g_ms = 0;
+    dbg::begin(nullptr, port());                 // no UART
+    dbg::setTap(tapInto, &g_tapped);
+    DBG_EVENT("tap", "one", 1);
+    DBG_FAULT("tap", "two");
+    dbg::poll();
+    CHECK(g_tapped == "1 0 tap one 1\r\n2 0 tap two\r\n");
+    dbg::poll();
+    CHECK(g_tapped == "1 0 tap one 1\r\n2 0 tap two\r\n");   // nothing twice
+
+    dbg::reset();
+    g_tapped.clear();
+    g_tapCalls = 0;
+    SlowUart u;
+    u.perTick = 3;
+    dbg::begin(&u, port());
+    dbg::setTap(tapInto, &g_tapped);
+    for (int i = 0; i < 40; ++i) {
+        DBG_EVENT("tap", "line", i);
+        dbg::poll();
+        u.tick();
+    }
+    drain(u);
+    CHECK(u.refused > 0);                        // the UART was busy at times...
+    CHECK(g_tapped == u.wire);                   // ...and the tap still saw each piece once
+    CHECK(lines(g_tapped).size() == 40);
+    dbg::setTap(nullptr, nullptr);
+    DBG_EVENT("tap", "after");
+    drain(u);
+    CHECK(lines(g_tapped).size() == 40 && lines(u.wire).size() == 41);   // tap off
+}
+
 // ---- the bus hooks ----
 static int g_bus;
 class FakeI2C : public I2CTransport {
@@ -213,6 +256,7 @@ int main() {
     testOverflow();
     testSlowUart();
     testNoUart();
+    testTap();
     testBusHooks();
     CHECK(offSideEffects() == 0);
     std::printf("debug_log_test: %d checks, %d failures\n", g_checks, g_failures);

@@ -35,6 +35,25 @@
   *  periodic mode it is stopped first, as the datasheet asks, and
   *  started again afterwards.
   *
+  *  At start up a break goes out before the soft reset. The chip keeps
+  *  its power, and so its periodic mode, while the MCU resets or is
+  *  reflashed, and in periodic mode it refuses everything but break and
+  *  fetch: on the L432KC board it refused the soft reset's second byte
+  *  every time. The break's own answer is ignored: an idle chip may
+  *  refuse it.
+  *
+  *  In periodic mode the result is fetched at the rate the chip measures
+  *  (fetchPeriodMs(): 2000 ms at 0.5 mps down to 100 ms at 10), timed from
+  *  the start of the last good fetch, so each measurement is read once.
+  *  A chip with nothing new yet refuses the read; the driver tries again
+  *  fetchPeriodMs() / 10 later (at least 10 ms) rather than a whole period.
+  *  The chip measures on its own clock, so each refusal also lengthens
+  *  the fetch period by 1 % (up to 6 %), and every 32 good fetches in a row
+  *  shorten it by 0.1 % again: a chip whose clock runs slow is followed
+  *  after a few refusals (each a "bus xfer-fail" in the debug log). A chip
+  *  whose clock runs fast against the MCU's can't be seen, and loses an
+  *  occasional result.
+  *
   *  The state bookkeeping, sleep() and the issue/wait helpers are
   *  inherited from SensorStateMachine (isensor/inc), shared with the
   *  other drivers.
@@ -49,6 +68,8 @@
 #include <utility>
 #include "ISensorTransport.h"
 #include "SensorStateMachine.h"
+#include "Thermometer.h"
+#include "Hygrometer.h"
 
 static const uint16_t SHT31_DEFAULT_ADDR = 0x44; /**< SHT31 Default Address */
 static const uint16_t SHT31_DEFAULT_ADDR2 = 0x45; /**< SHT31 Default Address */
@@ -141,6 +162,9 @@ typedef enum sht31_state_t{
 	sht31_wait_fetch_cmd_state,
 	sht31_fetch_read_state,				// issue the 6 byte read
 	sht31_wait_fetch_state,
+	sht31_init_break_state,				// at start up: a break, in case the chip is still in periodic mode
+	sht31_wait_init_break_state,
+	sht31_init_break_settle_state,		// pause before the soft reset
 	sht31_error_state					// pause, then start again from sht31_init_state
 }sht31_state_t;
 
@@ -150,7 +174,8 @@ const uint32_t sht31_reset_ms = 100;			// after the soft reset
 const uint32_t sht31_clearstatus_ms = 100;		// after clearing the status register
 const uint32_t sht31_break_ms = 2;				// after a break, before the next command
 const uint32_t sht31_conversion_ms = 20;		// a single high repeatability measurement takes 15.5 at most
-const uint32_t sht31_fetch_period_ms = 2000;	// between reads in periodic mode
+const uint32_t sht31_fetch_retry_min_ms = 10;	// periodic mode: soonest retry after a refused fetch
+const uint8_t sht31_slip_decay_fetches = 32;	// periodic mode: good fetches in a row before the period shortens again
 const uint32_t sht31_request_poll_ms = 100;		// longest sleep while a request could arrive
 const uint32_t sht31_error_backoff_ms = 100;	// in sht31_error_state before starting again
 
@@ -191,7 +216,7 @@ typedef struct SHT31_param_t{
 }SHT31_param_t;
 
 template <typename TTransport>
-class SHT31 : public SensorStateMachine<TTransport, sht31_state_t> {
+class SHT31 : public SensorStateMachine<TTransport, sht31_state_t>, public Thermometer, public Hygrometer {
 	static_assert(std::is_base_of<ISensorTransport, TTransport>::value,
 			"SHT31<TTransport>: TTransport must derive from ISensorTransport");
 	typedef SensorStateMachine<TTransport, sht31_state_t> base;
@@ -219,6 +244,11 @@ public:
   bool GetTemperature(float *t);	// degrees C. returns whether the value is new
   bool GetHumidity(float *h);		// %RH. returns whether the value is new
 
+  // The same readings through isensor's interfaces (isensor/inc). NAN
+  // until the first reading; they leave newData() alone.
+  float getTemperature() const override { return temp; }		// degrees C (whatever the alert unit)
+  float getHumidity() const override { return humidity; }		// %RH
+
   // Each of these records a request and returns at once. main()
   // carries it out the next time the driver is between measurements.
   bool ForceMeasurement(); // start a forced measurement
@@ -236,6 +266,10 @@ public:
   bool LowTempActive();
   bool HighHumidityActive();
   bool LowHumidityActive();
+
+  // Periodic mode: the chip's measurement period at the rate asked for
+  // (2000, 1000, 500, 250 or 100 ms), and so the fetch period.
+  uint32_t fetchPeriodMs() const;
 private:
   bool _newdata;
   bool _force_measurement;
@@ -246,6 +280,10 @@ private:
   bool _break_requested;
   bool _heater;
   bool _chip_periodic;		// the chip itself is in periodic mode right now
+  uint32_t _nextFetchMs;	// periodic mode: when to fetch next
+  uint32_t _fetchStartMs;	// when the fetch under way was started
+  uint32_t _slipMs;			// periodic mode: added to fetchPeriodMs() for a chip whose clock runs slow
+  uint8_t _goodFetches;		// good fetches in a row since _slipMs last changed
   /**
    * Placeholder to track humidity internally.
    */

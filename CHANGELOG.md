@@ -71,6 +71,13 @@ pull request, newest first.
   `tag_json_test` (26 checks) and `tag_json_page_test` (node: the answer
   parsed by the page's own `hmi_render.js`).
 
+#### Changed
+- The HMI preview page (`hmi_gen.py`'s `preview_template.html`) opens in
+  Live mode when its address ends in `#live`, so a device serving it (and
+  redirecting `/` to it) shows its own values at once, never the JSON's
+  made-up samples. Without `#live` it opens on the samples, as before.
+  `hmi_preview_ui_test.cjs` checks it in Chromium (a break caught).
+
 #### Fixed
 - `ds18b20`: a failure (no presence, a bus fault, a bad CRC) now sets the
   reading to NAN (`onFail()`), as every driver's should; before, an

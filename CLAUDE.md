@@ -208,12 +208,29 @@ arduino, linux, rp2040, zephyr and esp32. Sources use flat `#include "Foo.h"`; e
   preempted by the tick about one run in thirty.
 - `hw/esp32/inc/EspIdfDebugPort.h`: DebugLog's port (esp_timer ms,
   `portENTER_CRITICAL_SAFE` spinlock, GPIO pins).
+- `hw/esp32/` also: `EspIdfOneWireTransport` (`OneWireUartTransport`'s
+  slots on an ESP32 UART, for `ds18b20`) on `EspIdfOneWireBus`, which owns
+  the UART and a worker task, as `EspIdfI2CBus` does: it flushes, writes,
+  reads the echo (`echoTimeoutMs`, 50) and ends it with
+  `onUartTxComplete`/`onUartRxComplete` or `onUartError`. Two pins to the
+  line: v5.3.2's `uart_set_pin()` makes RX an input, and TX is made open
+  drain before it (`gpio_set_direction()` routes the pin back to plain GPIO
+  output). (bus, mutex) as `Stm32HalOneWireTransport`. `esp32_onewire_test`
+  (`test/esp32/SimOneWireLine.h`, a line with a DS18B20) and isensor's
+  `ds18b20_esp32_test`.
+- `inc/iAnalogInput.h`: an analog input (`read()`: averaged mV, its time,
+  sample count, valid; never waits). `hw/esp32/EspIdfAdcScanner`: ADC1
+  channels by DMA (continuous mode; `adc_oneshot_read()` spins inside a
+  critical section in v5.3.2), averaged per `windowMs`, curve-fitting
+  calibration per channel, published with a seqlock; `addChannel()` before
+  `begin()`. The S3's pattern channel is 4 bits (ESP-IDF's example masks 3).
+  `esp32_adc_test` behind `sim/esp_adc/`.
 
 ### isensor drivers
 `aht20 bme280 bme680 bmp280 bmp390 bno085 ds1307 ds3231 DS18B20 HMC6352 htu21df lps35hw lsm303dlhc mmc56x3
-mpl3115a2 PM25 sht31 si7021 ublox_gps mtk3339 teseo`, plus `nmea` (what the
-GNSS drivers share), `SensorBase`/`BMP280Sensor` (the older style) and
-`SensorStateMachine`.
+mpl3115a2 PM25 sht31 si7021 ublox_gps mtk3339 teseo xgzp6857d`, plus `nmea` (what the
+GNSS drivers share), `analog` (probes on an `iAnalogInput`), `SensorBase`/`BMP280Sensor`
+(the older style) and `SensorStateMachine`.
 
 GNSS receivers on a UART (`iTransport`): `nmea/` holds what they share,
 `ublox_gps/` and `mtk3339/` one driver each, built the same way.
@@ -279,6 +296,20 @@ GNSS receivers on a UART (`iTransport`): `nmea/` holds what they share,
   line (flag 0x00800000). About 6 KB code, 1.9 KB RAM (Cortex-M3, -Os,
   against ST's F2 HAL headers). `teseo_test`: a module with RAM and flash
   message lists, reboots, value formats, refusals, lost replies.
+- `xgzp6857d<TTransport>` (CFSensor XGZP6857D gauge pressure, I2C 0x6D;
+  the hydroponics bucket's dip tube): 0xA5 read once as a check; each
+  period (start to start) 0x0A to 0x30, poll until Sco (bit 3) clears (40 ms
+  at most), read 0x06..0x0A: Pa = signed 24 bit / K (`xgzp6857d_param_t::k`
+  from the range: 512 for 8-16 kPa parts, so 0-10 kPa), C = signed 16 bit /
+  256. Oversampling (0xA6) left alone. From ESPHome's and Zephyr's drivers
+  (they agree); CFSensor's datasheet not read. `xxgzp6857d` sleeps with
+  osDelay. Not run on a chip.
+- `analog/` (`analog_probes`, header only): `analog::PhProbe` (two buffers,
+  slope scaled by absolute temperature, pivoting on pH 7) and
+  `analog::EcProbe` (zero and one standard, to 25 C with alpha 0.02, TDS
+  factor 0.5 or 0.7) over an `iAnalogInput`; NAN when uncalibrated, stale
+  (2 s), invalid or out of range. General knowledge, not a probe maker's
+  datasheet. `analog_probe_test`.
 - `mpl3115a2<TTransport>` (NXP MPL3115A2, I2C 0x60): one-shot measurements
   every 5 s, start to start, in barometer, altimeter or both modes (both:
   pressure, then altitude, ALT written alone in standby before OST).
@@ -496,6 +527,15 @@ GNSS receivers on a UART (`iTransport`): `nmea/` holds what they share,
   getter or a tag; a cell a block of them with an optional inverse title,
   scrolled by Up/Down). `xFormat.h` (`formatNumber`, defined in xHmi.cpp) is
   the number formatting xHmi, labels and the shell share.
+- `hmi/` also: `xTagJson.h` (`idisplay::writeTagsJson(source, names, out,
+  cap)`): the preview page's Live answer, `{"tags":[{"name","value"} or
+  {"name","error"}]}`, from any `iTagSource`, so a device without
+  PLCTransport (an ESP32 with an `xTagTable`) serves the page itself; 6
+  significant digits, `null` for NaN or a failed read, no printf or
+  allocation. The page opens in Live mode at `...#live` (a device's `/`
+  redirects there). `tag_json_test`, `tag_json_page_test.cjs` (node, the
+  page's own `hmi_render.js`); `hmi_preview_ui_test.cjs` (Chromium) checks
+  `#live`. First user: hydroponics-projects' `dwc-bucket-8in/firmware`.
 - `terminal/` (`idisplay_terminal`, needs itransport's `iTransport`):
   `xTerminal<COLS, ROWS, LOG_ROWS, LOG_COLS>` (a VT100 terminal as an
   `iDisplayDevice`: shadow buffers, only changed cells sent with cursor
@@ -1060,14 +1100,17 @@ cmake -S iCan -B build -DSENSOR_FW_HARDWARE=HOST \
       -DITRANSPORT_BUILD_WIRINGPI=OFF -DSENSOR_FW_BUILD_TESTS=ON   # mcp2515_test (+ mcp2515_ref_test, bxcan_test, bxcan_defs_test with their dirs)
 ```
 
-Last known results: isensor 34 tests (its 21 drivers plus nmea_parser_test and
-sea_level_barometer_test, plus itransport's 12; 38 with BME68X_DIR and BMP3_DIR), iTransport 12 (13 with
+Last known results: isensor 40 tests (its drivers, ds18b20_esp32_test,
+analog_probe_test, nmea_parser_test and sea_level_barometer_test, plus
+itransport's 14; 44 with BME68X_DIR and BMP3_DIR, not re-run since the new
+ones), iTransport 14 (with esp32_onewire_test and esp32_adc_test; 15 with
 FREERTOS_KERNEL_DIR: esp32_cmsis_os2_test), iNetTransport 30 without the optional source
 trees (35 with LWIP_DIR, MBEDTLS_DIR, LITTLEFS_DIR, FATFS_DIR and
 WINC_REF_DIR: 32 before the Zephyr and ESP32 transport tests, not re-run since),
-iDisplay 21 (ssd1306_test,
+iDisplay 25 (ssd1306_test,
 hd44780_test, gui_test, hmi_test, hmi_gen_test, hmi_render_test, cell_test,
-terminal_test, shell_test and itransport's 12), iRadio 26 (davis_test,
+terminal_test, shell_test, tag_json_test, tag_json_page_test and
+itransport's 14; 2026-10-26), iRadio 26 (davis_test,
 davis_rfm69_test, xdavis_rfm69_test, davis_sx1276_test,
 xdavis_sx1276_test, aes_cmac_test, rfm95_test,
 lorawan_frame_test, lorawan_mac_test, meshcore_crypto_test,
@@ -1076,7 +1119,9 @@ and itransport's 12), iCan 13 (mcp2515_test and itransport's 12; 16 with
 MCP2515_REF_DIR, STM32L4_HAL_DIR and STM32L4_CMSIS_DEVICE_DIR:
 mcp2515_ref_test, bxcan_test, bxcan_defs_test), all passing,
 at ITRANSPORT_DEBUG 0 and 3 (2026-10-26, with main's davis_sx1276 merged
-in; on 2026-10-25 iNetTransport's xMqtt_test failed once at level 3 and
+in; iTransport, isensor and iDisplay re-run at 0 since the ESP32 1-Wire, ADC,
+XGZP6857D, probes and tag JSON; iNetTransport, iRadio and iCan not, and
+count itransport's 12 then; on 2026-10-25 iNetTransport's xMqtt_test failed once at level 3 and
 passed every rerun). `python3 tools/saleae/test_saleae_log.py`: 9. Each test file also
 has a one-line `g++` build command in its header.
 
@@ -1285,6 +1330,10 @@ which records the commit in `SOURCE.txt`; fix bugs here, then sync.
     (`EspIdfCmsisOs2.cpp`, tested on FreeRTOS's own kernel), so the `x*`
     drivers and xGui run unchanged; ESP32-xSensor-Library's ESP32-S3
     sensor bring-up built on them.
+42. For the hydroponics DWC bucket's sensor box (an ESP32-S3, in
+    cgriffis46/hydroponics-projects): the ESP32 1-Wire transport, the ADC
+    scanner and `iAnalogInput`, pH and EC probes, the XGZP6857D pressure
+    driver, and the tag JSON so the HMI page is served by the ESP32 itself.
 
 ## Open items
 
@@ -1416,7 +1465,9 @@ which records the commit in `SOURCE.txt`; fix bugs here, then sync.
 - ESP32: `EspIdfI2CTransport`, the CMSIS-RTOS2 shim and the ESP32-S3
   bring-up have not run on a chip; the shim has run on FreeRTOS's kernel on
   a PC (one core), not ESP-IDF's SMP port, and the bring-up only in QEMU
-  (no I2C there). No ESP32 SPI, `iBlockTransport` or 1-Wire transport yet
-  (the L432KC bring-up's DS18B20 option has no ESP32 counterpart).
+  (no I2C there). No ESP32 SPI or `iBlockTransport` transport yet.
+  `EspIdfOneWireTransport`, `EspIdfAdcScanner`, `xgzp6857d` and the probes
+  have run only on the PC behind stand-in ESP-IDF headers; none compiled
+  with ESP-IDF's toolchain here (its install wasn't allowed in that session).
 - `iTransport/itransport/REMOVED.txt` is left over from the zip import;
   the files it names are already gone.

@@ -127,6 +127,23 @@ struct Rig {
 	}
 };
 
+// A UDP responder for the tests: records each request and answers
+// with "re:" and the request, or nothing when silent.
+struct TestResponder : iUdpResponder {
+	struct Req { IpAddress from; uint16_t port; std::vector<uint8_t> data; uint32_t atMs; };
+	std::vector<Req> reqs;
+	bool silent = false;
+	size_t respond(const IpAddress &from, uint16_t fromPort, uint8_t *buf, size_t len, size_t cap,
+	               uint32_t nowMs) override {
+		reqs.push_back({from, fromPort, std::vector<uint8_t>(buf, buf + len), nowMs});
+		if (silent || len + 3 > cap) return 0;
+		std::vector<uint8_t> req(buf, buf + len);
+		buf[0] = 'r'; buf[1] = 'e'; buf[2] = ':';
+		for (size_t i = 0; i < len; ++i) buf[3 + i] = req[i];
+		return len + 3;
+	}
+};
+
 static std::vector<uint8_t> pattern(size_t n, uint8_t seed) {
 	std::vector<uint8_t> v(n);
 	for (size_t i = 0; i < n; ++i) v[i] = static_cast<uint8_t>(seed + i * 7 + (i >> 8));
@@ -561,6 +578,130 @@ int main() {
 		r.chip->close(4);
 		check(r.host.has(4, SocketEvent::Closed), "answered at once");
 		check(!r.chip->connect(4, IpAddress(1, 2, 3, 4), 80, 0), "connect() refused before configure()");
+	}
+
+	std::printf("UDP responder\n");
+	{
+		TestResponder resp;
+		w5500_param_t p;
+		p.responder = &resp;
+		p.responderPort = 123;
+		Rig r(p);
+		r.cfg.dns = r.dnsSrv.server;	// static address, with a DNS server
+		check(r.chip->socketCount() == 6, "sockets 0..5 for the interface: 6 is the responder's, 7 the service socket");
+		std::vector<std::pair<uint8_t, std::vector<uint8_t>>> sent;
+		std::vector<IpAddress> sentTo;
+		std::vector<uint16_t> sentPort;
+		r.serveUdp();
+		auto serve = r.sim.onUdpSend;
+		r.sim.onUdpSend = [&](uint8_t s, IpAddress dst, uint16_t port, std::vector<uint8_t> data) {
+			if (s == 6) { sent.push_back({s, data}); sentTo.push_back(dst); sentPort.push_back(port); }
+			else serve(s, dst, port, data);
+		};
+		r.start();
+		check(r.sim.status(6) == w5500_SOCK_UDP && r.sim.sockReg16(6, w5500_Sn_PORT) == 123, "socket 6 open, UDP, port 123");
+		check(r.sim.status(7) == w5500_SOCK_UDP && r.sim.sockReg16(7, w5500_Sn_PORT) == 68, "socket 7 still the service socket");
+
+		const uint8_t q[] = {'t', 'i', 'm', 'e', '?'};
+		r.sim.peerSendUdp(6, IpAddress(192, 168, 1, 77), 50123, q, sizeof q);
+		r.run(20);
+		check(resp.reqs.size() == 1 && resp.reqs[0].from == IpAddress(192, 168, 1, 77) && resp.reqs[0].port == 50123
+		      && resp.reqs[0].data == std::vector<uint8_t>(q, q + sizeof q), "request handed over with its source and data");
+		check(sent.size() == 1 && sentTo[0] == IpAddress(192, 168, 1, 77) && sentPort[0] == 50123,
+		      "reply sent back to the source address and port, from socket 6");
+		check(sent.size() == 1 && sent[0].second == std::vector<uint8_t>({'r', 'e', ':', 't', 'i', 'm', 'e', '?'}),
+		      "reply is what the responder wrote");
+
+		// Several at once, from different clients: each answered, in order.
+		sent.clear(); sentTo.clear(); sentPort.clear(); resp.reqs.clear();
+		for (uint8_t i = 0; i < 5; ++i) {
+			const uint8_t d[] = {static_cast<uint8_t>('a' + i)};
+			r.sim.peerSendUdp(6, IpAddress(10, 0, 0, static_cast<uint8_t>(10 + i)), static_cast<uint16_t>(1000 + i), d, 1);
+		}
+		r.run(50);
+		bool inOrder = sent.size() == 5;
+		for (size_t i = 0; inOrder && i < 5; ++i) {
+			inOrder = sentTo[i] == IpAddress(10, 0, 0, static_cast<uint8_t>(10 + i)) && sentPort[i] == 1000 + i
+			          && sent[i].second.size() == 4 && sent[i].second[3] == 'a' + i;
+		}
+		check(inOrder, "five queued requests, five replies, each to its own client, in order");
+
+		// No reply when the responder gives none.
+		sent.clear(); sentTo.clear(); sentPort.clear(); resp.silent = true;
+		r.sim.peerSendUdp(6, IpAddress(10, 0, 0, 9), 7, q, sizeof q);
+		r.run(20);
+		check(sent.empty() && resp.reqs.size() == 6, "nothing sent when respond() returns 0");
+		resp.silent = false;
+
+		// Too big for the driver's buffer: skipped, the next one answered.
+		std::vector<uint8_t> big(1500, 0x55);
+		r.sim.peerSendUdp(6, IpAddress(10, 0, 0, 9), 7, big.data(), big.size());
+		r.sim.peerSendUdp(6, IpAddress(10, 0, 0, 9), 8, q, sizeof q);
+		r.run(30);
+		check(resp.reqs.size() == 7 && resp.reqs.back().port == 8 && sent.size() == 1 && sentPort.back() == 8,
+		      "an oversized datagram is skipped; the next is answered");
+
+		const w5500_stats_t st = r.chip->stats();
+		check(st.udpRequests == 8 && st.udpReplies == 7, "stats: 8 requests, 7 replies");
+		check(st.txBytes == 0 && st.rxBytes == 0, "UDP isn't counted as TCP payload");
+
+		// The service socket keeps working alongside.
+		r.chip->resolve("pool.ntp.org");
+		r.run(50);
+		check(r.host.resolvedCount == 1 && r.host.resolvedOk, "DNS over socket 7 meanwhile");
+
+		// TCP on the interface's sockets meanwhile.
+		r.chip->connect(5, IpAddress(192, 168, 1, 10), 80, 0);
+		r.run(20);
+		check(r.host.has(5, SocketEvent::Connected), "socket 5 connects as usual");
+		check(!r.chip->connect(6, IpAddress(192, 168, 1, 10), 80, 0), "socket 6 refused to the interface");
+
+		// The chip fails and comes back: the responder's socket is opened again.
+		r.sim.spiFailNext = true;
+		r.run(10);
+		r.run(1100);
+		check(r.chip->ready() && r.sim.status(6) == w5500_SOCK_UDP && r.sim.sockReg16(6, w5500_Sn_PORT) == 123,
+		      "reopened after the chip is re-initialised");
+		sent.clear(); sentTo.clear(); sentPort.clear();
+		r.sim.peerSendUdp(6, IpAddress(192, 168, 1, 77), 123, q, sizeof q);
+		r.run(20);
+		check(sent.size() == 1 && sentPort[0] == 123, "and answers again");
+	}
+
+	std::printf("UDP responder without the service socket\n");
+	{
+		TestResponder resp;
+		w5500_param_t p;
+		p.serviceSocket = false;
+		p.responder = &resp;
+		p.responderPort = 123;
+		Rig r(p);
+		check(r.chip->socketCount() == 7, "sockets 0..6 for the interface, 7 the responder's");
+		int sent7 = 0;
+		r.sim.onUdpSend = [&](uint8_t s, IpAddress, uint16_t, std::vector<uint8_t>) { if (s == 7) ++sent7; };
+		r.start();
+		check(r.sim.status(7) == w5500_SOCK_UDP && r.sim.sockReg16(7, w5500_Sn_PORT) == 123, "socket 7 open, UDP, port 123");
+		const uint8_t q[] = {1, 2, 3};
+		r.sim.peerSendUdp(7, IpAddress(192, 168, 1, 77), 4000, q, sizeof q);
+		r.run(20);
+		check(resp.reqs.size() == 1 && sent7 == 1, "answered");
+	}
+
+	std::printf("UDP responder not usable\n");
+	{
+		TestResponder resp;
+		w5500_param_t p;
+		p.responder = &resp;			// a port, but no buffers on socket 6
+		p.responderPort = 123;
+		p.rxBufKb[6] = 0;
+		Rig r(p);
+		check(r.chip->socketCount() == 7, "no buffers on socket 6: no responder, 7 sockets for the interface");
+		r.start();
+		check(r.sim.status(6) == w5500_SOCK_CLOSED, "socket 6 left closed");
+		w5500_param_t p2;
+		p2.responderPort = 123;			// a port, no responder
+		Rig r2(p2);
+		check(r2.chip->socketCount() == 7, "no responder object: 7 sockets");
 	}
 
 	std::printf("%s (%d failure%s)\n", g_failures ? "FAILED" : "PASSED", g_failures, g_failures == 1 ? "" : "s");

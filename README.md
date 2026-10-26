@@ -91,10 +91,11 @@ flags STM32CubeIDE uses.
 | Folder | Contents |
 | --- | --- |
 | `iTransport/itransport/` | the interfaces, the bus classes and the platform transports above |
-| `isensor/` | sensor drivers: AHT20, BME280, BMP280, DS18B20, HMC6352, HTU21DF, LPS35HW, LSM303DLHC, MMC56x3, MPL3115A2, PMS5003 PM2.5 (over a UART), SHT31, Si7021, and u-blox and MediaTek MT3339 GNSS receivers with an NMEA parser |
+| `isensor/` | sensor drivers: AHT20, BME280, BME680/BME688 (gas), BMP280, BNO085 (SHTP framing over a UART, scaffold), DS18B20, HMC6352, HTU21DF, LPS35HW, LSM303DLHC, MMC56x3, MPL3115A2, PMS5003 PM2.5 (over a UART), SHT31, Si7021, and u-blox and MediaTek MT3339 GNSS receivers with an NMEA parser |
 | `iDisplay/` | SSD1306 OLED and HD44780 character LCD drivers, and a small GUI (screens, menus, fields, debounced buttons) |
 | `iRadio/` | a Davis Instruments weather station (ISS) receiver on an RFM69 radio, RFM95W / SX1276 and SX1262 (SX126x) LoRa radio drivers, a LoRaWAN 1.0.4 Class A end device (US915, The Things Network), a MeshCore mesh node (group channels, signed adverts), and examples for the RAK4631 (nRF52840, Zephyr) and RAK11310 (RP2040, Pico SDK) |
 | `iNetTransport/` | W5500 Ethernet and ESP-AT Wi-Fi, lwIP sockets, DHCP, DNS, SNTP, MQTT and HTTP clients, an HTTP(S) server with logins, and SPI flash / SD card storage |
+| `iCan/` | a CAN controller interface (`iCan`: classic CAN 2.0B frames, bit rate, modes, error state), the Microchip MCP2515 over SPI, and an STM32's own bxCAN through ST's HAL |
 
 STM32CubeIDE static libraries built from this code are in
 [cgriffis46/STM32_Static_Lib_Src](https://github.com/cgriffis46/STM32_Static_Lib_Src).
@@ -140,7 +141,7 @@ cmake -S isensor -B build -DSENSOR_FW_HARDWARE=HOST \
 cmake --build build && ctest --test-dir build
 ```
 
-The same works for `iTransport`, `iNetTransport`, `iDisplay` and `iRadio`.
+The same works for `iTransport`, `iNetTransport`, `iDisplay`, `iRadio` and `iCan`.
 Two libraries built on this code have their own repositories, each
 building against a checkout of this one next to it:
 [cgriffis46/PLCTransport](https://github.com/cgriffis46/PLCTransport) (the PLC

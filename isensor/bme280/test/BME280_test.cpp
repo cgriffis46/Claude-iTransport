@@ -226,6 +226,13 @@ void datasheetVector(const char* name) {
 	// precision gives 100653.258 and its 64 bit integer formula 100653.254.
 	check(std::fabs(p - 100653.27) < 0.05, "pressure matches the datasheet example, 100653.27 Pa");
 	check(std::fabs(h - href) < 0.01, "humidity agrees with the datasheet's integer formula");
+	{
+		const Barometer& b = sensor;
+		const Thermometer& th = sensor;
+		const Hygrometer& hy = sensor;
+		check(b.getPressure() == (float)p && th.getTemperature() == (float)t && hy.getHumidity() == (float)h,
+		      "the same reading through Barometer, Thermometer and Hygrometer");
+	}
 	check(n >= 12 && n <= 15, "a reading roughly every 210 ms");
 	check(chip.resets == 1 && chip.indexOf(0xE0, 0xB6) >= 0, "soft reset issued once");
 	check(chip.indexOf(0xF2, 0x01) >= 0, "ctrl_hum = osrs_h x1 (0x01)");

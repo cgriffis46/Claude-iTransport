@@ -161,4 +161,34 @@ private:
     osTimerId_t timer_ = nullptr;
 };
 
+// A periodic CMSIS-RTOS2 timer that posts Refresh to the GUI, for
+// screens that show values nobody announces: xHmi reading a tag
+// database, a clock. Like a button it only posts to the queue; a
+// refresh that finds the queue full (a key waiting) is dropped, and the
+// next tick brings another.
+//
+//   static xGuiTicker ticker(gui, plant_hmi.refreshMs);
+//   ticker.start();                                // after gui.start()
+//
+// The callback runs in the RTOS timer task.
+class xGuiTicker {
+public:
+    xGuiTicker(xGui& gui, uint32_t periodMs) : gui_(gui), periodMs_(periodMs ? periodMs : 1) {}
+
+    // Creates and starts the timer. False if it could not be.
+    bool start();
+
+    // The timer's body. True if the refresh was posted.
+    bool tick() { return gui_.post(xGuiEvent::refresh(), 0); }
+
+    osTimerId_t timer() const { return timer_; }
+
+private:
+    static void timerEntry(void* arg);
+
+    xGui& gui_;
+    uint32_t periodMs_;
+    osTimerId_t timer_ = nullptr;
+};
+
 } // namespace idisplay

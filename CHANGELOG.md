@@ -7,6 +7,21 @@ pull request, newest first.
 
 ## Unreleased
 
+### 2026-10-26
+
+#### Added
+- Work in progress, not for merging as is (it overlaps the unmerged
+  `claude/compassionate-clarke-dmdhvo`, which already has an ESP32 I2C
+  transport and a CMSIS-RTOS2 layer for ESP-IDF):
+  - `hw/esp32` `EspIdfI2CBus` / `EspIdfI2CTransport`: I2C on ESP-IDF's
+    synchronous i2c_master in a worker task, because v5.3.2's asynchronous
+    mode never calls back on a NACK or timeout. `EspIdfBusTransport<TBus>`:
+    BusTransport's hooks on native FreeRTOS, waking on notification slot 1.
+    Host test `esp32_i2c_test` (66 checks) behind extended stand-in ESP-IDF
+    headers.
+  - `hw/esp32` `EspIdfOneWireTransport`: OneWireUartTransport on an ESP-IDF
+    UART with a worker task. Not compiled or tested yet.
+
 ### 2026-10-24
 
 #### Added

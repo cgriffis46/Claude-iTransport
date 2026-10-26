@@ -478,4 +478,18 @@ if(SENSOR_FW_BUILD_TESTS)
     )
     target_link_libraries(esp32_uart_test PRIVATE sensor_transport)
     add_test(NAME esp32_uart_test COMMAND esp32_uart_test)
+
+    # The real EspIdfI2CBus and EspIdfI2CTransport behind the same
+    # stand-in headers. (EspIdfOneWireTransport has no test yet.)
+    add_executable(esp32_i2c_test
+        test/esp32/esp32_i2c_test.cpp
+        hw/esp32/src/EspIdfI2CBus.cpp
+        hw/esp32/src/EspIdfI2CTransport.cpp
+    )
+    target_include_directories(esp32_i2c_test PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/test/esp32/sim
+        ${CMAKE_CURRENT_SOURCE_DIR}/hw/esp32/inc
+    )
+    target_link_libraries(esp32_i2c_test PRIVATE sensor_transport)
+    add_test(NAME esp32_i2c_test COMMAND esp32_i2c_test)
 endif()

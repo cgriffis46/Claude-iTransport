@@ -69,6 +69,8 @@ iRadio/                  radios: the Davis ISS receiver on an RFM69 or an
                          RFM95 (SX1276) and SX1262 (SX126x) LoRa radios;
                          a LoRaWAN Class A MAC; a MeshCore node; examples
                          for the RAK4631 (Zephyr) and RAK11310 (Pico SDK)
+iCan/                    CAN: the iCan interface, the MCP2515 over SPI and
+                         an STM32's own bxCAN through ST's HAL
 ```
 
 safeTransport (the Safe interface, safety devices and zones, the safety
@@ -147,7 +149,8 @@ arduino, linux, rp2040, zephyr and esp32. Sources use flat `#include "Foo.h"`; e
   Installed without a TX ring buffer (`uart_write_bytes()` with one can
   wait for ever: its free-size count is data bytes, the ring's items
   carry headers); `write()` copies into a FreeRTOS queue without waiting
-  (64 bytes at most, false when full) and a writer task calls
+  (128 bytes at most, DebugLog's and xTerminal's pieces; false when full)
+  and a writer task calls
   `uart_write_bytes()`. A reader task waits for the first byte, takes
   what else is buffered, and hands bytes to the sink (from a task, not an
   interrupt: the driver has no per-byte callback). `pumpRx()`/`pumpTx()`
@@ -162,10 +165,53 @@ arduino, linux, rp2040, zephyr and esp32. Sources use flat `#include "Foo.h"`; e
   PyPI with `pip install -r tools/requirements/requirements.core.txt`
   (dl.espressif.com, and so its own PyPI mirror, is blocked here; set
   `IDF_PYTHON_CHECK_CONSTRAINTS=no` and `IDF_COMPONENT_MANAGER=0`).
+  The Xtensa toolchain (`idf_tools.py install xtensa-esp-elf`, GCC
+  esp-13.2.0_20240530) builds for the S3; `idf_tools.py export` fails
+  while other tools are missing, so put its `bin` on `PATH` by hand.
+  Espressif's QEMU (`idf_tools.py install qemu-xtensa`, needs the
+  `libslirp0` package) has an `esp32s3` machine with UARTs, GPIO and
+  USB-Serial-JTAG but no I2C controller; `esptool merge_bin
+  --fill-flash-size 2MB @flash_args` makes its flash image.
+- `hw/esp32/` also: `EspIdfI2CTransport` (an `ISensorTransport`, the
+  `Stm32HalI2CTransport` constructor shape: bus, 7-bit address, mutex) on
+  `EspIdfI2CBus`, which owns ESP-IDF's `i2c_master` bus and a worker task.
+  hal*() only queues the transfer (a queue of one; the transport holds the
+  bus mutex until it lands); the worker runs ESP-IDF's blocking call and
+  ends it with `BusTransport::onTransferComplete(bus, failed)`, waking the
+  driver's thread through `FreeRtosTransport`'s flag. ESP-IDF ends every
+  transfer within `xferTimeoutMs` (50) and resets its own state machine
+  after a timeout; it logs each NACK as an error ("i2c.master"). Device
+  handles per address made on first use (16). Blocking `probe()`,
+  `readRegs()`, `write()`, `read()`, `reset()` for a scan, with the mutex
+  held. `pump()` is the worker's loop body, public for the test.
+  `esp32_i2c_test` (stand-ins `sim/driver/i2c_master.h`, `sim/freertos/semphr.h`,
+  and `SimCmsis.h` defining ARM's real cmsis_os2.h calls single threaded).
+- `hw/esp32/src/EspIdfCmsisOs2.cpp` with ARM's `cmsis_os2.h` (V2.1.3,
+  Apache-2.0, unchanged, in `hw/esp32/inc`): CMSIS-RTOS2 on ESP-IDF's
+  FreeRTOS, what this codebase calls (kernel, threads, thread flags,
+  delays, mutexes, message queues, timers); anything else fails to link.
+  Ticks are FreeRTOS ticks: an application running the drivers sets
+  `CONFIG_FREERTOS_HZ=1000`. Stack sizes in bytes (divided by
+  `sizeof(StackType_t)`, 1 on ESP-IDF). Priorities CMSIS / 4 (Normal 6).
+  Thread flags are the notification value at the last index (set
+  `CONFIG_FREERTOS_TASK_NOTIFICATION_ARRAY_ENTRIES=2` to keep them off
+  index 0); a wait reads the value first and blocks only if unsatisfied
+  (FreeRTOS's notify-wait blocks while nothing is pending, even with the
+  bits set) and clears only on success. A plain mutex released by a
+  non-holder returns osErrorResource (FreeRTOS asserts). No static
+  allocation. `esp32_cmsis_os2_test` (`-DFREERTOS_KERNEL_DIR=<FreeRTOS-Kernel
+  V10.5.1>`): FreeRTOS's own kernel on its POSIX port, `test/esp32/kernel/`
+  mapping `freertos/...` onto it and standing in for `xPortInIsrContext()`
+  (`SimIsr`; task-only calls abort "in an interrupt"). Its threads park
+  instead of being deleted: on the POSIX port a deleted task's pthread is
+  reaped by the idle task, which deadlocked against a `pthread_create()`
+  preempted by the tick about one run in thirty.
+- `hw/esp32/inc/EspIdfDebugPort.h`: DebugLog's port (esp_timer ms,
+  `portENTER_CRITICAL_SAFE` spinlock, GPIO pins).
 
 ### isensor drivers
-`aht20 bme280 bmp280 DS18B20 HMC6352 htu21df lps35hw lsm303dlhc mmc56x3
-mpl3115a2 PM25 sht31 si7021 ublox_gps mtk3339`, plus `nmea` (what the
+`aht20 bme280 bme680 bmp280 bmp390 bno085 ds1307 ds3231 DS18B20 HMC6352 htu21df lps35hw lsm303dlhc mmc56x3
+mpl3115a2 PM25 sht31 si7021 ublox_gps mtk3339 teseo`, plus `nmea` (what the
 GNSS drivers share), `SensorBase`/`BMP280Sensor` (the older style) and
 `SensorStateMachine`.
 
@@ -218,6 +264,154 @@ GNSS receivers on a UART (`iTransport`): `nmea/` holds what they share,
   source only). `mtk3339_test`: a simulated module that ignores input
   while booting, announces itself, applies and ACKs, can answer late.
 
+- `teseo<TTransport>` (ST Teseo III: Teseo-VIC3DA on the X-NUCLEO-GNSS2A1,
+  Teseo-LIV3F; 115200 baud on the VIC3DA, 9600 on the LIV3F): `$PSTM`
+  commands without a checksum, as ST's X-CUBE-GNSS1 sends them (`Pstm.h`;
+  its replies carry one). Setup: `$PSTMGETSWVER` (-> `$PSTMVER`), then
+  `$PSTMGETPAR,1201`/`1228` (NMEA message list 0's low/high words, answered
+  `$PSTMSETPAR,<cdb>,<value>`; the value read as hex or decimal, since ST's
+  code doesn't show its format); only if they differ `$PSTMCFGMSGL,0,1,<low
+  hex>,<high hex>`, `$PSTMSAVEPAR`, `$PSTMSRR` (reboot, no answer), wait for
+  NMEA, read back: Done or Unverified. One save per attach. `...ERROR` is
+  Rejected; no answer in 3 tries NoAnswer, retried every 30 s while NMEA
+  flows. Message bits 0x2 GGA, 0x4 GSA, 0x40 RMC, 0x80000 GSV, 0x100000 GLL,
+  0x1 GNS, 0x8 GST (ST's comments). 1 KB RX ring. `xteseo` wakes on each
+  line (flag 0x00800000). About 6 KB code, 1.9 KB RAM (Cortex-M3, -Os,
+  against ST's F2 HAL headers). `teseo_test`: a module with RAM and flash
+  message lists, reboots, value formats, refusals, lost replies.
+- `mpl3115a2<TTransport>` (NXP MPL3115A2, I2C 0x60): one-shot measurements
+  every 5 s, start to start, in barometer, altimeter or both modes (both:
+  pressure, then altitude, ALT written alone in standby before OST).
+  `setSeaLevelPressure()` writes BAR_IN (2 Pa steps), again after each
+  reset (default 101326 Pa). The formula and the BAR_IN default are general
+  knowledge, not checked against NXP's datasheet. Run on a chip (L432KC
+  bring-up, 2026-10-19) in barometer and both modes: the chip's altitude
+  came out 1.2 m below that formula at -81 m (BAR_IN default), steadily;
+  the host test's tolerance assumes the formula exactly.
+- `ds1307<TTransport>` (DS1307 real-time clock, I2C 0x68): writes the
+  control register (`ds1307_sqw_t`, the SQW/OUT pin), then reads the seven
+  time registers in one transfer every `period_ms` (the chip latches them
+  on START). `setTime()` queues all seven in one write (24 hour, CH clear,
+  so it also starts a stopped oscillator) and reads back at once;
+  `setStatus()` None/Pending/Done/Failed, and a set that fails is dropped,
+  not written late. `running()` is the CH bit; a stopped chip is never
+  started by itself. 12 hour mode is read. Junk BCD or an impossible date
+  reports no time. Weekday from the date (0 Sunday), written 1..7. Date
+  helpers `ds1307_weekday/valid/to_unix/from_unix` (2000..2099, Hinnant's
+  civil algorithms; the test checks them by counting days). RAM (0x08..0x3F):
+  `readRam()` reads all 56 bytes, `writeRam()` up to 32 (kMaxWriteLen);
+  a time set goes first, then a RAM write, then a RAM read.
+  `xds1307` sleeps with osDelay (at most 100 ms). Registers and START
+  latching from the DS1307 datasheet (Maxim 19-5215); not run on a chip.
+- `ds3231<TTransport>` (DS3231 real-time clock, I2C 0x68, and a
+  `Thermometer`): each period (start to start) one read of 0x00..0x12
+  (time, alarms, control, status, aging, temperature); queued writes, one
+  transfer each, in the order time, alarm 1, alarm 2, status, control,
+  aging, CONV. Control built from the parameters and alarms, never RMW; a
+  read finding it (or EN32kHz) changed writes it again (`reconfigs()`).
+  OSF: `timeValid()` false until `setTime()` (time, then OSF cleared).
+  Status writes: 0 clears a flag, 1 keeps it, so only the flags meant are
+  cleared. Alarms 1/2 polled and cleared (`alarmFired()`), INT/SQW low with
+  INTCN, `readNow()` from its interrupt; both disabled at start-up. SQW 1 Hz
+  to 8.192 kHz (BBSQW), 32kHz on/off, aging offset then CONV unless BSY.
+  `ds3231_probe_regs()` tells it from a DS1307 (with the L432KC bring-up's
+  check that the pointer wraps from 0x12 to the seconds). Checked against
+  Maxim's datasheet (19-5170 Rev 10, the owner's): a conversion runs while
+  BSY or CONV is set (BSY rises ~2 ms after CONV), and CONV is never
+  written during one; BBSQW is only the square wave on battery; what writing
+  1 to OSF does isn't stated (written 1 except to clear it). Not run on a
+  chip. `ds3231_test` (92 checks, 9 breaks caught). `RtcDate.h` (`isensor/inc`, namespace `rtc`): the date code both
+  RTC drivers share; `ds1307_time_t` is its `rtc_time_t`.
+- Sensor interfaces (`isensor/inc`, pure): `Barometer` (Pa), `Thermometer`
+  (C), `Hygrometer` (%RH), `Altimeter` (m). `bme280` implements the first
+  three, `bme680` all four (altitude from the pressure and
+  `setSeaLevelPressure()`, 101325 Pa until set, h = 44330 (1 -
+  (p/p0)^(1/5.255)); a SeaLevelBarometer's altimeter setting as p0 puts
+  it ~2.5 m below that elevation, the setting's 0.3 hPa correction),
+  `SHT31` Thermometer and Hygrometer, `BMP280Sensor` (old style)
+  Barometer/Altimeter/Thermometer; their getters are const, NAN until the
+  first reading, and don't touch `newData()`. `SeaLevelBarometer` wraps any
+  `Barometer` (a reference, not owned) with an elevation and an offset
+  (added to station pressure; `calibrateTo(referencePa)` sets it) and
+  reports the altimeter setting: NOAA's formula as MADIS has it,
+  `((P-0.3)^0.190284 + 8.4184960528e-5 H)^(1/0.190284)` in hPa and m, and its
+  inverse (`baro::altimeterSettingPa`, `stationFromAltimeterPa`). Checked
+  against WeeWX's uwxutils and MetPy, not NOAA's own pages (unreachable
+  here). No true sea-level pressure (needs the air column's temperature).
+  `sea_level_barometer_test`.
+- `SHT31<TTransport>` start-up: break (answer ignored), 2 ms, soft reset,
+  clear status, read status. The break is there because a chip that kept
+  its power through an MCU reset is still periodic and refuses the reset
+  (seen on the L432KC board).
+- `SHT31<TTransport>` periodic mode: fetches at the chip's own rate
+  (`fetchPeriodMs()`, 2000..100 ms), each a period from the start of the
+  last good fetch; a refused read (nothing new) is retried a tenth of a
+  period later and lengthens the period 1 % (6 % at most; 0.1 % back every
+  32 good fetches), so a chip with a slow clock is followed. A fast one
+  loses about its drift in results (1 % fast: 1 %; it can't be seen). The
+  chip's clock tolerance isn't known here (no datasheet figure read).
+- `bme680<TTransport>` (Bosch BME680, and the BME688 in forced mode; I2C
+  0x76/0x77 or 4-wire SPI): `bme680_param_t::bus` says which, since over
+  SPI the registers sit in two pages of 128 (status 0x73 bit 4 set for
+  0x00-0x7F); register numbers are the I2C ones either way, a page is
+  changed (read, then written, as Bosch does) only when an access needs
+  the other one. Start: chip ID 0x61 (before anything is written), soft
+  reset, 10 ms, ID again, variant (0 BME680, 1 BME688; else refused), 42
+  calibration bytes, control registers 0x70-0x75 read once so their spare
+  bits are kept; then ctrl_hum, config, ctrl_meas, res_heat_0, gas_wait_0,
+  ctrl_gas_0/1 (heater set-point 0, Bosch's ODR_NONE bit). Each period
+  (start to start; the first at once): ctrl_meas forced, sleep Bosch's
+  measurement time + the decoded heater time, read field 0 (17 bytes)
+  until new_data. Gas resistance only when gas_valid and heat_stab, else
+  NAN with the flags. Heater value for `ambient_c` once (Bosch's integer
+  formula moves at most a step over -40..85 C). Temperature never skipped.
+  Everything from Bosch's BME68x Sensor API v4.4.8 (BSD-3), not the
+  datasheet; its integer compensation kept expression for expression,
+  except: shifts of negatives as multiplications, the pressure cube in 64
+  bits (Bosch's overflows and reads 2048 Pa low from ~107 kPa with
+  par_p10 30), the BME688 gas in 64 bits (Bosch's integer one has 100 ohm
+  steps). `bme680_test` (a simulated chip, `test/SimBme680.h`, over a bare
+  transport, the real I2CTransport and SPITransport) and, with
+  `-DBME68X_DIR=<BME68x_SensorAPI>`, `bme680_ref_int_test`/`_float_test`:
+  Bosch's API and the driver on the same simulated chip, 2000 random
+  calibrations/readings/settings, bit-exact against its integer build.
+  Barometer, Thermometer, Hygrometer and Altimeter (see the sensor
+  interfaces below); periods start to start through `nextPeriod()`.
+  ~3.8 KB code (M4F, -Os), 216 bytes RAM over the transport. No parallel
+  or sequential mode (BME688 heater profiles), 3-wire SPI or self test;
+  not run on a chip.
+- `bmp390<TTransport>` (Bosch BMP390, and the BMP388: chip ID 0x60/0x50,
+  I2C 0x76/0x77; a `Barometer` and `Thermometer`): reads the ID before
+  writing anything, waits for cmd_rdy, soft resets (10 ms settle), reads
+  the ID again and ERR (cmd_err fails), the 21 calibration bytes, writes
+  OSR and CONFIG (IIR) whole; then forced measurements (PWR_CTRL 0x13)
+  every `period_ms`, sleeping Bosch's measurement time (234 + 392 +
+  2^osr_p*2000 + 313 + 2^osr_t*2000 us), polling STATUS until both drdy
+  bits, six data bytes in one read. Bosch's floating point compensation
+  (BMP3 Sensor API v2.0.6) in doubles, clamped -40..85 C, 30000..125000
+  Pa. `bmp390_test` (`test/SimBmp390.h` over a bare transport and the real
+  I2CTransport) and, with `-DBMP3_DIR=<BMP3_SensorAPI>`, `bmp390_ref_test`:
+  Bosch's API and the driver on the same simulated chip, 2000 random
+  calibrations, readings and settings: temperature identical, pressure
+  within 0.00014 Pa (Bosch's pow_bmp3 rounds through float), the same
+  registers written. Bosch's API gives no pressure when the temperature
+  was clamped; the driver does. No normal mode, FIFO, interrupts or SPI
+  (SPI reads need a dummy byte dropped); not run on a chip.
+- `bno085/xBNO085` (moved from safeTransport, 2026-10-13): the BNO085
+  IMU's UART side, a scaffold on native FreeRTOS like `xdavis_rfm69`. Bytes
+  from the `iTransport` sink go into a stream buffer (from the interrupt);
+  a framer task (`startFrameAssemblerTask()`, loop body
+  `processAvailableBytes()`) cuts them into frames on 0x7E with 0x7D
+  escapes (XOR 0x20) and queues each `ShtpFrame` (300 bytes at most;
+  longer ones dropped, not cut; a full queue drops) for `dequeueFrame()`.
+  No SHTP header, channel or report parsing, no checks, nothing sent yet;
+  the framing is general knowledge of BNO08x UART-SHTP, not checked
+  against CEVA's document. Not a `SensorStateMachine` driver. Library
+  `bno085_sensor` only with `FREERTOS_INCLUDE_DIRS`; `xbno085_test` (23
+  checks) runs it on a single threaded FreeRTOS stand-in
+  (`bno085/test/stub/`). Compiled for Cortex-M4F against FreeRTOS 10.3.1's
+  headers; not in the STM32 static libraries; not run on a chip.
+
 ### iDisplay
 - `display_core` (`inc/`, `src/`): `iTextSurface` (character cells and
   a cursor), `MonoCanvas` (1 bit frame buffer in SSD1306 page layout,
@@ -236,10 +430,12 @@ GNSS receivers on a UART (`iTransport`): `nmea/` holds what they share,
   (1 ms ticks can be short by up to 1 ms). `xhd44780` sleeps with osDelay.
 - `gui/` (no RTOS): `xScreen`/`xNavigator`, `xGuiCore` (screen stack,
   home at the bottom), `xMenu`/`xMenuScreen`, `xYesNoField`,
-  `xChoiceField`, `xTextField`, `xTimeHHMM`/`xTimeHHMMSS` (a time of
+  `xChoiceField`, `xTextField` (`setMask('*')` for passwords: only the
+  character being edited shows), `xTimeHHMM`/`xTimeHHMMSS` (a time of
   day at a fixed place; `update(s)` writes it there, from `render()`;
   dashes until set), `xButton` (ISR-safe debounce; plain,
-  long press or auto-repeat via `xButtonConfig`).
+  long press or auto-repeat via `xButtonConfig`). `xGuiCore::setIdleHome(n)`:
+  home after n Refresh events in a row with no other event (0 off).
 - `hw/freertos/`: `xGui` (the GUI task), `xGuiButton`, and
   `xGuiButtonGroup` (periodic osTimer that posts `Held`/`Repeat`; a pin
   interrupt cannot start a CMSIS-RTOS2 timer), CMSIS-RTOS2 only. The owner's design rule: buttons only post to the GUI's event
@@ -248,6 +444,85 @@ GNSS receivers on a UART (`iTransport`): `nmea/` holds what they share,
   events from that queue (no timer, no polling; data threads post
   `Refresh`). Screens specific to an application stay in the
   application (e.g. FeatherM0_Davis_ISS_Ethernet's weather screens).
+  `xGuiTicker`: a periodic osTimer that only posts `Refresh`.
+- `hmi/` (`idisplay_hmi`): an HMI described in JSON. `tools/hmi_gen.py`
+  (Python, stdlib only) checks it strictly (fits, no overlaps, keys lead
+  somewhere, LCD characters, at most 64 tags, unknown keys are errors)
+  and writes const `xHmiLayout` tables (flash) and `<name>_preview.html`
+  (the JSON embedded, drawn with the real Font5x7, sample or live values
+  from PLCTransport's `GET /api/tags?names=`). `xHmi` (an `xScreen`)
+  draws the current screen from an `iTagSource` (`find(name)`,
+  `read(handle)`; PLCTransport's `PlcTagSource` for the tag database) and
+  moves between screens on key presses. Items: text, value (width,
+  decimals, unit, align; `--` unknown, `#` too long, half away from zero,
+  no `-0`), state (on/off text), choice (label by value), time (seconds
+  -> HH:MM[:SS]). Editable fields: a value, state or choice with
+  `"edit"` (label; value: min, max, step; optional level operator or
+  engineer). On a screen with fields Enter picks (inverse on an OLED,
+  the LCD's blinking cursor, the label on the last row, which is the
+  status line), Enter edits (PIN first for a level unless unlocked: 4
+  digits, 3 tries then 60 s lockout; PINs from `setPin()`, never the
+  JSON; `samplePins` only for preview/tests), Up/Down step (x10 after
+  ten auto-repeats), clamped to min..max, Enter asks `Write X?` (full
+  screen, `>No` picked; marker for the LCD), Yes writes through
+  `iTagSource::write()` (the value as shown, rounded to its decimals),
+  `Written`/`Refused`/`No value`/`Locked`/`Wrong PIN` messages on the
+  last row; `setAudit()` gets every write. Edit timeout and unlock
+  timeout counted in refreshes (the ticker); Home locks but keeps a
+  lockout. The generator refuses Enter in such a screen's keys, fields
+  on the last row, one-row displays, values with min/max/step that
+  don't fit their decimals or width or aren't whole steps, more than 16
+  fields. `hmi_render.js` is the same HMI in JS (drawing, keys,
+  editing, PINs, timeouts), inlined into the page, where edits change
+  the samples only (Live never writes); `hmi_render_test` compares it
+  with `hmi_test --dump` (2400 screens and 600 key scripts, inverse,
+  cursor and values written). `idisplay_add_hmi()` runs the
+  generator from CMake; CubeIDE users run it by hand.
+  Direction (the owner's, 2026-10-24): HMI screens are designed in JSON
+  and turned into iDisplay's own primitives. Today that happens at compile
+  time (hmi_gen.py -> const tables); eventually it should also happen on
+  the fly (JSON loaded at run time, e.g. from storage or the web server).
+  Keep new screen features expressible in the JSON and the tables plain
+  data, so a run-time loader can fill the same `xHmiLayout`.
+  `xHmi` also gives other ways in its rules: `checkPin()`, `pinSet()`,
+  `itemText()` (a value as the panel shows it), `fieldAccepts()` (min..max,
+  whole steps from min, no more decimals than shown; state 0/1 as a bool;
+  a choice's value), `layout()`, `source()`, `audit()`.
+- `hmi/` also: `xTagTable` (an `iTagSource` over the application's
+  variables, int8..uint32, float, double, bool, and read-only getters for
+  isensor's interfaces; writes exact or refused as PlcTagSource does;
+  optional lock functions) and `xLabel`/`xCell`/`xCellScreen` (C++ layout,
+  no JSON: a label is caption, value, unit on a row, from a variable, a
+  getter or a tag; a cell a block of them with an optional inverse title,
+  scrolled by Up/Down). `xFormat.h` (`formatNumber`, defined in xHmi.cpp) is
+  the number formatting xHmi, labels and the shell share.
+- `terminal/` (`idisplay_terminal`, needs itransport's `iTransport`):
+  `xTerminal<COLS, ROWS, LOG_ROWS, LOG_COLS>` (a VT100 terminal as an
+  `iDisplayDevice`: shadow buffers, only changed cells sent with cursor
+  moves, `ESC[7m` inverse, degree as UTF-8, a frame, a log pane; two 128
+  byte TX buffers in turn; `sleep` hook while refused, failed after
+  `stuckMs`, backoff, full repaint; `redraw()` flag), `xTerminalKeys`
+  (arrows CSI/SS3, CR/LF/CRLF Enter, BS/DEL/Esc Esc Back, Ctrl-L redraw;
+  a lone Esc waits for the next byte), `xLogLines<LINES, WIDTH>` (fed by
+  `dbg::setTap`, partial lines joined, optional lock), `xLogScreen`, and
+  `xShell` (help, tags, get, set, pin, lock, log: set only on editable
+  fields with xHmi's rules, PINs and audit, its own unlock/lockout; 64
+  byte RX ring from the ISR, 512 byte output ring, listings a line at a
+  time as room frees; 968 bytes on an M4). `inc/xDisplayMirror.h`: one GUI
+  on two displays (idle when each is idle or failed). Tests:
+  `terminal_test` (a VT100 model, a UART that reads its buffer when the
+  send finishes), `shell_test`, `cell_test`. The VT100 sequences are
+  general knowledge. Run in PuTTY (Windows, 115200 over the ST-LINK's
+  virtual COM port, UTF-8) on the L432KC bring-up, 2026-10-19:
+  `xTerminal<40, 7, 14, 79>` with an `xCell` of five `xLabel`s under `xGui`,
+  the frame, inverse title, degree sign, changed cells and the log pane
+  drew right, and Ctrl-L repainted. The arrow keys had nothing to do on
+  that screen, so whether PuTTY's arrows reach `xTerminalKeys` is unseen.
+  A `> ` prompt on the cell's last row took typing and Backspace (the
+  owner's report, 2026-10-24). Whether that line is `xShell` or the
+  bring-up's own command line (its commands `o`, `a`, `t`, `h` are the
+  bring-up's) wasn't checked here: the bring-up's source isn't in this
+  repository.
 
 ### iRadio
 - `davis/` pure logic (`davis_protocol` library): `DavisProtocol` (hop
@@ -466,6 +741,106 @@ GNSS receivers on a UART (`iTransport`): `nmea/` holds what they share,
   MeshCore between an SX1262 and an RFM95; 18 deliberate breaks caught),
   `sx126x_pico_test` (26, over the simulated RP2040).
 
+### iCan
+- `inc/iCan.h` (`can::`): `Frame` (id, extended, rtr, dlc, data, ticks),
+  `Config` (bit rate, sample point in permille, `Mode` Normal/ListenOnly/
+  Loopback, `autoRestart` + `busOffRestartMs` after bus-off, `inOrder`),
+  `State` (Stopped, Fault, BusOff, ErrorPassive, ErrorWarning, ErrorActive),
+  `Stats`, and `iCan` (`start`, `stop`, `send`, `receive`, `state`, error
+  counts, `txPending`). Queues are single producer, single consumer:
+  `send()` from one thread, `receive()` from one, `main()` in the driver's.
+  No CAN FD. Implemented by `mcp2515` and `Stm32BxCan`.
+- `mcp2515<TTransport>` (header only, `mcp2515/src/mcp2515.tpp`), on an
+  `iBlockTransport` (instruction and address as the header): param `oscHz`
+  (the module's crystal), `intPin` (`onInt()` from INT's falling edge),
+  `pollMs` (1 without INT; 10 is a fair backstop with it). `start()` checks
+  the timing at once (`mcp251x::computeTiming`: the smallest prescaler with
+  6..25 TQ and an exact bit rate, PS2 nearest the sample point asked for,
+  SJW 1; an 8 MHz crystal can't make 1 Mbit/s and is refused). Startup:
+  RESET, 5 ms + a tick, CANCTRL & 0x17 == 0x07 (Linux's probe; an absent
+  chip fails at once), CANSTAT in configuration mode, CNF3..1 + CANINTE
+  (0xBF) in one write, CANINTF/EFLG cleared, RXB0CTRL 0x64 (every frame,
+  rollover), RXB1CTRL 0x60, BFPCTRL/TXRTSCTRL 0, all read back, CANCTRL the
+  mode (CLKOUT off), CANSTAT polled (100 ms). Running: read CANINTF+EFLG,
+  READ RX BUFFER each full one (clears RXnIF), BIT MODIFY clears only the
+  TX/ERR/MERR/WAK flags seen and RXnOVR; again until nothing is pending
+  (an edge-triggered INT can't get stuck low). TX: LOAD TX BUFFER + RTS,
+  TXB0 only with `inOrder` (equal-priority buffers go highest number
+  first, datasheet 3.2), else all three. Every 1 s (and after ERRIF)
+  CANSTAT..REC (0x0E, 16 bytes): a mode that isn't the one set is a fault
+  (the chip reset). Bus-off: CANCTRL configuration + ABAT (a mode change
+  otherwise waits for pending TX), queue dropped, back only by `start()` or
+  `autoRestart` (the chip's own 128 x 11 bit recovery is not allowed).
+  Namespace `mcp251x` for the registers (the class template takes
+  `mcp2515`). `xmcp2515` (CMSIS-RTOS2, flag 0x02000000, ms turned into
+  kernel ticks). ~5 KB code, 1 KB RAM an instance (M4F, -Os); `main()`'s
+  frame 56 bytes.
+- From Microchip's datasheet DS21801E (the owner sent it), every value also
+  checked against Linux's mcp251x.c, Zephyr's can_mcp2515 and autowp's
+  arduino-mcp2515. The datasheet disagrees with itself on CANCTRL's reset
+  value (0x87 in register 10-1, 0xE7 in table 11-2): only the common bits
+  are checked. BIT MODIFY works only on the shaded registers of table 11-1
+  (CANINTF and EFLG are).
+- `test/sim/SimMcp2515.h`: the chip byte by byte (all of table 12-1, the
+  register rules, rollover/overflow, INT, ABAT, TEC/REC and EFLG, 128-cycle
+  oscillator start-up, its own bus-off recovery) and a `CanBus`
+  (arbitration, ACK, unstuffed frame times, ACK errors not counted once
+  error-passive, a node at the wrong rate or injected noise destroying
+  frames, raw frames from the test). `mcp2515_test` (116: timing, startup
+  over McpBus and the real SpiBlockTransport, exchanges at 125k-1M between
+  8 and 16 MHz chips, load, loopback, listen-only, alone, inOrder, bus-off
+  and autoRestart, wrong rate, absent/stuck/power loss/bad config/stuck
+  mode/refused bus, stop, queue full, DLC 15, tick wrap, `xmcp2515` at 1 kHz
+  and 32768 Hz ticks; 14 deliberate breaks caught). The world steps 10 us
+  a driver step: an assumption. `mcp2515_ref_test`
+  (`-DMCP2515_REF_DIR=<arduino-mcp2515>`, `test/ref/` stands in for
+  Arduino.h and SPI.h): arduino-mcp2515 on a simulated chip, exchanging
+  frames with this driver.
+- `hw/stm32/`: `Stm32BxCan` (an `iCan` on ST's HAL CAN driver, any bxCAN:
+  F1/F2/F4/F7/L4), `xStm32BxCan` (CMSIS-RTOS2, flag 0x01000000),
+  `BxCanTiming.h` (`bxcan::computeTiming` from PCLK1: exact rate, sample
+  point nearest the one asked for, 8..25 TQ, BS2 >= 2, SJW 1), and
+  `Stm32CanItCallbacks.cpp` (the HAL's weak callbacks: compile it into the
+  application; `USE_HAL_CAN_REGISTER_CALLBACKS` 0). Instances found by
+  handle (3 at most). `start()`: HAL_CAN_DeInit + HAL_CAN_Init (ABOM off,
+  NART off, RFLM off, TXFP = `inOrder`), filter bank 0 32 bit mask 0 ->
+  FIFO 0, notifications RX0 pending/overrun, TX empty, EWG/EPV/BOF + ERROR
+  (no LEC: it would fire on every error frame, so `busErrors` stays 0),
+  HAL_CAN_Start. The HAL busy-waits up to 10 ms for the peripheral in each
+  of those, in `main()`'s thread. RX in the interrupt into a 32 frame
+  queue; TX mailboxes filled by `main()`. ESR every 10 ms (TEC, REC, state)
+  and the HAL state must be LISTENING (else a fault: something stopped it).
+  Bus-off: abort mailboxes, HAL_CAN_Stop, off until `start()` or
+  `autoRestart`. CubeMX: CAN1 on, its RX0/TX/SCE interrupts in NVIC (their
+  handlers call HAL_CAN_IRQHandler). ~2.3 KB code, 0.9 KB RAM an instance
+  (M4F, -Os), plus the HAL's CAN driver.
+- `bxcan_test` (61, `-DSTM32L4_HAL_DIR=<stm32l4xx_hal_driver>`): ST's real
+  `stm32l4xx_hal_can.c` (v1.13.6) compiled as C++ on the PC, over a
+  simulated bxCAN (`test/stm32/sim/SimBxCan.h`): its registers are
+  `sim::Reg` proxies (stand-in `stm32l4xx.h`), so every HAL write gets the
+  hardware's rules (w1c flags, INRQ/INAK, TXRQ, ABRQ, RFOM, FIFO depth 3
+  and overrun, ERRI, TXFP order, bus-off recovery). The rules are general
+  knowledge of ST's reference manual, not checked against RM0351 here.
+  HAL_GetTick() moves on while the HAL busy-waits, so its timeouts end.
+  The stand-in uses ST's real `stm32l4xx_hal_def.h`; its 277 CAN defines
+  are copied verbatim from `stm32l476xx.h` (Apache-2.0), and
+  `bxcan_defs_test` (`-DSTM32L4_CMSIS_DEVICE_DIR=<cmsis_device_l4>`) checks
+  them line by line. `test/sim/SimCanBus.h` holds the shared bus and the
+  `CanNode` interface both simulated controllers implement. Exchanges
+  with MCP2515s (8 and 16 MHz) and a second bxCAN (42 MHz PCLK1) at
+  125k-1M, TXFP order, 300 frames back to back, FIFO overrun with the
+  interrupts held off, queue full, silent loopback, silent, alone, bus-off
+  and autoRestart, HAL timeouts (INAK never, never leaving init), the
+  peripheral stopped behind its back, tick wrap, `xStm32BxCan`; 14
+  deliberate breaks caught.
+- The SparkFun CAN-BUS shield (v13; the owner's, with the NUCLEO-L476RG):
+  MCP2515 with a 16 MHz crystal and an MCP2551, both on 5 V; CS D10, INT
+  D2, SPI D11-D13, LEDs D7/D8, joystick on A1-A5 (to ground, no pull-ups),
+  MCP2515 RESET on the Arduino reset. At VDD 5 V the MCP2515 wants 3.5 V
+  for a high on SCK/SI/CS (datasheet table 13-1): 3.3 V logic is out of
+  spec, and SO/INT come back at 5 V (FT pins needed). The second node: an
+  L432KC with an Adafruit TJA1051T/3 breakout (VIO at 3.3 V).
+
 ### PLCTransport: its own repository now
 The PLC tag database (`PlcTagRegistry`), the CIP tag codec and TCP
 server, and the tags as JSON for the web server (`PlcTagWebApi`, writes
@@ -478,36 +853,11 @@ iNetTransport's `http/` or `tls/` can break it, so build PLCTransport
 against it before merging such a change. CIP Safety (CRC-S3, the Base
 Format CRC, `CipSafetyCodec`) stays in safeTransport.
 
-### CIP facts (checked in ODVA Vol. 1 Ed. 3.3 and Vol. 5 Ed. 2.3)
-The CIP Safety ones are used by safeTransport, which keeps a copy.
-Vol. 5 is scanned (CRC chapter ≈ PDF pages 28–44, Appendix E from 489,
-Safety Supervisor ≈195+). Vol. 2 (EtherNet/IP) was not available.
-- CRC-S3: width 16, poly 0x080F, no reflection, XorOut 0; CRC of
-  `"123456789"` from 0xFFFF = 0x9516 (tested). CRC-S1 0x37, CRC-S2 0x3B,
-  CRC-S5 0x5D6DCB (24-bit).
-- Base Format actual data CRC (FRS42): PID, `modeByte & 0xE0`, data,
-  through CRC-S3. Complement CRC (FRS43): PID, `(modeByte ^ 0xFF) & 0xE0`,
-  complemented data.
-- Mode byte: bit 7 Run_Idle, 6 TBD_2, 5 TBD, 4 N_Run_Idle, 3 TBD_2 copy,
-  2 N_TBD, 1:0 Ping_Count.
-- PID: the 32-bit LE connection ID per connection and direction from
-  `Forward_Open`/`SafetyOpen` (Vol. 1 Tables 3-5.16/17). Never sent in the
-  frame; only seeds the CRC so a wrong sender fails it.
-- Message Router (Vol. 1 Tables 2-4.1/2): request = service, path size
-  in 16-bit words, padded EPATH, data; response = service|0x80, 0,
-  general status, additional status size (words), data.
-  Get_Attribute_Single 0x0E, Set_Attribute_Single 0x10.
-- Symbolic segment: 0x91, length, ASCII, a pad byte if odd. `"tag1"` =
-  `91 04 74 61 67 31` (Table 3-5.15; our encoder matches).
-- General status: 0x00 ok, 0x04 path segment error, 0x05 destination
-  unknown, 0x08 service not supported, 0x0E not settable, 0x13 not
-  enough data, 0x15 too much data.
-- Types: BOOL C1, SINT C2, INT C3, DINT C4, LINT C5, USINT C6, UINT C7,
-  UDINT C8, ULINT C9, REAL CA, LREAL CB; A2 is our "opaque struct".
-- CIP Safety has no broadcast discovery: `Propose_TUNID` (0x56) /
-  `Apply_TUNID` commission a device already addressed and in
-  `Waiting_for_TUNID`. Generic discovery is EtherNet/IP `List_Identity`
-  (general knowledge, Vol. 2, not verified).
+### CIP notes
+The notes on CIP and CIP Safety are kept in the private repositories that
+use them: PLCTransport's CLAUDE.md (CIP tag messaging) and safeTransport's
+(CIP Safety). Keep them out of this public repository: the ODVA licence
+doesn't allow the specifications to be distributed.
 
 ### iNetTransport on the STM32L432KC
 - An L432 board has one network interface: the W5500, an ESP-AT module or
@@ -585,6 +935,20 @@ Safety Supervisor ≈195+). Vol. 2 (EtherNet/IP) was not available.
   `StorageWeb_test --serve 120` plus `storage/test/files_ui_test.cjs`
   drives `/files.html` in Chromium.
 
+### iNetTransport: UDP responder and NTP server
+- `iUdpResponder` (`iNetTransport/inc`): `respond(from, port, buf, len, cap,
+  nowMs)` answers a request in place, in the driver thread; one reply at most.
+- W5500: `w5500_param_t::responder`/`responderPort` put it on the socket
+  below the service socket (6, or 7 without one); `socketCount()` drops by
+  one. `_udpSock` says which UDP socket the `svc_*` states are on; the reply
+  is sent from `svc_rx_done`, before anything else can reuse `_chunk`. A
+  request waits on the chip while the last reply's SEND is in flight.
+- `NtpServer` (`iNetTransport/sntp`): server mode only (mode 3 in, 4 out,
+  versions 1-4, 48 bytes; control and private modes ignored). `Clock::ntpNow()`
+  read on receive and transmit. Reference behind a sequence counter so
+  `setReference()` may run on another thread. Not synchronised: leap 3,
+  stratum 16, refId INIT.
+
 ## Debugging on hardware
 
 The owner captures with a Saleae logic analyser and sends the CSV
@@ -629,6 +993,12 @@ exports; `tools/saleae/saleae_log.py` turns them into a timeline.
   --pins "0=bus-irq,1=transfer,2=state,3=fault"`. The CSV formats it
   reads are from memory of Saleae's documentation: check them against
   the first real export.
+- `saleae_log.py --rtc-edge --i2c i.csv --digital d.csv --sqw 0 --pps 3`:
+  which SQW edge an RTC's seconds tick on (from fast reads of register 0,
+  each taken at its last START), and the SQW against the PPS.
+- `dbg::setTap(fn, ctx)`: the log's text also handed to fn as poll()
+  takes it (128 byte pieces, not cut at line ends), with or without a
+  UART (`begin(nullptr, port)`): iDisplay's `xLogLines` shows it.
 - Tests: `itransport/test/debug_log_test.cpp` (level 3, with
   `debug_log_off.cpp` at 0) and `tools/saleae/test_saleae_log.py`
   (made-up exports).
@@ -669,6 +1039,8 @@ command-style chips, `mmc56x3`/`lsm303dlhc` for the newest):
   faked (`LoopI2C`); cover absent/wrong chips, stuck and refused
   transfers, stalled measurements, tick rollover, and the `x*` sleep
   times.
+- A period runs start to start: move it on with `nextPeriod(_lastStart,
+  nowMs, period)`, not `_lastStart = nowMs` (which adds each late wake-up).
 - Code must build as C++14 (`-std=gnu++14 -fno-exceptions -fno-rtti`),
   which is what STM32CubeIDE uses, even though CMake asks for C++17.
 
@@ -684,20 +1056,28 @@ cmake -S iDisplay -B build -DSENSOR_FW_HARDWARE=HOST \
       -DITRANSPORT_BUILD_WIRINGPI=OFF -DSENSOR_FW_BUILD_TESTS=ON   # ssd1306_test, gui_test
 cmake -S iRadio -B build -DSENSOR_FW_HARDWARE=HOST \
       -DITRANSPORT_BUILD_WIRINGPI=OFF -DSENSOR_FW_BUILD_TESTS=ON   # davis, rfm95, sx126x, aes_cmac, lorawan, meshcore tests
+cmake -S iCan -B build -DSENSOR_FW_HARDWARE=HOST \
+      -DITRANSPORT_BUILD_WIRINGPI=OFF -DSENSOR_FW_BUILD_TESTS=ON   # mcp2515_test (+ mcp2515_ref_test, bxcan_test, bxcan_defs_test with their dirs)
 ```
 
-Last known results: isensor 27 tests (its 15 drivers plus nmea_parser_test, plus itransport's
-11), iTransport 11, iNetTransport 28 without the optional source
-trees (34 with LWIP_DIR, MBEDTLS_DIR, LITTLEFS_DIR, FATFS_DIR and
+Last known results: isensor 34 tests (its 21 drivers plus nmea_parser_test and
+sea_level_barometer_test, plus itransport's 12; 38 with BME68X_DIR and BMP3_DIR), iTransport 12 (13 with
+FREERTOS_KERNEL_DIR: esp32_cmsis_os2_test), iNetTransport 30 without the optional source
+trees (35 with LWIP_DIR, MBEDTLS_DIR, LITTLEFS_DIR, FATFS_DIR and
 WINC_REF_DIR: 32 before the Zephyr and ESP32 transport tests, not re-run since),
-iDisplay 14 (ssd1306_test,
-hd44780_test, gui_test and itransport's 11), iRadio 25 (davis_test,
+iDisplay 21 (ssd1306_test,
+hd44780_test, gui_test, hmi_test, hmi_gen_test, hmi_render_test, cell_test,
+terminal_test, shell_test and itransport's 12), iRadio 26 (davis_test,
 davis_rfm69_test, xdavis_rfm69_test, davis_sx1276_test,
 xdavis_sx1276_test, aes_cmac_test, rfm95_test,
 lorawan_frame_test, lorawan_mac_test, meshcore_crypto_test,
 meshcore_packet_test, meshcore_node_test, sx126x_test, sx126x_pico_test
-and itransport's 11), all passing,
-at ITRANSPORT_DEBUG 0 and 3. `python3 tools/saleae/test_saleae_log.py`: 5. Each test file also
+and itransport's 12), iCan 13 (mcp2515_test and itransport's 12; 16 with
+MCP2515_REF_DIR, STM32L4_HAL_DIR and STM32L4_CMSIS_DEVICE_DIR:
+mcp2515_ref_test, bxcan_test, bxcan_defs_test), all passing,
+at ITRANSPORT_DEBUG 0 and 3 (2026-10-26, with main's davis_sx1276 merged
+in; on 2026-10-25 iNetTransport's xMqtt_test failed once at level 3 and
+passed every rerun). `python3 tools/saleae/test_saleae_log.py`: 9. Each test file also
 has a one-line `g++` build command in its header.
 
 `SENSOR_FW_HARDWARE` is `STM32` (default; needs `CMSIS_RTOS_INCLUDE_DIR`,
@@ -759,7 +1139,15 @@ STM32L432KC (L4).
 - Link order in an application: MMC56x3/LSM303DLHC library, then
   iSensor, then iTransport. The repo's README.md has the full setup.
 
-## Working with the owner
+## Related repositories: the example projects
+
+cgriffis46/STM32-xSensor-Library (STM32CubeIDE projects: the NUCLEO-L432KC
+sensor bring-up, the GPS clocks, the L476RG CAN example) and
+cgriffis46/ESP32-xSensor-Library (ESP-IDF projects: `esp32s3-sensor-bringup`,
+the L432KC bring-up ported to the ESP32-S3-DevKitC-1 on `hw/esp32`). Each
+project vendors what it uses with its own `sync_from_claude_itransport.sh`,
+which records the commit in `SOURCE.txt`; fix bugs here, then sync.
+
 
 - Develop on a `claude/...` branch, commit, push, then ask before
   opening a pull request. When asked, open it against `main` and merge
@@ -877,6 +1265,26 @@ STM32L432KC (L4).
     timestamp-echoed, authenticated protocol, contactor feedback
     monitoring (`ContactorOutput`) and the protocol over UDP
     (`UdpSafetyLink`).
+36. A BME680/BME688 gas sensor driver (`isensor/bme680`), checked against
+    Bosch's own API run on the same simulated chip.
+37. `SeaLevelBarometer` and `Hygrometer` (the L432 bring-up's barometer
+    figure, to compare with a Davis console and weather.gov), and a
+    BMP390/BMP388 driver (`isensor/bmp390`) checked the same way as the
+    BME680's.
+38. `iCan/`: the `iCan` interface and an MCP2515 driver, checked against
+    the datasheet, three other drivers and a simulated bus; autowp's
+    arduino-mcp2515 run against the same simulation.
+39. `Stm32BxCan`: the STM32's own CAN behind `iCan`, tested by running ST's
+    real HAL CAN driver on the PC over a simulated bxCAN.
+40. The HMI on a serial terminal: `xTerminal`, `xTerminalKeys`,
+    `xDisplayMirror` (panel and terminal together), the debug log's last
+    lines (`dbg::setTap`, `xLogLines`, `xLogScreen`), `xShell` (set by
+    the panel's rules), `xLabel`/`xCell` and `xTagTable`.
+41. The ESP32: `EspIdfI2CTransport` (a worker task per bus on ESP-IDF's
+    `i2c_master`) and CMSIS-RTOS2 on ESP-IDF's FreeRTOS
+    (`EspIdfCmsisOs2.cpp`, tested on FreeRTOS's own kernel), so the `x*`
+    drivers and xGui run unchanged; ESP32-xSensor-Library's ESP32-S3
+    sensor bring-up built on them.
 
 ## Open items
 
@@ -910,6 +1318,16 @@ STM32L432KC (L4).
   against u-blox's own documents. No baud rate change (CFG-PRT /
   CFG-UART1-BAUDRATE), no UBX-NAV-PVT, no other makers' setup commands
   (Quectel).
+- `bme680`: not run against a chip; Bosch's datasheet not read (its
+  API is the reference). Bosch's BSEC (IAQ) is closed source and not used.
+- `bmp390`: not run against a chip; Bosch's datasheet not read (its API
+  is the reference). The reset values in `SimBmp390` and drdy clearing on
+  a data read are general knowledge.
+- `teseo`: not run against a module; `$PSTMSETPAR`'s value format and
+  whether `$PSTMSRR` is needed after a save are unverified (ST's GetPos
+  does it). No fix rate, PPS, dead reckoning, odometer or baud settings.
+- `bno085`: a scaffold only: no SHTP reports (rotation vector, etc.),
+  no commands, no `pBNO085` for Linux.
 - `mtk3339`: not run against a module. No baud rate change (PMTK251),
   no LOCUS logging, standby or firmware query (PMTK605).
 - The STM32CubeIDE projects were checked with arm-none-eabi-gcc using
@@ -919,9 +1337,15 @@ STM32L432KC (L4).
   encapsulation; OPC-UA; a ROS2 altitude publisher from `pBMP280` (RPi5),
   the KR260 zone controller.
 - `iDisplay`: the HD44780 driver covers the I2C backpacks only (not
-  direct GPIO, not the 74HC595/SPI side). No inactivity timeout back to home (post `Home` from an
-  application timer). FeatherM0_Davis_ISS_Ethernet's screens have not
-  been moved onto it.
+  direct GPIO, not the 74HC595/SPI side). FeatherM0_Davis_ISS_Ethernet's screens have not
+  been moved onto it. The terminal has run in PuTTY on a real UART (the
+  L432KC bring-up, see above), but not minicom or screen. The arrow keys
+  there, `xShell`'s commands and `xDisplayMirror` have run only against
+  the test's VT100 model (typing and Backspace at a prompt have run on
+  the board); no JSON description of `xCell` layouts yet. A password with
+  `kCharsetPrintable` needs command glyphs outside ASCII, which only the
+  HD44780 (custom characters) can draw; no Wi-Fi network list screen
+  (no driver scans yet).
 - `iRadio`: not run against an RFM69 or an ISS.
 - `davis_sx1276`: not run against an RFM95 or an ISS; FSK values from
   LoRaMac-node, not Semtech's datasheet. Not checked: the AFC sign
@@ -978,5 +1402,21 @@ STM32L432KC (L4).
   which takes kernel ticks, as the radio loops did; turn them into ticks
   the same way (`RadioOsTicks.h`) before using them under Zephyr's
   CMSIS-RTOS2 (FreeRtosTransport's timeouts are given in ticks already).
+- `mcp2515`: not run against a chip. No acceptance filters, one-shot
+  mode, TX abort, sleep/wake-up or RXnBF pins. How many frames it keeps
+  up with depends on the SPI clock and the thread (the simulation's 10 us a
+  step is a guess). The NUCLEO-L476RG with the SparkFun shield is the
+  first board (5 V logic levels: see above).
+- `Stm32BxCan`: not run on a chip. The simulated bxCAN's register rules are
+  from memory of ST's reference manual (RM0351 not read here); whether the
+  MCR RESET bit also clears TEC/REC is assumed (the simulation says yes).
+  No filters beyond accept-all, FIFO 1, time-triggered mode, sleep/wake-up
+  or CAN2/CAN3 filter splitting; the F1's HAL (a different CAN API in old
+  versions) not checked.
+- ESP32: `EspIdfI2CTransport`, the CMSIS-RTOS2 shim and the ESP32-S3
+  bring-up have not run on a chip; the shim has run on FreeRTOS's kernel on
+  a PC (one core), not ESP-IDF's SMP port, and the bring-up only in QEMU
+  (no I2C there). No ESP32 SPI, `iBlockTransport` or 1-Wire transport yet
+  (the L432KC bring-up's DS18B20 option has no ESP32 counterpart).
 - `iTransport/itransport/REMOVED.txt` is left over from the zip import;
   the files it names are already gone.

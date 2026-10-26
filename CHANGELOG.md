@@ -7,6 +7,53 @@ pull request, newest first.
 
 ## Unreleased
 
+### 2026-10-26
+
+#### Fixed
+- `CHANGELOG.md` and `CLAUDE.md`: main's merge 7536477 (bringing in
+  `davis_sx1276`, which was written on an older checkout) had dropped
+  about 465 changelog lines and 426 CLAUDE.md lines added since: the
+  2026-10-17 to 2026-10-24 entries (`bme680`, `bmp390`, `ds3231`, iCan,
+  `xTerminal`, `xTagTable`, masked text fields, ...) and the matching
+  notes. Restored from b1ba77f with the `davis_sx1276` text added on top,
+  when merging main into pull request
+  [#58](https://github.com/cgriffis46/Claude-iTransport/pull/58). No code
+  was lost.
+
+### 2026-10-25
+
+#### Added
+- ESP32 support for the I2C drivers and the GUI (`iTransport/itransport/hw/esp32`),
+  for the ESP32-S3 bring-up in ESP32-xSensor-Library:
+  - `EspIdfI2CTransport` and `EspIdfI2CBus`: I2C through ESP-IDF's `i2c_master`
+    (checked against v5.3.2). A transport's call only queues the transfer;
+    the bus's worker task runs ESP-IDF's blocking call and ends it with
+    `BusTransport::onTransferComplete()`, which wakes the driver's thread
+    through `FreeRtosTransport` as the STM32's I2C interrupt does. One
+    ESP-IDF device handle per address, made on first use (16 at most).
+    Blocking `probe`/`readRegs`/`write`/`read`/`reset` for a bus scan.
+    `esp32_i2c_test` (95 checks) behind stand-in ESP-IDF headers.
+  - `EspIdfCmsisOs2.cpp`: CMSIS-RTOS2 on ESP-IDF's FreeRTOS (ARM's own
+    `cmsis_os2.h` V2.1.3, Apache-2.0, copied unchanged): kernel ticks,
+    threads, thread flags, delays, mutexes, message queues and timers, so the
+    `x*` drivers, `FreeRtosTransport` and `xGui` run unchanged. Thread flags
+    are read before waiting and cleared only when a wait succeeds. That
+    matters because a FreeRTOS notify-wait blocks while no notification is
+    pending, even with the bits wanted already set. Releasing a plain mutex
+    the caller doesn't hold returns `osErrorResource`; FreeRTOS would assert.
+    `esp32_cmsis_os2_test` (155 checks) runs it on FreeRTOS's own kernel
+    (V10.5.1, as in ESP-IDF v5.3.2) on its POSIX port, including
+    `EspIdfI2CTransport` with a real worker task and two threads sharing
+    the bus. Built when `FREERTOS_KERNEL_DIR` is given. 12 deliberate breaks
+    were tried against the two tests and all were caught.
+  - `EspIdfDebugPort.h`: DebugLog's port (esp_timer ms, a spinlock, GPIO pins).
+
+#### Changed
+- `EspIdfUartTransport::kMaxWrite` is 128 bytes (was 64): DebugLog and
+  iDisplay's `xTerminal` hand a UART up to 128 bytes at a time, and a refused
+  write is retried, so both would have stalled for ever.
+  ([#58](https://github.com/cgriffis46/Claude-iTransport/pull/58))
+
 ### 2026-10-24
 
 #### Added
@@ -27,12 +74,478 @@ pull request, newest first.
     simulated SX1276 in FSK mode (`test/sim/SimDavisSx1276.h`). Not run
     against an RFM95 or an ISS.
 
+- `xTextField::setMask(char)`: a password field. Every character but the
+  one being edited is drawn as the mask, so the value never shows whole;
+  `value()` and the buffer keep the real text. For a Wi-Fi password.
+- `xGuiCore::setIdleHome(refreshes)`: back to the home screen after that
+  many Refresh events in a row with no key or other event between them
+  (the sketch's unused `DisplayTimeout`). Off by default; nothing happens
+  at home. `gui_test` checks both (two deliberate breaks caught).
+  ([#57](https://github.com/cgriffis46/Claude-iTransport/pull/57))
+- `bme680` implements isensor's `Barometer`, `Thermometer`, `Hygrometer`
+  and `Altimeter`, so a `SeaLevelBarometer` can wrap it like the bme280.
+  The getters are const, NAN until the first reading and after a failure,
+  and leave `newData()` alone. The altitude comes from the pressure and a
+  sea-level reference (`setSeaLevelPressure()`, 101325 Pa until set) by
+  the standard atmosphere's formula, as `BMP280Sensor` does. Tested in
+  `bme680_test`, including a `SeaLevelBarometer` around the driver.
+  ([#54](https://github.com/cgriffis46/Claude-iTransport/pull/54))
+- `ds3231` (`isensor/ds3231`): a DS3231 real-time clock driver, non-blocking
+  on `SensorStateMachine`, and a `Thermometer`.
+  - Each period (start to start) it reads all 19 registers, 0x00..0x12, in
+    one transfer: the time, both alarms, control, status, aging and
+    temperature.
+  - Writes are queued and each is one transfer: the time (then OSF
+    cleared), the alarms, status, control, the aging offset, and a
+    temperature conversion (CONV, skipped while BSY) after an aging change.
+  - Control is built from the parameters and the alarms, never read back
+    and modified. A read that finds control or the 32kHz enable changed
+    (a reset without a battery, another master) writes it again and counts
+    it (`reconfigs()`).
+  - OSF set: `timeValid()` false until `setTime()`.
+  - Status writes clear only the flags meant (0 clears, 1 keeps), so an
+    alarm flag set since the last read isn't lost.
+  - Alarms 1 and 2 (`setAlarm()`, `disableAlarm()`, `alarmFired()`): every
+    second (1 only), every minute, second (1 only), minute, hour, date or
+    weekday matches. Flags are polled and cleared; with INTCN the INT/SQW
+    pin goes low for an enabled alarm, and `readNow()` may be called from
+    its interrupt.
+  - The INT/SQW pin as a 1 Hz..8.192 kHz square wave (optionally on
+    battery), and the 32kHz output on or off.
+  - `ds3231_probe_regs()`: a read-only look at 0x0E..0x12 to tell a DS3231
+    from a DS1307 at the same address.
+  - The register map, the alarm masks, the status flag rules, CONV/BSY,
+    the aging step and the reset values are general knowledge (RTClib and
+    Linux's rtc-ds1307.c agree), not yet checked against the datasheet.
+  - `ds3231_test` (90 checks): a simulated chip at register level (time,
+    alarm matching each second, flag rules, conversions, power loss,
+    the pointer wrapping after 0x12) over a bare transport and the real
+    `I2CTransport`. Nine deliberate breaks are caught.
+  ([#53](https://github.com/cgriffis46/Claude-iTransport/pull/53))
+
 #### Changed
 - `xdavis_rfm69` is now `xdavis<davis_rfm69<TTransport>>`: the task layer
   moved, unchanged, into `hw/freertos/inc/xdavis.h` so the SX1276 receiver
   shares it. `xdavis_rfm69<TTransport>` is an alias and is used as before.
 - `test/sim/SimDavis.h`: `Iss::tick()` takes any simulated radio, and
   calls `airSync()` as the sync word goes by.
+- `ds3231` checked against Maxim's DS3231 datasheet (19-5170, Rev 10): the
+  address, the register map and its wrap after 12h, the START latch, the
+  alarm mask table, the control and status bits and power-on values,
+  A1F/A2F (writing 1 leaves them), OSF, CONV/BSY, the aging offset, the
+  temperature format. Corrected: BBSQW keeps only the square wave going on
+  battery (with BBSQW 0 the pin is high impedance there). The simulated
+  chip now follows the datasheet's CONV/BSY timing and power-on day 1.
+  ([#56](https://github.com/cgriffis46/Claude-iTransport/pull/56))
+- CLAUDE.md and iDisplay's README: on the L432KC bring-up in PuTTY, a `> `
+  prompt on the `xCell`'s last row took typing and Backspace (the owner's
+  report). Whether it is `xShell` or the bring-up's own command line wasn't
+  checked; `xShell`'s commands are still tried only in the tests.
+  ([#55](https://github.com/cgriffis46/Claude-iTransport/pull/55))
+- `RtcDate.h` (`isensor/inc`): the date and time (`rtc::rtc_time_t`),
+  weekday, validity, Unix conversions, BCD and the hours register, shared
+  by the RTC drivers. `ds1307_time_t` is now a typedef of it, and
+  `ds1307_weekday()`, `ds1307_valid()`, `ds1307_to_unix()` and
+  `ds1307_from_unix()` keep their names; `ds1307_test` passes unchanged.
+  ([#53](https://github.com/cgriffis46/Claude-iTransport/pull/53))
+
+#### Fixed
+- `ds3231`: a conversion counts as running while BSY or CONV is set, and
+  from the driver's own CONV write until a read shows both clear. The
+  datasheet says CONV stays 1 until the conversion it started ends, while
+  BSY only rises about 2 ms after it, and that CONV can't start a
+  conversion during one. A second aging change made during a conversion
+  used to write CONV into it (so it wasn't applied until the temperature
+  next changed); its conversion now starts once a read shows the first
+  ended. `ds3231_test` (92 checks) has the case; the previous driver fails
+  it.
+  ([#56](https://github.com/cgriffis46/Claude-iTransport/pull/56))
+- `bme680`: periods start to start through `SensorStateMachine::nextPeriod()`,
+  so a thread that wakes late no longer pushes every later measurement back
+  (checked in `bme680_test` with every sleep a tick late: it failed before).
+  ([#54](https://github.com/cgriffis46/Claude-iTransport/pull/54))
+
+### 2026-10-19
+
+#### Fixed
+- Start-to-start periods no longer drift by however late each start is
+  noticed. `SensorStateMachine::nextPeriod()` moves the period's start on by
+  exactly one period, falling back to now when that is a period or more
+  behind (a held thread, a fault) or ahead (a measurement asked for early).
+  The L432KC bring-up's thread adds a tick to every sleep, and its
+  MPL3115A2 measured every 5001 ms (a Saleae capture). Used by `AHT20`,
+  `bmp280`, `HTU21DF`, `lps35hw`, both `lsm303dlhc` halves, `mpl3115a2` and
+  `Si7021` (its periodic start; a requested measurement still restarts the
+  period). `mpl3115a2_test` checks the starts stay on a 5000 ms grid when a
+  tick is added to every sleep (with the old code: 5134, 10135, 15136...).
+  ([#49](https://github.com/cgriffis46/Claude-iTransport/pull/49))
+
+#### Added
+- The HMI on a serial terminal (iDisplay `terminal/`, `idisplay_terminal`):
+  - `xTerminal<COLS, ROWS, LOG_ROWS, LOG_COLS>`: a VT100 terminal (PuTTY,
+    screen, minicom) as a display over any `iTransport`, the panel's size,
+    framed, with an optional log pane. Only changed cells are sent. Two
+    128 byte buffers take turns. A UART that stays busy for 1 s fails the
+    display, which backs off and repaints.
+  - `xTerminalKeys`: arrows, Enter, Backspace/Delete/Esc Esc as Back,
+    Ctrl-L to repaint.
+  - `xDisplayMirror`: one GUI on the panel and the terminal at once.
+  - `xLogLines` and `xLogScreen`: the debug log's last lines on the
+    terminal's pane or a screen, fed by the new `dbg::setTap()`
+    (itransport), which works with or without a UART.
+  - `xShell`: a command line (`help`, `tags`, `get`, `set`, `pin`, `lock`,
+    `log`). `set` only changes the HMI's editable fields, by the panel's
+    rules (limits, whole steps, decimals, PIN levels, lockout, unlock
+    timeout, audit).
+- `xLabel`, `xCell` and `xCellScreen` (iDisplay `hmi/`): readings laid out in
+  C++, a caption, value and unit a row, from variables, functions (isensor's
+  interfaces) or tags.
+- `xTagTable`: the application's variables as an `iTagSource`, with writes
+  refused unless they fit the type exactly.
+- `xHmi::checkPin()`, `pinSet()`, `itemText()`, `fieldAccepts()`,
+  `layout()`, `source()` and `audit()`, so the shell keeps the panel's rules.
+  `formatNumber()` is declared in `xFormat.h` for the labels and
+  the shell; `xHmi::formatNumber()` still works.
+- Tests: `terminal_test` (on a VT100 model), `shell_test` and `cell_test`.
+  ([#51](https://github.com/cgriffis46/Claude-iTransport/pull/51))
+- `mpl3115a2`: both mode (`mpl3115a2_both_mode`) and the altimeter's
+  sea-level reference.
+  - Both mode makes two one-shot measurements each period: the pressure
+    (barometer mode), then the altitude (altimeter mode). The chip is in
+    standby, so ALT is written on its own first, then OST, as Adafruit's
+    library does. Each value is kept from its own measurement.
+  - `setSeaLevelPressure(pa)` sets BAR_IN, in 2 Pa steps, 2..131070 Pa, e.g.
+    to weather.gov's altimeter setting. It is written before the next
+    measurement and again after every reset, which puts the chip's default
+    back: 101326 Pa (29.92 inHg). `seaLevelPressure()` reads it.
+  - `mpl3115a2_test` (60 checks): both mode, BAR_IN rounding, a runtime
+    change, the rewrite after a reset, and the start-to-start period. The
+    mock now reckons the altitude from BAR_IN with the datasheet's formula
+    (from general knowledge). Three deliberate breaks are caught.
+    ([#48](https://github.com/cgriffis46/Claude-iTransport/pull/48))
+
+- `Stm32BxCan` and `xStm32BxCan` (`iCan/hw/stm32`): an STM32's own CAN
+  controller (bxCAN: F1, F2, F4, F7, L4...) through ST's HAL CAN driver, as
+  an `iCan`, so the L432KC and L476RG can be CAN nodes with just a
+  transceiver.
+  - `start()` computes the bit timing from PCLK1 (`bxcan::computeTiming`: the
+    exact bit rate, the sample point nearest the one asked for, 8..25 TQ),
+    then `HAL_CAN_DeInit`/`HAL_CAN_Init`. Every frame goes to FIFO 0, read in
+    the RX interrupt straight into a 32 frame queue. The three TX mailboxes
+    are filled by `main()`, in request order with `inOrder` (TXFP), else by
+    identifier.
+  - ESR is read every 10 ms for TEC, REC and the error state, and the HAL's
+    state is checked. A failed HAL call is a fault, retried every second.
+    Bus-off: automatic recovery (ABOM) off, mailboxes aborted,
+    initialisation mode until `start()` or `autoRestart`.
+  - `Stm32CanItCallbacks.cpp` holds the HAL callbacks, to be compiled into
+    the application.
+  - `bxcan_test` (61 checks, with `-DSTM32L4_HAL_DIR`) runs the driver over
+    ST's real `stm32l4xx_hal_can.c` (v1.13.6), compiled as C++ on the PC
+    against a simulated bxCAN whose registers see every access. It
+    exchanges frames with simulated MCP2515s and with another bxCAN on the
+    shared simulated bus (`test/sim/SimCanBus.h`, split out of
+    `SimMcp2515.h`). 14 deliberate breaks of the driver are caught; one more
+    turned out harmless. `bxcan_defs_test` (with
+    `-DSTM32L4_CMSIS_DEVICE_DIR`) checks the 277 CAN defines copied into the
+    test's stand-in device header against ST's `stm32l476xx.h`.
+  - Compiled as C++14 for the L432 and the L476 against ST's L4 HAL and
+    CMSIS-RTOS2 headers with no warnings: about 2.3 KB of code and 0.9 KB of
+    RAM an instance, plus the HAL's CAN driver. Not run on a chip.
+    ([#47](https://github.com/cgriffis46/Claude-iTransport/pull/47))
+
+- `iCan/`, a new module: `iCan` (`inc/iCan.h`), a CAN controller as the
+  application sees it (classic CAN 2.0B frames with 11 or 29 bit
+  identifiers, remote frames, bit rate and sample point, normal,
+  listen-only and loopback modes, error-active/warning/passive and bus-off,
+  statistics), so an STM32's own bxCAN or FDCAN can be added behind it later.
+- `mcp2515<TTransport>` and `xmcp2515` (CMSIS-RTOS2): the Microchip MCP2515
+  over SPI, on an `iBlockTransport`, non-blocking on `SensorStateMachine`.
+  - Startup: RESET, a presence check (CANCTRL's reset bits, as Linux's probe),
+    the bit timing computed from the crystal (`oscHz`) for an exact bit rate
+    with the sample point asked for, every frame accepted, RXB0 rolling over
+    into RXB1, all read back, then the mode, waited for.
+  - Running: INT (or a poll) reads CANINTF and EFLG in one transfer, each
+    full RX buffer whole, and clears only the flags seen; it reads again
+    until nothing is pending, so an edge-triggered INT is never stuck low.
+    Frames go out of one TX buffer in the order sent, or of all three.
+  - A health check every second reads the mode, TEC and REC: a chip that
+    reset itself is configured again. Bus-off takes the chip off the bus
+    (configuration mode with ABAT) until `start()`, or after
+    `busOffRestartMs` with `autoRestart`; the chip's own recovery after
+    128 x 11 recessive bits is not allowed.
+  - Registers, instructions and timing from Microchip's datasheet DS21801E,
+    checked against Linux's, Zephyr's and arduino-mcp2515's drivers.
+  - `mcp2515_test` (116 checks): simulated MCP2515s (`test/sim/SimMcp2515.h`,
+    byte-level SPI, the datasheet's register rules) on a simulated bus with
+    arbitration, ACK, error counters and bus-off; over a bare transport and
+    the real `SpiBlockTransport`. 14 deliberate breaks of the driver, each
+    caught. `mcp2515_ref_test` (with `-DMCP2515_REF_DIR`) runs autowp's
+    arduino-mcp2515 on the simulated chip, exchanging frames with this
+    driver.
+  - Compiled as C++14 for Cortex-M4F against ST's F4 HAL and CMSIS-RTOS2
+    headers: about 5 KB of code and 1 KB of RAM an instance. Not run on a chip.
+    ([#46](https://github.com/cgriffis46/Claude-iTransport/pull/46))
+
+#### Changed
+- CLAUDE.md and iDisplay's README: `xTerminal` has run in PuTTY on a real
+  UART (the L432KC bring-up), not only against the test's VT100 model: the
+  drawing, the log pane and Ctrl-L. The arrow keys and `xShell` haven't been
+  tried there.
+  ([#52](https://github.com/cgriffis46/Claude-iTransport/pull/52))
+- `mpl3115a2`: the 5 s period runs from the start of one measurement to the
+  start of the next, so the conversion no longer adds to it. On the L432KC
+  bring-up it was 5.11 s (a Saleae capture).
+  ([#48](https://github.com/cgriffis46/Claude-iTransport/pull/48))
+- `mcp251x::computeTiming` picks, of the prescalers that make the bit rate
+  exactly, the one whose sample point is nearest the one asked for, rather
+  than the smallest. The results the tests check are unchanged.
+  ([#47](https://github.com/cgriffis46/Claude-iTransport/pull/47))
+- `AHT20` and `HTU21DF` now take a measurement every period start to start
+  (`aht20_period_ms`, `htu21df_period_ms`, 1 s). They used to wait the
+  period from when the last reading landed, so the conversion and the
+  transfers added to it. On the L432KC board readings came 1106 ms and
+  1111 ms apart; now they are 1000 ms apart.
+  - The first measurement still comes a period after start-up.
+  - A `StartMeasurement()` request still measures at once, and the period
+    then runs from that measurement.
+  - The tests now check that readings are exactly a period apart, including
+    across the tick counter's wrap. The old drivers fail those checks.
+- `lps35hw` (every 1 s) and `Si7021` (every 2 s) now measure start to start
+  as well, in the same way.
+  - Unchanged: the LPS35HW still takes a `startMeasurement()` request no
+    sooner than `lps35hw_forced_ms` after the last reading.
+  - Unchanged: an Si7021 heater change still starts the period over.
+  - Their tests check the spacing the same way, including the LPS35HW
+    measuring on its own at an ODR above 0.
+- `bmp280` (every 1 s) measures start to start too. On the L432KC board its
+  readings came 1211 ms apart; its test now checks them 1 s apart, including
+  across the tick counter's wrap.
+  ([#44](https://github.com/cgriffis46/Claude-iTransport/pull/44))
+- `lsm303dlhc_accel` and `lsm303dlhc_mag` read every `period_ms` start to
+  start. On the L432KC board the magnetometer's readings came 1003 ms apart
+  and the accelerometer's 1005 ms (the accelerometer also waits for a fresh
+  sample). The first reading still comes a period after start-up, and a
+  `startMeasurement()` request still reads at once. The tests check readings
+  exactly 100 ms apart, including across the tick counter's wrap; the old
+  drivers fail those checks.
+  ([#45](https://github.com/cgriffis46/Claude-iTransport/pull/45))
+
+### 2026-10-18
+
+#### Fixed
+- `SHT31` now sends a break before its soft reset at start-up. A chip that
+  kept its power while the MCU reset or was reflashed stays in periodic
+  mode, and then refuses everything but break and fetch. On the L432KC
+  board it refused the soft reset's second byte every 100 ms and never
+  gave a reading.
+  - The break's own answer is ignored, since an idle chip may refuse it.
+  - Three new states (`sht31_init_break_state`,
+    `sht31_wait_init_break_state`, `sht31_init_break_settle_state`) come
+    before `sht31_error_state`, which is now number 40 (it was 37).
+  - `SHT31_test`'s simulated chip now refuses other commands in periodic
+    mode, as the board's did. A new test starts with the chip still in
+    periodic mode (the old driver fails it), and with an idle chip that
+    refuses the break.
+  ([#43](https://github.com/cgriffis46/Claude-iTransport/pull/43))
+
+([#41](https://github.com/cgriffis46/Claude-iTransport/pull/41))
+
+#### Added
+- `isensor/inc/SeaLevelBarometer.h`: any `Barometer`'s station pressure
+  as the altimeter setting, the sea-level "barometer" figure weather
+  services and station consoles show.
+  - NOAA's formula in MADIS's form, from the station pressure and the
+    elevation, and its inverse.
+  - It wraps a barometer it doesn't own, and adds a calibration offset to
+    the station pressure. `calibrateTo()` sets that offset from a
+    reference reading, such as weather.gov's.
+  - `baro::` holds the free functions and the Pa/inHg conversions.
+  - `sea_level_barometer_test` checks it against WeeWX's
+    `StationToAltimeter` and MetPy's `altimeter_to_station_pressure`.
+- `isensor/inc/Hygrometer.h`: a pure interface for relative humidity, %RH.
+- `isensor/bmp390`: a non-blocking driver for Bosch's BMP390 (and the
+  BMP388), a `Barometer` and `Thermometer`, with `xbmp390` for CMSIS-RTOS2.
+  - Forced measurements every `period_ms`, oversampling and IIR filter
+    set at start-up, after a soft reset; Bosch's floating point
+    compensation in doubles.
+  - `bmp390_test` runs it against a simulated chip (absent and wrong
+    chips, a refused reset, stuck and refused transfers, a stalled
+    measurement, tick rollover, the RTOS sleeps).
+  - `bmp390_ref_test` (with `-DBMP3_DIR`) runs Bosch's BMP3 Sensor API
+    v2.0.6 on the same simulated chip for 2000 random cases: temperature
+    identical, pressure within 0.00014 Pa, the same registers written.
+  - Not run on a chip yet.
+
+#### Changed
+- `SHT31` in periodic mode fetches at the rate the chip measures
+  (`fetchPeriodMs()`: 2000 ms at 0.5 mps down to 100 ms at 10 mps). It used
+  to fetch every 2 s whatever the rate, so at 1 mps every other result was
+  skipped (seen on the L432KC board).
+  - A refused fetch (nothing new yet) is tried again a tenth of a period
+    later, instead of a whole period later.
+  - Each refusal lengthens the fetch period by 1 % (at most 6 %), and every
+    32 good fetches in a row shorten it by 0.1 %, so a chip whose clock
+    runs slow is followed.
+  - `SHT31_test`'s simulated chip now measures on its own clock, from the
+    rate command, with an optional skew. The test checks every rate, and a
+    chip 3 % slow and 3 % fast.
+  - `sht31_fetch_period_ms` is gone.
+  ([#42](https://github.com/cgriffis46/Claude-iTransport/pull/42))
+- `bme280` now implements `Barometer`, `Thermometer` and `Hygrometer`, and
+  `SHT31` implements `Thermometer` and `Hygrometer`. The new getters
+  (`getPressure()`, `getTemperature()`, `getHumidity()`) return the latest
+  reading as a float, NAN until the first, and leave `newData()` alone.
+  The existing `Get...()` calls are unchanged.
+
+### 2026-10-17
+
+#### Added
+- Editable fields in the JSON-described HMI (`iDisplay/hmi`):
+  - What can be a field: a `value`, `state` or new `choice` item with an
+    `"edit"`. A value field needs `min`, `max` and `step`; any field may
+    have an operator or engineer `level`.
+  - On the panel: Enter picks a field, Enter edits it (asking for the
+    level's 4 digit PIN first), Up/Down change it, and the full screen
+    asks `Write X?` with No picked. Yes writes through the new
+    `iTagSource::write()`, and the panel says `Written` or `Refused`.
+  - Protection: three wrong PINs lock PIN entry for 60 s. An edit left
+    alone for 30 s is dropped, and an unlock ends 2 min after the last
+    key. Both times can be set in the JSON.
+  - Every write goes to `xHmi::setAudit()`'s callback.
+  - The generator refuses fields that can't work, such as Enter mapped
+    on a screen with fields, a field on the last row, or limits that
+    aren't whole steps.
+  - The preview runs the same editing (in JavaScript) with the JSON's
+    `samplePins`. It never writes to the device.
+  - The example gains a settings screen.
+  - Tests: `hmi_test`'s editing checks, and `hmi_render_test` comparing
+    the page with the device for 2400 screens and 600 random key
+    scripts. `xHmi` is now about 4.8 KB of code and 332 bytes of RAM
+    (Cortex-M4).
+  ([#50](https://github.com/cgriffis46/Claude-iTransport/pull/50))
+- An HMI described in JSON, in `iDisplay/hmi`. Only display screens in this first version:
+  - `hmi/tools/hmi_gen.py` (Python, stdlib only) checks the JSON strictly
+    and writes const `xHmiLayout` tables (kept in flash) plus a preview
+    page.
+  - `xHmi` is an `xScreen` that draws the current screen with values read
+    by name through an `iTagSource`, and moves between screens on key
+    presses.
+  - Items: fixed text, numbers (width, decimals, unit, alignment), on/off
+    states and times.
+  - The same JSON runs on an HD44780 character LCD or an SSD1306.
+  - The generator rejects items that run off the display or overlap, keys
+    that lead nowhere, characters the LCD can't show, more than 64 tags,
+    and unknown keys.
+  - `<name>_preview.html` embeds the JSON and draws the display dot by dot
+    with the real 5x7 font. It has clickable and keyboard keys, editable
+    sample values, and a Live mode that reads the device's
+    `GET /api/tags?names=` (PLCTransport) when the page is served by it.
+  - `idisplay_add_hmi()` runs the generator from CMake.
+  - Example: `hmi/examples/plant.json`, three screens on a 20x4 LCD.
+  - Tests:
+    - `hmi_test`: the example cell by cell, formatting, missing tags, keys
+      through `xGui`.
+    - `hmi_render_test`: the page's drawing against the device's, for 900
+      screens.
+    - `hmi_gen_test`: the generator.
+    - `hmi/test/hmi_preview_ui_test.cjs`: the page in headless Chromium.
+  ([#40](https://github.com/cgriffis46/Claude-iTransport/pull/40))
+- `xGuiTicker` (iDisplay `hw/freertos`): a periodic CMSIS-RTOS2 timer that
+  posts `Refresh` to the GUI, for screens whose values nobody announces
+  ([#40](https://github.com/cgriffis46/Claude-iTransport/pull/40)).
+
+### 2026-10-13
+
+#### Added
+- A Bosch BME680 gas, pressure, temperature and humidity sensor driver,
+  `isensor/bme680`: `bme680<TTransport>` on `SensorStateMachine` (and
+  `xbme680` for CMSIS-RTOS2), non-blocking over any `ISensorTransport`, on
+  I2C or 4-wire SPI (the driver switches the chip's SPI register pages).
+  Forced mode with heater set-point 0 (temperature up to 400 C, 1 to
+  4032 ms); the BME688 works too in that mode (its variant is read and its
+  gas formula used). Gas resistance only when the chip flags it valid and
+  the heater stable. Registers, calibration and the integer compensation
+  from Bosch's BME68x Sensor API v4.4.8, with three changes: no shifts of
+  negative values, the pressure's cubic term in 64 bits (Bosch's integer
+  build overflows there and reads 2048 Pa low from about 107 kPa), and the
+  BME688's gas resistance in 64 bits (no 100 ohm steps). Tested in
+  `bme680_test` (a simulated chip behind a bare transport and the real
+  `I2CTransport` and `SPITransport`) and, with `-DBME68X_DIR`, in
+  `bme680_ref_int_test`/`bme680_ref_float_test`, which run Bosch's API and
+  the driver against the same simulated chip for 2000 random calibrations,
+  readings and settings. Not run on a chip
+  ([#38](https://github.com/cgriffis46/Claude-iTransport/pull/38)).
+
+#### Changed
+- `isensor/bno085`: the BNO085's `xBNO085` (UART bytes into a FreeRTOS
+  stream buffer, SHTP frames cut on 0x7E with 0x7D escapes and queued),
+  moved here from cgriffis46/safeTransport, where it didn't belong. Code
+  unchanged. New: its CMake target (`bno085_sensor`, built with
+  `FREERTOS_INCLUDE_DIRS`) and `xbno085_test` (23 checks: framing,
+  escapes, noise, oversize frames, a full queue and stream buffer, the
+  framer task) on a FreeRTOS stand-in. Compiled as C++14 for Cortex-M4F
+  against FreeRTOS 10.3.1's headers. Still a scaffold: no report parsing
+  ([#39](https://github.com/cgriffis46/Claude-iTransport/pull/39)).
+
+### 2026-10-12
+
+#### Added
+- A driver for ST's Teseo GNSS modules, `isensor/teseo`: `teseo<TTransport>`
+  on any `iTransport` UART (and `xteseo` for CMSIS-RTOS2), for the
+  Teseo-VIC3DA on ST's X-NUCLEO-GNSS2A1 board and the Teseo-LIV3F. NMEA
+  through the shared `NmeaParser`; setup through ST's `$PSTM` commands
+  (`Pstm.h`): the firmware version, then NMEA message list 0 read back
+  (`$PSTMGETPAR,1201`/`1228`) and written only if it differs
+  (`$PSTMCFGMSGL`, `$PSTMSAVEPAR`, `$PSTMSRR`, read back again), at most one
+  save to the module's flash per attach. Commands and replies from ST's
+  X-CUBE-GNSS1 package. Tested in `teseo_test` (87 checks, a simulated module
+  with flash and RAM settings, reboots, refusals and lost replies). Not run
+  on a module ([#37](https://github.com/cgriffis46/Claude-iTransport/pull/37)).
+- `tools/saleae/saleae_log.py --rtc-edge`: from a Saleae capture of an RTC's
+  SQW, its I2C bus and a GPS PPS while the seconds register is read quickly,
+  finds which SQW edge the seconds tick on and how long after it (each tick
+  bracketed by two reads, the brackets put against the nearest falling and
+  rising edges and intersected), and the SQW's offset and drift against the
+  PPS. Reads Logic 2 and Logic 1 I2C exports (7- or 8-bit addresses). Tested
+  on made-up captures in `test_saleae_log.py`; the export formats are from
+  memory of Saleae's documentation, to be checked against a real one
+  ([#35](https://github.com/cgriffis46/Claude-iTransport/pull/35)).
+- A DS1307 real-time clock driver, `isensor/ds1307`: `ds1307<TTransport>`
+  on `SensorStateMachine` (and `xds1307` for CMSIS-RTOS2), non-blocking
+  over any `ISensorTransport`, so it shares an I2C bus and its mutex with
+  the other drivers. Reads the time once per `period_ms` in one transfer,
+  `setTime()` in one write with read-back, `running()` (CH bit), the
+  SQW/OUT pin, 12 hour mode read, date helpers to and from Unix time, and
+  the 56 bytes of battery-backed RAM (`readRam()`/`getRam()`, `writeRam()`
+  up to 32 bytes, each with a status). Tested in `ds1307_test` (a simulated chip behind a bare transport and
+  the real `I2CTransport`) ([#34](https://github.com/cgriffis46/Claude-iTransport/pull/34)).
+- A UDP responder in the W5500 driver: with `w5500_param_t::responder` and
+  `responderPort` set, the socket below the service socket (6; 7 without
+  it) is a UDP server on that port. Each request is handed to an
+  `iUdpResponder` (`iNetTransport/inc/iUdpResponder.h`) in the driver thread
+  as it is read, and the reply it writes in place is sent straight back to
+  the request's source. The interface gets one socket fewer. The service
+  socket's UDP states now take the socket they work on, so both share them.
+  `w5500_stats_t` counts `udpRequests` and `udpReplies`. Tested in
+  `W5500_test` (replies to each source in order, silent and oversized
+  requests, DNS and TCP alongside, recovery after a bus failure, without
+  the service socket, and not usable without buffers or a responder) ([#34](https://github.com/cgriffis46/Claude-iTransport/pull/34)).
+- `NtpServer` in `iNetTransport/sntp`: a small NTP server (RFC 5905 server
+  mode) as pure logic and an `iUdpResponder`. It reads the time from a
+  `Clock` (an NTP timestamp, read on receive and again on transmit) and
+  reports stratum, reference ID, reference time and a root dispersion that
+  grows by the clock's drift since it was set (`setReference()`), or "not
+  synchronised" until then. Only client-mode requests of versions 1 to 4
+  are answered, so it can't be used to amplify. Tested in `NtpServer_test`,
+  with the repository's `SntpClient` as the client ([#34](https://github.com/cgriffis46/Claude-iTransport/pull/34)).
+
+#### Removed
+- The "CIP facts" section of `CLAUDE.md` (notes taken from ODVA's CIP
+  and CIP Safety specifications). It stays in the private PLCTransport and
+  safeTransport repositories; this public one now only points there. Older
+  versions of the file are still in this repository's history
+  ([#36](https://github.com/cgriffis46/Claude-iTransport/pull/36)).
 
 ### 2026-10-11
 

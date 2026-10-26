@@ -53,8 +53,8 @@ static void testWrite() {
     u.begin();
     const uint8_t f[5] = {1, 2, 3, 4, 5};
     CHECK(!u.write(f, 0));
-    uint8_t big[65] = {0};
-    CHECK(!u.write(big, 65) && u.write(big, 64));           // kMaxWrite
+    uint8_t big[129] = {0};
+    CHECK(!u.write(big, 129) && u.write(big, 128));         // kMaxWrite
     CHECK(u.write(f, 5) && u.write(f, 3) && u.write(f, 1));
     CHECK(!u.write(f, 2) && u.droppedWrites() == 1);        // the queue holds 4
     for (TickType_t w : simRtos().sendWaits) CHECK(w == 0);  // never waits
@@ -62,14 +62,14 @@ static void testWrite() {
     CHECK(u.pumpTx(0) && u.pumpTx(0) && u.pumpTx(0) && u.pumpTx(0));
     CHECK(!u.pumpTx(0));                                     // nothing left
     const std::vector<uint8_t>& tx = simUart().port[UART_NUM_1].txData;
-    CHECK(tx.size() == 64 + 5 + 3 + 1);
-    CHECK(tx[64] == 1 && tx[68] == 5 && tx[69] == 1 && tx[71] == 3 && tx[72] == 1);
+    CHECK(tx.size() == 128 + 5 + 3 + 1);
+    CHECK(tx[128] == 1 && tx[132] == 5 && tx[133] == 1 && tx[135] == 3 && tx[136] == 1);
     // The caller's buffer can change as soon as write() returns: copied.
     uint8_t g[2] = {7, 8};
     CHECK(u.write(g, 2));
     g[0] = 9;
     u.pumpTx(0);
-    CHECK(simUart().port[UART_NUM_1].txData[73] == 7);
+    CHECK(simUart().port[UART_NUM_1].txData[137] == 7);
     // The driver sending less is counted.
     simUart().port[UART_NUM_1].shortWrite = true;
     u.write(f, 5);

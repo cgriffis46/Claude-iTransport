@@ -512,6 +512,19 @@ if(SENSOR_FW_BUILD_TESTS)
     target_link_libraries(esp32_onewire_test PRIVATE sensor_transport)
     add_test(NAME esp32_onewire_test COMMAND esp32_onewire_test)
 
+    # The real EspIdfAdcScanner behind the same stand-ins (sim/esp_adc: a
+    # DMA that hands out queued frames, a calibration with a known line).
+    add_executable(esp32_adc_test
+        test/esp32/esp32_adc_test.cpp
+        hw/esp32/src/EspIdfAdcScanner.cpp
+    )
+    target_include_directories(esp32_adc_test PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/test/esp32/sim
+        ${CMAKE_CURRENT_SOURCE_DIR}/hw/esp32/inc
+    )
+    target_link_libraries(esp32_adc_test PRIVATE sensor_transport)
+    add_test(NAME esp32_adc_test COMMAND esp32_adc_test)
+
     # The CMSIS-RTOS2 shim on FreeRTOS's own kernel (its POSIX port), and
     # EspIdfI2CTransport on the shim with a real worker task. Needs a
     # FreeRTOS-Kernel checkout, V10.5.1 as in ESP-IDF v5.3.2:

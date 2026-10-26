@@ -15,6 +15,8 @@ typedef unsigned long UBaseType_t;
 #define pdFALSE  0
 #define pdPASS   1
 #define portMAX_DELAY 0xFFFFFFFFu
+// CONFIG_FREERTOS_HZ, as an application running the drivers sets it.
+#define configTICK_RATE_HZ 1000
 
 typedef void (*TaskFunction_t)(void*);
 typedef void* TaskHandle_t;
@@ -40,6 +42,7 @@ struct SimRtos {
     bool                    failTaskCreate = false;
     bool                    failQueueCreate = false;
     std::vector<TickType_t> sendWaits;      // what each xQueueSend was willing to wait
+    TickType_t              ticks = 0;      // xTaskGetTickCount(); tests move it on
     void reset() { for (SimQueue* q : queues) delete q; *this = SimRtos(); }
 };
 inline SimRtos& simRtos() { static SimRtos s; return s; }

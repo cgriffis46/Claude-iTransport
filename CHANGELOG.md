@@ -9,7 +9,79 @@ pull request, newest first.
 
 ### 2026-10-26
 
+#### Added
+- `EspIdfOneWireBus` / `EspIdfOneWireTransport` (`iTransport/itransport/hw/esp32`):
+  1-Wire on an ESP32 UART, so `ds18b20` (and `xds18b20`) run on an ESP32.
+  `OneWireUartTransport`'s slots (Maxim AN214) are sent and heard back by a
+  worker task, as `EspIdfI2CBus` runs I2C: ESP-IDF's UART driver has no
+  "sent" or "n received" callbacks. The thread that issued an operation
+  waits on `FreeRtosTransport`'s flag; a short echo is reported as an error
+  and the input is flushed. Two pins (ESP-IDF v5.3.2's `uart_set_pin()`
+  makes RX an input): TX made open drain *before* `uart_set_pin()`, since
+  `gpio_set_direction()` routes the pin back to plain GPIO output (read from
+  ESP-IDF's gpio.c and uart.c). Constructor shape as
+  `Stm32HalOneWireTransport`: (bus, mutex).
+  - `esp32_onewire_test` (55 checks; three deliberate breaks caught: set-up
+    order, the flushes, a short echo accepted) on a simulated line with a
+    DS18B20 (`test/esp32/SimOneWireLine.h`), and `ds18b20_esp32_test` (13)
+    running the real driver end to end over it.
+  - The stand-ins gained `driver/gpio.h`, `uart_set_baudrate()`,
+    `uart_flush_input()` and a line hook on a UART port.
+  - Not run on a chip; not compiled with ESP-IDF's toolchain here. ([#59](https://github.com/cgriffis46/Claude-iTransport/pull/59))
+
+- `iAnalogInput` (`iTransport/itransport/inc`): an analog input as a driver
+  sees it, the latest averaged millivolts with their time and sample count;
+  `read()` never waits.
+- `EspIdfAdcScanner` (`hw/esp32`): ADC1 channels sampled by the ADC's DMA
+  (ESP-IDF's continuous mode, checked against v5.3.2), averaged per window
+  and calibrated per channel (curve fitting), each an `iAnalogInput`. Not
+  `adc_oneshot_read()`, which in v5.3.2 waits for the conversion in a loop
+  inside a critical section. The pattern keeps the S3's 4 bit channel
+  (ESP-IDF's example masks it to 3 bits, which would turn channels 8 and 9
+  into 0 and 1). Published with a seqlock. `esp32_adc_test` (34 checks; two
+  breaks caught) behind new stand-ins `sim/esp_adc/`.
+- `isensor/analog`: `analog::PhProbe` (two-point calibration in buffers,
+  Nernst slope by absolute temperature, pivoting on pH 7) and
+  `analog::EcProbe` (zero point and one standard, EC brought to 25 C with
+  alpha 0.02, TDS on the 500 or 700 scale), both over an `iAnalogInput`,
+  board-independent, NAN when uncalibrated, stale, invalid or out of range.
+  The electrochemistry is general knowledge, not a probe maker's datasheet.
+  `analog_probe_test` (38 checks). ([#59](https://github.com/cgriffis46/Claude-iTransport/pull/59))
+
+- `xgzp6857d<TTransport>` (`isensor/xgzp6857d`): CFSensor's XGZP6857D (and
+  the XGZP68xxD family) gauge pressure sensor on I2C (0x6D). Reads 0xA5 once
+  as a check, then each period (start to start) writes 0x0A to 0x30 (Sco and
+  a combined conversion), polls until Sco clears (40 ms at most) and reads
+  0x06..0x0A: Pa = signed 24 bit count / K (K from the part's range: 512 for
+  0-10 kPa), C = signed 16 bit count / 256. `xxgzp6857d` sleeps with
+  osDelay. From ESPHome's and Zephyr's drivers, which agree; CFSensor's
+  datasheet couldn't be downloaded here. The oversampling register is left
+  at the factory setting. `xgzp6857d_test` (37 checks over a bare transport
+  and the real I2CTransport; four breaks caught). Not run on a chip. ([#59](https://github.com/cgriffis46/Claude-iTransport/pull/59))
+
+- `writeTagsJson()` (`iDisplay/hmi`, `xTagJson.h`): the answer to
+  `GET /api/tags?names=...` that the HMI preview page's Live mode reads,
+  from any `iTagSource` (an `xTagTable` of the application's variables, so a
+  device without PLCTransport can serve the page itself). Numbers to 6
+  significant digits without printf (through `formatNumber`), booleans,
+  `null` for NaN/infinity or a failed read (the page shows `--`), `"error"`
+  for an unknown name (listed as not on the device), names percent-decoded
+  and JSON-escaped, 64 names and 64 bytes a name at most, 0 rather than a
+  cut-off answer when the buffer is too small. No iNetTransport dependency.
+  `tag_json_test` (26 checks) and `tag_json_page_test` (node: the answer
+  parsed by the page's own `hmi_render.js`). ([#59](https://github.com/cgriffis46/Claude-iTransport/pull/59))
+
+#### Changed
+- The HMI preview page (`hmi_gen.py`'s `preview_template.html`) opens in
+  Live mode when its address ends in `#live`, so a device serving it (and
+  redirecting `/` to it) shows its own values at once, never the JSON's
+  made-up samples. Without `#live` it opens on the samples, as before.
+  `hmi_preview_ui_test.cjs` checks it in Chromium (a break caught). ([#59](https://github.com/cgriffis46/Claude-iTransport/pull/59))
+
 #### Fixed
+- `ds18b20`: a failure (no presence, a bus fault, a bad CRC) now sets the
+  reading to NAN (`onFail()`), as every driver's should; before, an
+  unplugged or shorted probe kept reporting its last temperature. ([#59](https://github.com/cgriffis46/Claude-iTransport/pull/59))
 - `CHANGELOG.md` and `CLAUDE.md`: main's merge 7536477 (bringing in
   `davis_sx1276`, which was written on an older checkout) had dropped
   about 465 changelog lines and 426 CLAUDE.md lines added since: the

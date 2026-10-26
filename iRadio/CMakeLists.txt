@@ -7,12 +7,16 @@
 #                       pure logic
 #                       davis_rfm69: the receiver, a class template over its
 #                       transport (header only, inc/davis_rfm69.h)
-#   hw/freertos/        xdavis_rfm69: the receiver in its own FreeRTOS task,
+#                       davis_sx1276: the same receiver on an RFM95W / SX1276
+#                       in FSK mode (header only, inc/davis_sx1276.h)
+#   hw/freertos/        xdavis.h: a receiver in its own FreeRTOS task,
 #                       with a packet queue, a log stream buffer and DIO0
-#                       wake-up (header only)
+#                       (and DIO2) wake-up; xdavis_rfm69 and xdavis_sx1276
+#                       (header only)
 #   rfm95/              rfm95: the HopeRF RFM95W / Semtech SX1276 LoRa radio,
 #                       a class template over its transport (header only),
-#                       xrfm95 (CMSIS-RTOS2), SX1276Regs.h and LoRaPhy.h
+#                       xrfm95 (CMSIS-RTOS2), SX1276Regs.h and LoRaPhy.h;
+#                       SX1276FskRegs.h (FSK mode, for davis_sx1276)
 #   sx126x/             sx126x: the Semtech SX1262 / SX1268 LoRa radio over an
 #                       iBlockTransport (header only), xsx126x (CMSIS-RTOS2),
 #                       SX126xCmds.h
@@ -64,7 +68,7 @@ endif()
 
 # FreeRTOS headers for hw/freertos (FreeRTOS.h, task.h, queue.h,
 # stream_buffer.h and the port's portmacro.h).
-set(FREERTOS_INCLUDE_DIRS "" CACHE STRING "FreeRTOS include directories, for xdavis_rfm69.h")
+set(FREERTOS_INCLUDE_DIRS "" CACHE STRING "FreeRTOS include directories, for xdavis.h")
 
 set(IRADIO_LIB_DIR ${CMAKE_CURRENT_SOURCE_DIR}/lib)
 
@@ -96,6 +100,13 @@ if(NOT FREERTOS_INCLUDE_DIRS STREQUAL "")
     target_include_directories(xdavis_rfm69 INTERFACE ${FREERTOS_INCLUDE_DIRS})
 endif()
 target_link_libraries(xdavis_rfm69 INTERFACE davis_rfm69)
+
+# --- davis_sx1276 / xdavis_sx1276 (header only) ---------------------------------
+add_library(davis_sx1276 INTERFACE)
+target_include_directories(davis_sx1276 INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/rfm95/inc)
+target_link_libraries(davis_sx1276 INTERFACE davis_rfm69)
+add_library(xdavis_sx1276 INTERFACE)
+target_link_libraries(xdavis_sx1276 INTERFACE xdavis_rfm69 davis_sx1276)
 
 # --- rfm95 (header only) --------------------------------------------------------
 add_library(rfm95 INTERFACE)
@@ -173,6 +184,20 @@ if(SENSOR_FW_BUILD_TESTS)
     )
     target_link_libraries(xdavis_rfm69_test PRIVATE davis_rfm69)
     add_test(NAME xdavis_rfm69_test COMMAND xdavis_rfm69_test)
+
+    add_executable(davis_sx1276_test test/davis_sx1276_test.cpp)
+    target_include_directories(davis_sx1276_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/test/sim)
+    target_link_libraries(davis_sx1276_test PRIVATE davis_sx1276)
+    add_test(NAME davis_sx1276_test COMMAND davis_sx1276_test)
+
+    add_executable(xdavis_sx1276_test test/xdavis_sx1276_test.cpp)
+    target_include_directories(xdavis_sx1276_test PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/test/sim
+        ${CMAKE_CURRENT_SOURCE_DIR}/test/stub
+        ${CMAKE_CURRENT_SOURCE_DIR}/hw/freertos/inc
+    )
+    target_link_libraries(xdavis_sx1276_test PRIVATE davis_sx1276)
+    add_test(NAME xdavis_sx1276_test COMMAND xdavis_sx1276_test)
 
     add_executable(aes_cmac_test test/aes_cmac_test.cpp)
     target_link_libraries(aes_cmac_test PRIVATE radio_crypto)

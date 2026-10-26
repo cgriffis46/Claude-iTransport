@@ -7,6 +7,19 @@ pull request, newest first.
 
 ## Unreleased
 
+### 2026-10-26
+
+#### Fixed
+- `CHANGELOG.md` and `CLAUDE.md`: main's merge 7536477 (bringing in
+  `davis_sx1276`, which was written on an older checkout) had dropped
+  about 465 changelog lines and 426 CLAUDE.md lines added since: the
+  2026-10-17 to 2026-10-24 entries (`bme680`, `bmp390`, `ds3231`, iCan,
+  `xTerminal`, `xTagTable`, masked text fields, ...) and the matching
+  notes. Restored from b1ba77f with the `davis_sx1276` text added on top,
+  when merging main into pull request
+  [#58](https://github.com/cgriffis46/Claude-iTransport/pull/58). No code
+  was lost.
+
 ### 2026-10-25
 
 #### Added
@@ -44,6 +57,23 @@ pull request, newest first.
 ### 2026-10-24
 
 #### Added
+- `davis_sx1276<TTransport>` (iRadio `davis/`): the Davis ISS receiver on an
+  RFM95W (SX1276) in FSK mode, with `xdavis_sx1276` for FreeRTOS.
+  - The same schedule, settings, packets, stats and clock handling as
+    `davis_rfm69`; `davis_sx1276_param_t` adds `dio2_interrupt`.
+  - Startup puts the chip to sleep before FSK (LongRangeMode only changes
+    in sleep), clears LowFrequencyModeOn, calibrates the image (RX chain)
+    in the band, and reads the mode and sync word back. `setBand()`
+    calibrates again.
+  - RSSI and the AFC correction are read at SyncAddress (DIO2, or
+    polled), while the packet is on the air; `stats().rssi_late` counts
+    packets where that was missed.
+  - `SX1276FskRegs.h`: the FSK registers used, from Semtech's
+    LoRaMac-node.
+  - Tested in `davis_sx1276_test` and `xdavis_sx1276_test` against a new
+    simulated SX1276 in FSK mode (`test/sim/SimDavisSx1276.h`). Not run
+    against an RFM95 or an ISS.
+
 - `xTextField::setMask(char)`: a password field. Every character but the
   one being edited is drawn as the mask, so the value never shows whole;
   `value()` and the buffer keep the real text. For a Wi-Fi password.
@@ -94,6 +124,11 @@ pull request, newest first.
   ([#53](https://github.com/cgriffis46/Claude-iTransport/pull/53))
 
 #### Changed
+- `xdavis_rfm69` is now `xdavis<davis_rfm69<TTransport>>`: the task layer
+  moved, unchanged, into `hw/freertos/inc/xdavis.h` so the SX1276 receiver
+  shares it. `xdavis_rfm69<TTransport>` is an alias and is used as before.
+- `test/sim/SimDavis.h`: `Iss::tick()` takes any simulated radio, and
+  calls `airSync()` as the sync word goes by.
 - `ds3231` checked against Maxim's DS3231 datasheet (19-5170, Rev 10): the
   address, the register map and its wrap after 12h, the START latch, the
   alarm mask table, the control and status bits and power-on values,

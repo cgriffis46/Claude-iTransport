@@ -18,3 +18,18 @@ bool WebPassword::verify(const WebUser& user, const char* password, void*) {
     std::memset(h, 0, sizeof h);
     return d == 0;
 }
+
+bool WebPassword::makeUser(const char* name, WebRole role, const char* password, uint32_t iterations,
+                           WebAuth::RandomFn random, void* randomCtx, WebUser& out) {
+    std::memset(&out, 0, sizeof out);
+    if (name == nullptr || name[0] == 0 || password == nullptr || password[0] == 0 || random == nullptr) return false;
+    if (!random(out.salt, sizeof out.salt, randomCtx)) return false;
+    if (!hash(password, out.salt, sizeof out.salt, iterations, out.hash)) {
+        std::memset(&out, 0, sizeof out);
+        return false;
+    }
+    out.name = name;
+    out.role = role;
+    out.iterations = iterations;
+    return true;
+}

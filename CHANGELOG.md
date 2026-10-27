@@ -10,6 +10,9 @@ pull request, newest first.
 ### 2026-10-27
 
 #### Changed
+- `WebAuth`: `Config::users` is now copied at construction, and a table
+  breaking a rule (a name empty, over `kMaxName` or given twice, a role of
+  None) gives no users rather than some of them. ([#62](https://github.com/cgriffis46/Claude-iTransport/pull/62))
 - `iWeather/rain`: Weather Underground's upload fields checked against
   openHAB's `wundergroundupdatereceiver` (which cites WU's PWS Upload
   Protocol page) and pywws: `rainin` is rain over the past hour,
@@ -20,6 +23,79 @@ pull request, newest first.
   ([#61](https://github.com/cgriffis46/Claude-iTransport/pull/61))
 
 #### Added
+- A secure captive portal's parts for a Wi-Fi device (first user: the
+  hydroponics bucket's ESP32-S3) ([#62](https://github.com/cgriffis46/Claude-iTransport/pull/62)):
+  - `CaptiveDns` (`iNetTransport/dns`): the portal's DNS server as an
+    `iUdpResponder`. Every A (or ANY) query of class IN is answered with
+    the portal's address. Other types get "no data", other opcodes
+    NOTIMP, and anything but one question FORMERR. Responses, short
+    datagrams and unreadable names (compression pointers, labels over 63,
+    names over 255) get nothing. EDNS records are dropped, and the
+    reply is at most 16 bytes longer than the query. `CaptiveDns_test`
+    (47 checks; 8 deliberate breaks caught) uses hand-made queries, this
+    repository's `DnsClient`, and glibc's resolver (`res_nquery`,
+    `ns_parserr`) over a socket.
+  - `SocketUdpServer` (`iNetTransport/sockets`): any `iUdpResponder` on a
+    bound UDP socket of lwIP or the OS. `pump(timeoutMs)` waits with
+    select(), never spinning. `SocketUdpServer_test`, and `Lwip_test`
+    runs `CaptiveDns` through it on lwIP 2.2.1, resolving names through
+    `SocketNetDevice`'s DNS client. `NetSockets.h` gained `selectWait()`.
+  - `CaptiveRedirect` (`http/HttpRedirect.h`): port 80 of the portal.
+    While active, a Host that isn't the device's own gets a 302 to the
+    portal page, uncached. These are the probes of Android, Apple,
+    Windows, Firefox and GNOME, or any page. The device's own host (an
+    IPv4 address, `.local`, the names given) goes to HTTPS as with
+    `HttpsRedirect`. `CaptiveRedirect_test` (6 breaks caught).
+  - `WifiProvisioner` (`iNetTransport/provision`, pure logic): when the
+    setup AP runs.
+    - With no credentials it runs, untimed.
+    - Otherwise it opens only through a gesture: BOOT pressed within
+      10 s of power-up and held 5 s, for a 10 min window. The window is
+      extended while a client is on it, up to 30 min. Holding BOOT at
+      reset can't be the gesture: it is GPIO0, a strapping pin.
+    - Held to 15 s, BOOT asks for a factory reset.
+    - Credentials saved on the AP keep it up until 10 min after the
+      station has its address.
+    - It never reopens because the station is failing.
+    - `provision::makePassword()` makes the AP's password: 12 characters
+      from 56 with no look-alikes, uniform, about 70 bits.
+    - `WifiProvisioner_test` (9 breaks caught).
+  - `EspIdfWifi` and `EspIdfSettings` (`iNetTransport/hw/esp32`):
+    - `EspIdfWifi` applies the provisioner's modes to ESP-IDF's Wi-Fi
+      (v5.3.2): the AP on WPA2-PSK; the station on WPA2 or better (open
+      only without a password), retried every 5 s from an esp_timer.
+      The AP's password can be given after `begin()` (`setApPassword()`):
+      a device that makes its own wants the radio running first, since
+      ESP-IDF's RNG is truly random only then.
+    - Its events go to a callback, and it is `SocketNetDevice`'s
+      platform. While the AP is up, the address reported stays the AP's,
+      because an address change drops every socket.
+    - `EspIdfSettings` is NVS: blobs and strings, each committed.
+    - `esp32_wifi_test` (8 breaks caught) runs both behind stand-in
+      ESP-IDF headers (`test/esp32/sim`) over a simulated radio.
+  - `DeviceCert` (`tls/`): a device's own ECDSA P-256 key and
+    self-signed certificate, made at first start:
+    - X.509 v3, CA:FALSE, digitalSignature, serverAuth.
+    - subjectAltName DNS names and IPv4 addresses, in the order given.
+    - A 16 byte random serial, valid 2025 to 2049.
+    - Its inputs are checked, dates included.
+    - `DeviceCert_test` reads it back with `openssl x509`, `pkey` and
+      `verify`, and with mbedTLS. `Tls_test` serves HTTPS with one to curl
+      (by IP and by name) and to openssl s_client.
+    - `inet_mbedtls_config.h` gained the four write modules it needs
+      (ESP-IDF's default configuration has them).
+  - `WebAuth::setUsers()`, `userCount()`, `hasUsers()`, `endSessions()` and
+    `WebPassword::makeUser()`: users changed at run time (stored on the
+    device, a first admin from a setup page).
+    - WebAuth keeps its own copy of the table, and `setUsers()` ends every
+      session and clears lockouts.
+    - A login whose password was being checked while the users changed is
+      refused.
+    - With no users, logins answer 503 "not set up".
+    - `WebAuth_test` (8 breaks caught; TSan clean) and `Tls_test`
+      (`makeUser()` entries logging in over HTTPS).
+  - Not run on an ESP32, nor compiled with ESP-IDF's toolchain (its install
+    wasn't allowed here).
 - `iWeather/` (a new module) with `rain/`: firmware logic for Claude-WX's 8"
   tipping-bucket rain gauge (0.01" a tip), for an STM32L432KC node on FreeRTOS
   with an external RTC, SPI NOR + LittleFS and MeshCore over an SX1262.

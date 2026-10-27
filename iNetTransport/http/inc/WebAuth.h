@@ -47,6 +47,15 @@ struct WebUser {
 // Thread-safe through Config::lock: the server calls it from each
 // client's thread. The password check (slow by design) runs outside the
 // lock.
+//
+// Users: Config::users at construction (compiled in), and setUsers() at
+// run time (from storage, after a password change, a first admin made on
+// a setup page). WebAuth keeps its own copy, so the caller's array need
+// not outlive either call. setUsers() ends every session and forgets
+// failed logins (a session refers to a user by position), and a login
+// whose password was being checked while the users changed is refused.
+// With no users, logins answer 503 ("not set up"), so a device can tell
+// that it needs a first admin (hasUsers()).
 class WebAuth {
 public:
     static constexpr uint8_t kMaxSessions = 8;
@@ -62,7 +71,7 @@ public:
     typedef bool (*VerifyFn)(const WebUser& user, const char* password, void* ctx);   // tls/WebPassword: PBKDF2
 
     struct Config {
-        const WebUser* users = nullptr;
+        const WebUser* users = nullptr;     // copied; see setUsers()
         size_t         userCount = 0;       // up to kMaxUsers
         VerifyFn       verify = nullptr;
         void*          verifyCtx = nullptr;
@@ -111,6 +120,16 @@ public:
     static const char* roleName(WebRole r);
     size_t sessions();   // open now
 
+    // Replaces every user (copied), ends every session, clears lockouts.
+    // false, and nothing changed: more than kMaxUsers, a name empty, over
+    // kMaxName or given twice, or a role of None. (The same rules at
+    // construction: Config::users breaking one gives no users at all.)
+    bool   setUsers(const WebUser* users, size_t count);
+    size_t userCount();
+    bool   hasUsers() { return userCount() != 0; }
+    // Ends every session (a password changed elsewhere, a factory reset).
+    void   endSessions();
+
 private:
     struct Session {
         bool     used;
@@ -123,17 +142,29 @@ private:
         uint8_t  count;
         uint32_t until;   // locked until this ms (when count >= maxFailures)
     };
+    struct Entry {        // a WebUser with its name kept here
+        char     name[kMaxName + 1];
+        WebRole  role;
+        uint32_t iterations;
+        uint8_t  salt[16];
+        uint8_t  hash[32];
+    };
+    static bool valid(const WebUser* users, size_t count);
+    void        copyLocked(const WebUser* users, size_t count);
 
     void     lock() { if (cfg_.lock) cfg_.lock->lock(); }
     void     unlock() { if (cfg_.lock) cfg_.lock->unlock(); }
     uint32_t now() const { return cfg_.now ? cfg_.now(cfg_.nowCtx) : 0; }
     int      findLocked(const uint8_t* token, uint32_t nowMs);   // -1: none
     void     expireLocked(uint32_t nowMs);
-    int      userIndex(const char* name) const;
+    int      userIndexLocked(const char* name) const;
     bool     cookieToken(const HttpRequest& req, uint8_t* token) const;
     bool     originOk(const HttpRequest& req) const;
 
     Config   cfg_;
     Session  sessions_[kMaxSessions] = {};
     Failures failures_[kMaxUsers] = {};
+    Entry    users_[kMaxUsers] = {};
+    size_t   userCount_ = 0;
+    uint32_t generation_ = 0;   // moves on with every setUsers()
 };

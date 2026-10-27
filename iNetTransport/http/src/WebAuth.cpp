@@ -53,8 +53,61 @@ bool field(const HttpRequest& req, const char* name, char* out, size_t cap) {
 }  // namespace
 
 WebAuth::WebAuth(const Config& cfg) : cfg_(cfg) {
-    if (cfg_.userCount > kMaxUsers) cfg_.userCount = kMaxUsers;
     if (cfg_.maxFailures == 0) cfg_.maxFailures = 1;
+    const size_t n = cfg_.userCount > kMaxUsers ? kMaxUsers : cfg_.userCount;
+    if (cfg_.users != nullptr && valid(cfg_.users, n)) copyLocked(cfg_.users, n);
+    cfg_.users = nullptr;   // from here on the copy is the table
+    cfg_.userCount = 0;
+}
+
+bool WebAuth::valid(const WebUser* users, size_t count) {
+    if (count > kMaxUsers || (count > 0 && users == nullptr)) return false;
+    for (size_t i = 0; i < count; ++i) {
+        const char* n = users[i].name;
+        if (n == nullptr || n[0] == 0 || std::strlen(n) > kMaxName) return false;
+        if (users[i].role == WebRole::None) return false;
+        for (size_t j = 0; j < i; ++j) {
+            if (std::strcmp(users[j].name, n) == 0) return false;
+        }
+    }
+    return true;
+}
+
+void WebAuth::copyLocked(const WebUser* users, size_t count) {
+    std::memset(users_, 0, sizeof users_);
+    for (size_t i = 0; i < count; ++i) {
+        Entry& e = users_[i];
+        std::memcpy(e.name, users[i].name, std::strlen(users[i].name) + 1);
+        e.role = users[i].role;
+        e.iterations = users[i].iterations;
+        std::memcpy(e.salt, users[i].salt, sizeof e.salt);
+        std::memcpy(e.hash, users[i].hash, sizeof e.hash);
+    }
+    userCount_ = count;
+}
+
+bool WebAuth::setUsers(const WebUser* users, size_t count) {
+    if (!valid(users, count)) return false;
+    lock();
+    copyLocked(users, count);
+    ++generation_;
+    std::memset(sessions_, 0, sizeof sessions_);
+    std::memset(failures_, 0, sizeof failures_);
+    unlock();
+    return true;
+}
+
+size_t WebAuth::userCount() {
+    lock();
+    const size_t n = userCount_;
+    unlock();
+    return n;
+}
+
+void WebAuth::endSessions() {
+    lock();
+    std::memset(sessions_, 0, sizeof sessions_);
+    unlock();
 }
 
 const char* WebAuth::roleName(WebRole r) {
@@ -66,9 +119,9 @@ const char* WebAuth::roleName(WebRole r) {
     }
 }
 
-int WebAuth::userIndex(const char* name) const {
-    for (size_t i = 0; i < cfg_.userCount; ++i) {
-        if (std::strcmp(cfg_.users[i].name, name) == 0) return static_cast<int>(i);
+int WebAuth::userIndexLocked(const char* name) const {
+    for (size_t i = 0; i < userCount_; ++i) {
+        if (std::strcmp(users_[i].name, name) == 0) return static_cast<int>(i);
     }
     return -1;
 }
@@ -139,9 +192,8 @@ bool WebAuth::identify(const HttpRequest& req, Identity& who) {
     if (i >= 0) {
         Session& s = sessions_[i];
         s.lastUsed = t;
-        const WebUser& u = cfg_.users[s.user];
-        std::strncpy(who.user, u.name, kMaxName);
-        who.user[kMaxName] = 0;
+        const Entry& u = users_[s.user];
+        std::memcpy(who.user, u.name, sizeof who.user);
         who.role = u.role;
         std::memcpy(who.csrf, s.csrf, sizeof who.csrf);
     }
@@ -178,21 +230,32 @@ void WebAuth::login(const HttpRequest& req, HttpResponse& res, void* self) {
     WebAuth& a = *static_cast<WebAuth*>(self);
     if (a.cfg_.requireSecure && !req.secure()) return jsonError(res, 403, "log in over https");
     if (!a.originOk(req)) return jsonError(res, 403, "cross-origin request");
-    if (a.cfg_.verify == nullptr || a.cfg_.random == nullptr || a.cfg_.userCount == 0) {
+    if (a.cfg_.verify == nullptr || a.cfg_.random == nullptr || !a.hasUsers()) {
         return jsonError(res, 503, "logins are not set up");
     }
     char name[kMaxName + 1], password[kMaxPassword + 1];
     if (!field(req, "user", name, sizeof name) || !field(req, "password", password, sizeof password)) {
         return jsonError(res, 400, "user and password needed");
     }
-    const int u = a.userIndex(name);
+
+    // The user, copied under the lock (setUsers() may replace the table
+    // while the password is checked). An unknown name is checked against
+    // the first user, so it takes as long, and always fails.
+    uint32_t t = a.now();
+    a.lock();
+    const int u = a.userIndexLocked(name);
+    const size_t n = a.userCount_;
+    Entry e = a.users_[u >= 0 ? u : 0];
+    const Failures f = u >= 0 ? a.failures_[u] : Failures{0, 0};
+    const uint32_t gen = a.generation_;
+    a.unlock();
+    if (n == 0) {
+        std::memset(password, 0, sizeof password);
+        return jsonError(res, 503, "logins are not set up");
+    }
 
     // Locked out? (An unknown name is never locked: nothing to count against.)
-    uint32_t t = a.now();
     if (u >= 0) {
-        a.lock();
-        const Failures f = a.failures_[u];
-        a.unlock();
         if (f.count >= a.cfg_.maxFailures && static_cast<int32_t>(f.until - t) > 0) {
             char wait[12];
             std::snprintf(wait, sizeof wait, "%lu", static_cast<unsigned long>((f.until - t + 999) / 1000));
@@ -202,15 +265,26 @@ void WebAuth::login(const HttpRequest& req, HttpResponse& res, void* self) {
         }
     }
 
-    // The slow part, outside the lock. An unknown name is checked against
-    // the first user, so it takes as long, and always fails.
-    const bool ok = a.cfg_.verify(a.cfg_.users[u >= 0 ? u : 0], password, a.cfg_.verifyCtx) && u >= 0;
+    // The slow part, outside the lock.
+    WebUser wu;
+    wu.name = e.name;
+    wu.role = e.role;
+    wu.iterations = e.iterations;
+    std::memcpy(wu.salt, e.salt, sizeof wu.salt);
+    std::memcpy(wu.hash, e.hash, sizeof wu.hash);
+    const bool ok = a.cfg_.verify(wu, password, a.cfg_.verifyCtx) && u >= 0;
     std::memset(password, 0, sizeof password);
+    std::memset(&wu, 0, sizeof wu);
+    std::memset(&e.hash, 0, sizeof e.hash);
     t = a.now();
 
     if (!ok) {
         if (u >= 0) {
             a.lock();
+            if (a.generation_ != gen) {   // the users changed meanwhile: nothing to count against
+                a.unlock();
+                return jsonError(res, 401, "wrong user or password");
+            }
             Failures& f = a.failures_[u];
             if (f.count < 255) ++f.count;
             if (f.count >= a.cfg_.maxFailures) {
@@ -236,6 +310,10 @@ void WebAuth::login(const HttpRequest& req, HttpResponse& res, void* self) {
     s.created = s.lastUsed = t;
 
     a.lock();
+    if (a.generation_ != gen) {
+        a.unlock();
+        return jsonError(res, 401, "users changed: log in again");
+    }
     a.failures_[u] = Failures{0, 0};
     a.expireLocked(t);
     // A free slot, else the session unused for longest.
@@ -253,8 +331,8 @@ void WebAuth::login(const HttpRequest& req, HttpResponse& res, void* self) {
     std::snprintf(cookie, sizeof cookie, "sid=%s; Path=/; HttpOnly; SameSite=Strict; Max-Age=%lu%s", token,
                   static_cast<unsigned long>(a.cfg_.maxSessionMs / 1000), req.secure() ? "; Secure" : "");
     char body[160];
-    std::snprintf(body, sizeof body, "{\"user\":\"%s\",\"role\":\"%s\",\"csrf\":\"%s\"}", a.cfg_.users[u].name,
-                  roleName(a.cfg_.users[u].role), s.csrf);
+    std::snprintf(body, sizeof body, "{\"user\":\"%s\",\"role\":\"%s\",\"csrf\":\"%s\"}", e.name,
+                  roleName(e.role), s.csrf);
     res.header("Set-Cookie", cookie).header("Cache-Control", "no-store");
     res.send("application/json", body);
 }

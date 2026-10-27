@@ -117,6 +117,7 @@ endif()
 # --- DHCP, DNS, SNTP and the chip drivers ----------------------------------
 add_subdirectory(dhcp)
 add_subdirectory(dns)
+add_subdirectory(provision)
 add_subdirectory(sntp)
 add_subdirectory(mqtt)
 add_subdirectory(http)
@@ -191,6 +192,16 @@ if(SENSOR_FW_BUILD_TESTS)
         )
         target_link_libraries(SocketNetDevice_test PRIVATE inet_sockets inet_mqtt inet_http Threads::Threads)
         add_test(NAME SocketNetDevice_test COMMAND SocketNetDevice_test)
+        # hw/esp32's Wi-Fi and NVS glue behind stand-in ESP-IDF headers.
+        add_executable(esp32_wifi_test test/esp32/esp32_wifi_test.cpp hw/esp32/src/EspIdfWifi.cpp
+            hw/esp32/src/EspIdfSettings.cpp)
+        target_include_directories(esp32_wifi_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/test/esp32/sim
+            ${CMAKE_CURRENT_SOURCE_DIR}/hw/esp32/inc)
+        target_link_libraries(esp32_wifi_test PRIVATE inet_sockets inet_provision)
+        add_test(NAME esp32_wifi_test COMMAND esp32_wifi_test)
+        add_executable(SocketUdpServer_test sockets/test/SocketUdpServer_test.cpp)
+        target_link_libraries(SocketUdpServer_test PRIVATE inet_sockets Threads::Threads)
+        add_test(NAME SocketUdpServer_test COMMAND SocketUdpServer_test)
     endif()
 
     # HTTPS with logins, over the host's sockets, checked with curl and openssl.
@@ -202,6 +213,12 @@ if(SENSOR_FW_BUILD_TESTS)
             ${CMAKE_CURRENT_SOURCE_DIR}/tls/test)
         target_link_libraries(Tls_test PRIVATE inet_tls inet_sockets inet_mqtt inet_http Threads::Threads)
         add_test(NAME Tls_test COMMAND Tls_test WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/tls)
+    endif()
+    # A device's own certificate, read back by openssl and mbedTLS.
+    if(UNIX AND TARGET inet_tls)
+        add_executable(DeviceCert_test tls/test/DeviceCert_test.cpp)
+        target_link_libraries(DeviceCert_test PRIVATE inet_tls)
+        add_test(NAME DeviceCert_test COMMAND DeviceCert_test)
     endif()
 
     # The UI changed without new firmware: uploads over HTTPS into LittleFS
@@ -233,7 +250,7 @@ if(SENSOR_FW_BUILD_TESTS)
         target_link_libraries(lwip_host PUBLIC Threads::Threads)
 
         add_executable(Lwip_test sockets/test/Lwip_test.cpp
-            sockets/src/SocketNetDevice.cpp hw/lwip/src/LwipNetif.cpp ${XNET_SOURCES})
+            sockets/src/SocketNetDevice.cpp sockets/src/SocketUdpServer.cpp hw/lwip/src/LwipNetif.cpp ${XNET_SOURCES})
         target_compile_definitions(Lwip_test PRIVATE INET_SOCKETS_LWIP)
         target_include_directories(Lwip_test PRIVATE
             ${CMAKE_CURRENT_SOURCE_DIR}/test/stub

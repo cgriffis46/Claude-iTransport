@@ -46,7 +46,7 @@ pull request, newest first.
     deliberate breaks caught. Compiled for Cortex-M4F with `-std=gnu++14
     -fno-exceptions -fno-rtti` against FreeRTOS V10.5.1's headers with no
     warnings.
-  - Not run on a board; no node or gateway application yet.
+  - Not run on a board; no node or gateway application yet. ([#60](https://github.com/cgriffis46/Claude-iTransport/pull/60))
 
 ### 2026-10-26
 

@@ -37,7 +37,9 @@
 // test/esp32/esp32_uart_test.cpp behind stand-in ESP-IDF headers.
 class EspIdfUartTransport : public iTransport {
 public:
-    static constexpr size_t kMaxWrite = 64;   // bytes one write() may send
+    // Bytes one write() may send: 128, what DebugLog and iDisplay's
+    // xTerminal hand a UART at once (their TX buffers).
+    static constexpr size_t kMaxWrite = 128;
 
     struct Config {
         uart_port_t port = UART_NUM_1;

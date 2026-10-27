@@ -27,4 +27,19 @@ if(SENSOR_FW_BUILD_TESTS)
     target_include_directories(DS18B20_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/test/stub)
     target_link_libraries(DS18B20_test PRIVATE ds18b20_sensor)
     add_test(NAME DS18B20_test COMMAND DS18B20_test)
+
+    # ds18b20 over the ESP32's 1-Wire transport, end to end, behind
+    # itransport's stand-in ESP-IDF headers and a simulated line.
+    add_executable(ds18b20_esp32_test
+        test/ds18b20_esp32_test.cpp
+        ${ITRANSPORT_DIR}/hw/esp32/src/EspIdfOneWireTransport.cpp
+    )
+    target_include_directories(ds18b20_esp32_test PRIVATE
+        ${ITRANSPORT_DIR}/test/esp32/sim
+        ${ITRANSPORT_DIR}/test/esp32
+        ${ITRANSPORT_DIR}/hw/esp32/inc
+        ${ITRANSPORT_DIR}/hw/freertos/inc
+    )
+    target_link_libraries(ds18b20_esp32_test PRIVATE ds18b20_sensor)
+    add_test(NAME ds18b20_esp32_test COMMAND ds18b20_esp32_test)
 endif()

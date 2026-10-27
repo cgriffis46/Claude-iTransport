@@ -7,3 +7,4 @@ inline BaseType_t xTaskCreate(TaskFunction_t fn, const char* name, uint32_t stac
     if (handle) *handle = &simRtos().tasks.back();
     return pdPASS;
 }
+inline TickType_t xTaskGetTickCount() { return simRtos().ticks; }

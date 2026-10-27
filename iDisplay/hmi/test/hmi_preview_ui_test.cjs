@@ -164,6 +164,17 @@ const server = http.createServer((req, res) => {
   await p.waitForTimeout(800);
   check(requests.length === n, 'back to samples: polling stops');
 
+  // Linked with #live (as a device's own "/" redirects): opens on the
+  // device's values, never on the samples.
+  // (A new tab: only the fragment changing wouldn't reload the page.)
+  const sent = requests.length;
+  const lp = await browser.newPage();
+  await lp.goto(`${base}/plant_preview.html#live`);
+  await lp.waitForFunction(() => document.getElementById('status').textContent.startsWith('Live'));
+  check((await lp.getAttribute('#m-live', 'aria-pressed')) === 'true' && requests.length > sent,
+        '#live: opens in Live mode and reads the device');
+  await lp.close();
+
   await p.setViewportSize({ width: 390, height: 800 });
   const overflow = await p.evaluate(() => document.documentElement.scrollWidth > window.innerWidth);
   check(!overflow, 'phone width: no sideways scrolling');

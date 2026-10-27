@@ -335,7 +335,9 @@ label { display: block; font-size: 13px; color: var(--muted); margin: 8px 0 4px;
   document.getElementById('m-live').addEventListener('click', () => setMode('live'));
   document.getElementById('base').addEventListener('change', () => { if (mode === 'live') poll(); });
 
-  setMode('samples');
+  // A device serving the page links to it with #live, so it opens on the
+  // device's own values rather than made-up samples.
+  setMode(location.hash === '#live' ? 'live' : 'samples');
 })();
 </script>
 </body>

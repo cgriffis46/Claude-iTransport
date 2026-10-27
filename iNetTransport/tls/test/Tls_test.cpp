@@ -5,7 +5,9 @@
 // resumption, the redirect from port 80, a login with PBKDF2 and a
 // protected write, a streamed page, two connections at once, and the
 // heap a TLS connection actually takes (measured through mbedTLS's
-// calloc).
+// calloc). Then a device's own certificate (DeviceCert), made at run time
+// and served to curl, and user entries made on the device
+// (WebPassword::makeUser) logging in.
 #include <atomic>
 #include <chrono>
 #include <cstdio>
@@ -24,6 +26,7 @@
 #include "TlsFreeRtos.h"
 #include "WebAuth.h"
 #include "WebPassword.h"
+#include "DeviceCert.h"
 #include "TestCerts.h"
 #include "mbedtls/platform.h"
 
@@ -340,6 +343,96 @@ int main() {
         std::printf("  (one TLS connection's heap at its peak: %zu bytes; held by the server between: %zu)\n", peak, before);
         check(peak > 16384 && peak < 40000, "one connection: its record buffers and state, under 40 KB");
         check(heapNow() == before, "all of it back when the connection closes");
+    }
+
+    std::printf("a device's own certificate\n");
+    {
+        struct Rng {
+            static int fn(void* t, unsigned char* o, size_t n) { return static_cast<MbedTlsServer*>(t)->random(o, n) ? 0 : -1; }
+        };
+        const char* dns[] = {"bucket.local"};
+        const uint8_t ips[][4] = {{127, 0, 0, 1}};
+        DeviceCert::Request rq;
+        rq.commonName = "DWC bucket test";
+        rq.dnsNames = dns;
+        rq.dnsCount = 1;
+        rq.ips = ips;
+        rq.ipCount = 1;
+        static char devCert[DeviceCert::kCertPemBytes], devKey[DeviceCert::kKeyPemBytes];
+        check(DeviceCert::make(rq, Rng::fn, &tls, devCert, sizeof devCert, devKey, sizeof devKey) == 0, "made at run time");
+        MbedTlsServer::Config dc;
+        dc.certPem = devCert;
+        dc.keyPem = devKey;
+        dc.sessions = 1;
+        dc.lock = &tlsLock;
+        MbedTlsServer devTls(dc);
+        check(devTls.begin(), "MbedTlsServer takes it");
+        const uint16_t devPort = freePort();
+        xHttpServer::Config dsc;
+        dsc.port = devPort;
+        dsc.maxClients = 1;
+        dsc.tls = &devTls;
+        dsc.idleTimeoutMs = 1000;
+        xHttpServer devWeb(eth, dsc);
+        devWeb.get("/hello", hello);
+        devWeb.begin();
+        std::thread devDaemon([&] { devWeb.run(); });
+        char devFile[] = "/tmp/tlsdev_XXXXXX";
+        const int devFd = mkstemp(devFile);
+        if (devFd >= 0 && ::write(devFd, devCert, std::strlen(devCert)) > 0) ::close(devFd);
+        // --noproxy: a name like bucket.local would otherwise go to an
+        // HTTPS proxy, where one is set in the environment.
+        const std::string dcurl = std::string("curl -s --max-time 5 --noproxy '*' --cacert ") + devFile + " ";
+        const std::string p = std::to_string(devPort);
+        std::string got;
+        for (int i = 0; i < 100 && (got = run(dcurl + "https://127.0.0.1:" + p + "/hello")).empty(); ++i)
+            std::this_thread::sleep_for(milliseconds(20));
+        check(got == "hello over TLS", "curl trusting just that certificate: by its IP address");
+        // One client at a time: the last connection may still be closing.
+        got.clear();
+        int dst = 0;
+        for (int i = 0; i < 20 && got != "hello over TLS"; ++i) {
+            got = run(dcurl + "--resolve bucket.local:" + p + ":127.0.0.1 https://bucket.local:" + p + "/hello", &dst);
+            if (got != "hello over TLS") std::this_thread::sleep_for(milliseconds(100));
+        }
+        check(got == "hello over TLS", "and by its DNS name");
+        int st = 0;
+        run(dcurl + "https://localhost:" + p + "/hello", &st);
+        check(st == 60, "a name it wasn't made for: refused");
+        run("curl -s --max-time 5 --cacert " + std::string(caFile) + " https://127.0.0.1:" + p + "/hello", &st);
+        check(st == 60, "the test CA doesn't vouch for it");
+        const std::string brief = run("echo | timeout 10 openssl s_client -connect 127.0.0.1:" + p + " -CAfile " +
+                                      devFile + " -verify_ip 127.0.0.1 -brief 2>&1");
+        check(has(brief, "Verification: OK") && has(brief, "ECDHE-ECDSA"), "openssl s_client: verified, ECDHE-ECDSA");
+        devWeb.stop();
+        devDaemon.join();
+        std::remove(devFile);
+    }
+
+    std::printf("users made on the device\n");
+    {
+        WebUser made;
+        check(WebPassword::makeUser("eve", WebRole::Admin, "first-admin-pass", 1000, MbedTlsServer::randomFn, &tls, made),
+              "makeUser()");
+        WebUser again;
+        WebPassword::makeUser("eve", WebRole::Admin, "first-admin-pass", 1000, MbedTlsServer::randomFn, &tls, again);
+        check(std::memcmp(made.salt, again.salt, 16) != 0 && std::memcmp(made.hash, again.hash, 32) != 0,
+              "a fresh salt each time, so the same password hashes differently");
+        check(WebPassword::verify(made, "first-admin-pass", nullptr) && !WebPassword::verify(made, "first-admin-pasS", nullptr),
+              "verifies the right password only");
+        WebUser none;
+        check(!WebPassword::makeUser("eve", WebRole::Admin, "", 1000, MbedTlsServer::randomFn, &tls, none) &&
+                  !WebPassword::makeUser("", WebRole::Admin, "p", 1000, MbedTlsServer::randomFn, &tls, none) &&
+                  !WebPassword::makeUser("eve", WebRole::Admin, "p", 1000, nullptr, nullptr, none) &&
+                  !WebPassword::makeUser("eve", WebRole::Admin, "p", 0, MbedTlsServer::randomFn, &tls, none),
+              "refused: no password, no name, no generator, no iterations");
+        check(auth.setUsers(&made, 1), "setUsers() with it");
+        const std::string r = run(curl + "-H 'Content-Type: application/json' -d '{\"user\":\"eve\",\"password\":\"first-admin-pass\"}' " +
+                                  base + "/api/login");
+        check(has(r, "\"user\":\"eve\",\"role\":\"admin\""), "and it logs in over HTTPS");
+        const std::string old = run(curl + "-H 'Content-Type: application/json' -d '{\"user\":\"ann\",\"password\":\"ann-secret\"}' " +
+                                    base + "/api/login");
+        check(has(old, "wrong user or password"), "the users before it are gone");
     }
 
     web.stop();

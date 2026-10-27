@@ -30,6 +30,7 @@ pull request, newest first.
   space, against ST's cmsis_device_l4 and the V1.18.2 HAL and FreeRTOS:
   no warnings; the ATWINC1500 image 55.6 KB flash, 47.6 KB RAM. Not opened
   in CubeIDE, not run on the board.
+  ([#63](https://github.com/cgriffis46/Claude-iTransport/pull/63))
 - `WebAuth`: `Config::users` is now copied at construction, and a table
   breaking a rule (a name empty, over `kMaxName` or given twice, a role of
   None) gives no users rather than some of them. ([#62](https://github.com/cgriffis46/Claude-iTransport/pull/62))

@@ -969,6 +969,17 @@ doesn't allow the specifications to be distributed.
   an ATWINC1500, never two. The bring-up firmware's build takes exactly
   one (`BRINGUP_ETH`, `BRINGUP_WIFI`, `BRINGUP_WINC`). A design that needs
   more goes on a bigger STM32.
+- The bring-up firmware is the STM32CubeIDE CMake project
+  `iNetTransport/examples/stm32l432kc_atwin1500c_bringup` (sources, guide,
+  `bringup.cmake`); `examples/stm32l432kc_bringup` builds the same firmware
+  from the command line through that `bringup.cmake`. ST's files come from
+  the STM32CubeL4 package in `~/STM32Cube/Repository` (newest, or
+  `STM32CUBE_L4_DIR`), the startup file included: CubeIDE's empty-project
+  startup names vectors differently (`DMA1_CH2_IRQHandler`,
+  `TIM6_DACUNDER_IRQHandler`) and a misnamed handler links silently to
+  `Default_Handler`. The Wi-Fi network is in a git-ignored
+  `Core/Inc/wifi_secrets.h`. On Windows give CMake `-G "Unix Makefiles"`
+  or Ninja (it picks Visual Studio otherwise, which can't cross-compile).
 - The L432 is most likely the node that sends data out (a transmitter:
   MQTT, `xHttpClient`), not the one that receives or serves. Size new
   features for that. `xHttpServer` is for bigger boards (or

@@ -693,8 +693,10 @@ ring.
 
 ## Hardware bring-up
 
-`examples/stm32l432kc_bringup` is a complete firmware for the NUCLEO-L432KC
-that builds with CMake and the STM32CubeL4 package, with no CubeMX project.
+`examples/stm32l432kc_atwin1500c_bringup` is a complete firmware for the
+NUCLEO-L432KC, an STM32CubeIDE CMake project built on the STM32CubeL4 package
+with no CubeMX project (`examples/stm32l432kc_bringup` builds the same
+firmware from the command line).
 It checks the W5500's wiring at each SPI speed and then runs at the fastest
 one that passes. It checks the INT line and the PHY, then brings up DHCP,
 or the ESP module, or the ATWINC1500 (one per build: `-DBRINGUP_WINC=ON`
@@ -703,7 +705,7 @@ it does), looks up a name and sets the time. It logs each step
 with what to check when it fails, and serves echo, discard, chargen and
 time. `tools/net_bringup.py` drives those services from a PC, checking
 every byte, measuring latency and throughput, and comparing the board's
-clock with the PC's. See `examples/stm32l432kc_bringup/BRINGUP.md`.
+clock with the PC's. See `examples/stm32l432kc_atwin1500c_bringup/BRINGUP.md`.
 
 ## Tests
 

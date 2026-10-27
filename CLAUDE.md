@@ -60,7 +60,9 @@ isensor/                 sensor base classes and one folder per sensor driver
 iNetTransport/           network interfaces (W5500 Ethernet, ESP-AT Wi-Fi,
                          ATWINC1500 Wi-Fi, lwIP or OS sockets, DHCP, DNS, SNTP), MQTT and HTTP
                          clients, a web server that serves files, and
-                         storage/ for them (SPI flash + LittleFS, FatFs)
+                         storage/ for them (SPI flash + LittleFS, FatFs);
+                         HTTPS and logins, a captive portal's parts, provision/
+                         (the setup AP's rules) and hw/esp32 (ESP-IDF's Wi-Fi, NVS)
 iDisplay/                displays (SSD1306) and a GUI: screens, menus,
                          fields, buttons, a CMSIS-RTOS2 GUI task
 iRadio/                  radios: the Davis ISS receiver on an RFM69 or an
@@ -1038,6 +1040,90 @@ doesn't allow the specifications to be distributed.
   `StorageWeb_test --serve 120` plus `storage/test/files_ui_test.cjs`
   drives `/files.html` in Chromium.
 
+### iNetTransport: captive portal, run-time users, device certificate
+For a Wi-Fi device's secure setup (first user: the hydroponics bucket's
+ESP32-S3, hydroponics-projects' `dwc-bucket-8in/firmware`; the owner's
+choices of 2026-10-27: a random AP password per device, HTTPS everywhere,
+the AP back only by a gesture at the box).
+- `dns/CaptiveDns`: an `iUdpResponder`. Every A/ANY query of class IN gets
+  the portal's address (TTL 10 s). Other types get no data and no error.
+  Another opcode is NOTIMP; anything but one question is FORMERR.
+  Responses, short datagrams and unreadable names (pointers in the
+  question, labels over 63, names over 255) get nothing. EDNS is dropped.
+  `setAddress()` takes an atomic. `CaptiveDns_test`: hand-made queries,
+  `DnsClient`, and glibc's `res_nquery`/`ns_parserr` over a socket.
+- `sockets/SocketUdpServer`: any `iUdpResponder` on a UDP socket bound to
+  one address (the AP's) through `NetSockets.h`. `pump(timeoutMs)` uses
+  `netsock::selectWait()`, new, so it never spins. `end()` works from any
+  thread. `Lwip_test` runs `CaptiveDns` through it on lwIP 2.2.1.
+- `http/CaptiveRedirect` (`HttpRedirect.h`): port 80. While active, a Host
+  that isn't the device's own (an IPv4 address, `.local`, the names given)
+  gets a 302 to the portal URL, uncached. Those are the OS probes and any
+  page. The rest goes to HTTPS via `HttpsRedirect`. A request without Host
+  never gets that far: HttpConnection answers 400.
+- `provision/WifiProvisioner` (pure logic, `inet_provision`): Off /
+  Station / AccessPoint / Both from what happens.
+  - No credentials: the AP, untimed.
+  - The gesture: the button pressed within 10 s of `begin()` and held
+    5 s. That gives `setupMs` 10 min, extended by `setupMs` while a client
+    is on, up to `maxSetupMs` 30.
+  - Held to 15 s: `takeFactoryReset()` says so once.
+  - Credentials saved with the AP up: it waits for the station's address,
+    then 10 min more, within the cap.
+  - Never back on station failure.
+  - `nextWakeMs()` for an event-driven owner.
+  - `provision::makePassword()`: 56 characters with no look-alikes,
+    rejection sampled; 8..63 long.
+  - On an ESP32 the button is GPIO0, a strapping pin: held through reset
+    it is the ROM's download mode, so the gesture starts after power-up.
+- `hw/esp32/EspIdfWifi` (ESP-IDF v5.3.2):
+  - `apply(Mode)` sets the mode, the AP's config (WPA2-PSK, `ssid_len`,
+    `max_connection`) and the station's (WPA2 or better, open only
+    without a password). It starts the radio once.
+  - A station added to a running AP joins at once; `STA_START` does
+    otherwise.
+  - Retries every `retryMs` from an esp_timer, which Off disarms.
+  - Events (StationUp with the packed address, StationDown, ApClients,
+    ApUp, ApDown) go to a callback, run in ESP-IDF's event task.
+  - `setApPassword()` takes the password after `begin()`: a device makes
+    its own once the radio runs (esp_random.h: truly random only with
+    Wi-Fi or BT on).
+  - `platform()` for SocketNetDevice keeps reporting the AP's address
+    while the AP is up. A changed address makes SocketNetDevice drop every
+    socket, the setup browser's included.
+  - `hw/esp32/EspIdfSettings`: NVS, one namespace. A blob's size is read
+    first, so nothing is ever cut. Every set commits. `begin()` erases the
+    partition when ESP-IDF says it must.
+  - `esp32_wifi_test`: stand-in ESP-IDF headers in `test/esp32/sim`, names
+    and fields copied from v5.3.2. The radio, the event task, the timers
+    and NVS are simulated in `SimEsp32Wifi.h`, from general knowledge of
+    ESP-IDF's behaviour.
+- `tls/DeviceCert::make()`: a P-256 key and self-signed certificate,
+  both PEM, made on the device.
+  - v3, CA:FALSE, digitalSignature, serverAuth.
+  - subjectAltName DNS names and IPv4 addresses, in the order given:
+    mbedTLS writes the list backwards, so it is linked backwards.
+  - A 16 byte serial, 2025..2049 by default (no clock at first start).
+  - The CN, DNS names and dates are checked here, because mbedTLS only
+    checks the dates' length.
+  - Needs `MBEDTLS_X509_CRT_WRITE_C`, `PK_WRITE_C`, `PEM_WRITE_C` (now in
+    `inet_mbedtls_config.h`; ESP-IDF's default has them). ESP-IDF defines
+    `MBEDTLS_PLATFORM_MEMORY` (esp_config.h), so `TlsFreeRtos.h` compiles
+    there, but don't call `tlsUseFreeRtosHeap()` on it.
+  - `DeviceCert_test` checks it with openssl, and `Tls_test` serves one to
+    curl and s_client. Curl for a name that isn't localhost needs
+    `--noproxy '*'` here: `HTTPS_PROXY` is set in this environment.
+- `WebAuth`: users at run time.
+  - `setUsers()` copies the table, ends every session and clears
+    lockouts. `Config::users` is copied too, and a bad table gives no users.
+  - `login()` copies the user under the lock and checks the password
+    outside it. A login checked across a change is refused, and nothing
+    is counted against the new table.
+  - With no users, logins answer 503.
+  - `WebPassword::makeUser()`: a fresh salt and the PBKDF2 hash.
+  - PLCTransport (9/9 with MBEDTLS_DIR) and safeTransport (26/26) were
+    run against these changes.
+
 ### iNetTransport: UDP responder and NTP server
 - `iUdpResponder` (`iNetTransport/inc`): `respond(from, port, buf, len, cap,
   nowMs)` answers a request in place, in the driver thread; one reply at most.
@@ -1171,9 +1257,9 @@ LITTLEFS_DIR; 2026-10-27). isensor 40 tests (its drivers, ds18b20_esp32_test,
 analog_probe_test, nmea_parser_test and sea_level_barometer_test, plus
 itransport's 14; 44 with BME68X_DIR and BMP3_DIR, not re-run since the new
 ones), iTransport 14 (with esp32_onewire_test and esp32_adc_test; 15 with
-FREERTOS_KERNEL_DIR: esp32_cmsis_os2_test), iNetTransport 30 without the optional source
-trees (35 with LWIP_DIR, MBEDTLS_DIR, LITTLEFS_DIR, FATFS_DIR and
-WINC_REF_DIR: 32 before the Zephyr and ESP32 transport tests, not re-run since),
+FREERTOS_KERNEL_DIR: esp32_cmsis_os2_test), iNetTransport 40 with MBEDTLS_DIR (ESP-IDF's mbedTLS 3.6.2) and LWIP_DIR
+(2026-10-27, with the captive portal's tests; LITTLEFS_DIR, FATFS_DIR and
+WINC_REF_DIR not given that time),
 iDisplay 25 (ssd1306_test,
 hd44780_test, gui_test, hmi_test, hmi_gen_test, hmi_render_test, cell_test,
 terminal_test, shell_test, tag_json_test, tag_json_page_test and
@@ -1405,12 +1491,19 @@ which records the commit in `SOURCE.txt`; fix bugs here, then sync.
     gauge) for an L432KC node on FreeRTOS: debounce, rate, a monthly tip log
     on LittleFS, the logger task, MeshCore report and time sync, and the
     gateway's last hour / today.
+44. A secure captive portal's parts for an ESP32 (the hydroponics bucket):
+    `CaptiveDns`, `SocketUdpServer`, `CaptiveRedirect`, `WifiProvisioner`,
+    `EspIdfWifi`, `EspIdfSettings`, `DeviceCert`, and WebAuth's users at
+    run time.
 
 ## Open items
 
-- Web security: not built yet are a captive portal (Wi-Fi setup on an
-  ESP) and users changed at run time (they're compiled in). HTTPS has not
-  run on an F207: the handshake time there is an estimate.
+- Web security: the captive portal's parts and run-time users exist (see
+  above), but none has run on an ESP32 or been compiled with ESP-IDF's
+  toolchain. How each OS's sign-in sheet takes a self-signed certificate
+  is unknown (general knowledge says some balk). No mDNS responder yet.
+  HTTPS has not run on an F207 or an ESP32: handshake time and RAM there
+  are estimates.
 - Storage: `SpiNorFlash` and LittleFS have run only against
   `SimSpiNor`, and FatFs only on a RAM disk. No real chip, card, SDIO or
   CubeMX FATFS project yet. `SpiNorFlash` uses single SPI at 4 KB erase

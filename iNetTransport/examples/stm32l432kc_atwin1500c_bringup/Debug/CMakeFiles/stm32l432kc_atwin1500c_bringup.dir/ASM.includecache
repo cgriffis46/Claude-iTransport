@@ -1,0 +1,10 @@
+#IncludeRegexLine: ^[ 	]*[#%][ 	]*(include|import)[ 	]*[<"]([^">]+)([">])
+
+#IncludeRegexScan: ^.*$
+
+#IncludeRegexComplain: ^$
+
+#IncludeRegexTransform: 
+
+D:/stm32cubeide/STM32_Nucleo/STM32_L432KC_Examples/stm32l432kc_atwin1500c_bringup/Startup/startup_stm32l432kcux.s
+

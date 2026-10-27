@@ -17,6 +17,7 @@ pull request, newest first.
   computes them. Noted in `RainAccumulator.h`, the README and CLAUDE.md,
   with the upload URL and parameters the gateway will need. WU's page
   itself couldn't be reached from here. No code changes.
+  ([#61](https://github.com/cgriffis46/Claude-iTransport/pull/61))
 
 #### Added
 - `iWeather/` (a new module) with `rain/`: firmware logic for Claude-WX's 8"

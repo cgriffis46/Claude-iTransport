@@ -1,0 +1,4 @@
+# CubeIDE's build folders and the Wi-Fi passphrase stay on the PC.
+/Debug/
+/Release/
+/Core/Inc/wifi_secrets.h

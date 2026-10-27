@@ -3,7 +3,7 @@
  *
  *  W5500 on an STM32L432KC (NUCLEO-L432KC) under FreeRTOS: a TCP echo
  *  server on port 7, with its address from DHCP. The smallest version;
- *  ../stm32l432kc_bringup is a complete firmware with diagnostics. Drop this file into a CubeMX/CubeIDE project and
+ *  ../stm32l432kc_atwin1500c_bringup is a complete firmware with diagnostics. Drop this file into a CubeMX/CubeIDE project and
  *  call net_app_start() from main() after the MX_*_Init() calls and
  *  osKernelInitialize(), before osKernelStart().
  *

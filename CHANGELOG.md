@@ -7,6 +7,47 @@ pull request, newest first.
 
 ## Unreleased
 
+### 2026-10-27
+
+#### Added
+- `iWeather/` (a new module) with `rain/`: firmware logic for Claude-WX's 8"
+  tipping-bucket rain gauge (0.01" a tip), for an STM32L432KC node on FreeRTOS
+  with an external RTC, SPI NOR + LittleFS and MeshCore over an SX1262.
+  - `TipCounter`: 100 ms debounce lockout in the reed switch's interrupt; a
+    tip total that never goes back, bounces, and the last and shortest
+    interval.
+  - `rateNow()`: rain rate from the tip interval, decaying to 0 after 15
+    minutes (Davis-style; general knowledge).
+  - `TimeBase`: UTC from the tick, guarded by a sequence count, so tips that
+    fall before the time is known are dated once it is.
+  - The monthly log (`RainLog`): `rain/YYYY-MM.bin`, a 16-byte header plus a
+    4-byte record a tip (ms since the month's start). `RainLogWriter` splits
+    batches by month, clamps a clock set back, and never writes into a file
+    that isn't its own. `RainLogReader` finds a time by binary search. The
+    tip total is saved in `rain/total`. `iRainStore` is the file system as
+    the log sees it; `LittleFsRainStore` runs it on iNetTransport's
+    `LittleFsNor`.
+  - `LogBatcher`: writes at 32 tips or 60 s. `xRainLogger`: the interrupt
+    and logger task on a native FreeRTOS stream buffer (trigger level 32
+    stamps), every wait with a timeout.
+  - The MeshCore messages: the report (0xFF52, 20 bytes: total, time, rate,
+    peak, battery, bounces, flags) and the time sync (0xFF54, 10 bytes), with
+    `timeSyncSteps()` (step only past 2 s). `ReportScheduler`: at once at
+    the first tip of a storm, every 60 s while raining, every 15 min dry.
+  - `RainAccumulator` (the gateway): the last hour and today since local
+    midnight (WU's `rainin`/`dailyrainin`) from tip totals; lost reports
+    lose nothing, and long silences and resets make a figure invalid rather
+    than wrong.
+  - Tests: `rain_core_test` (102 checks), `rain_log_test` (103),
+    `rain_log_lfs_test` (178, with `LITTLEFS_DIR`: on a simulated W25Q16,
+    with a power cut at every flash operation of an append),
+    `rain_accumulator_test` (46), `xrain_logger_test` (39, on a FreeRTOS
+    stand-in whose stream buffer follows V10.5.1's `stream_buffer.c`). 17
+    deliberate breaks caught. Compiled for Cortex-M4F with `-std=gnu++14
+    -fno-exceptions -fno-rtti` against FreeRTOS V10.5.1's headers with no
+    warnings.
+  - Not run on a board; no node or gateway application yet.
+
 ### 2026-10-26
 
 #### Added

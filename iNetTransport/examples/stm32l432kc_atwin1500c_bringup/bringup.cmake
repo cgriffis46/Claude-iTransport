@@ -26,11 +26,20 @@ set(STM32CUBE_L4_DIR "" CACHE PATH "STM32CubeL4 firmware package (STM32Cube_FW_L
 set(_l4 "${STM32CUBE_L4_DIR}")
 if(_l4 STREQUAL "")
     set(_found "")
+    set(_seen "")
     foreach(_home "$ENV{HOME}" "$ENV{USERPROFILE}")
         if(NOT _home STREQUAL "")
             file(TO_CMAKE_PATH "${_home}" _home)
             file(GLOB _pkgs LIST_DIRECTORIES true "${_home}/STM32Cube/Repository/STM32Cube_FW_L4_V*")
-            list(APPEND _found ${_pkgs})
+            list(APPEND _seen ${_pkgs})
+            # Only an unpacked package: on Windows the glob ignores case and
+            # also matches the zip CubeMX downloaded (stm32cube_fw_l4_v1182.zip),
+            # which the version sort would put first.
+            foreach(_p ${_pkgs})
+                if(IS_DIRECTORY "${_p}" AND EXISTS "${_p}/Drivers/STM32L4xx_HAL_Driver/Inc/stm32l4xx_hal.h")
+                    list(APPEND _found "${_p}")
+                endif()
+            endforeach()
         endif()
     endforeach()
     if(_found)
@@ -61,7 +70,8 @@ if(NOT EXISTS "${STM32_HAL_DIR}/Inc/stm32l4xx_hal.h")
     message(FATAL_ERROR "STM32L4 HAL not found at \"${STM32_HAL_DIR}\".\n"
         "No STM32Cube_FW_L4 package in ~/STM32Cube/Repository: open CubeMX (or CubeIDE's Help > Manage "
         "embedded software packages), install STM32Cube MCU Package for STM32L4 Series, or give its folder: "
-        "-DSTM32CUBE_L4_DIR=<path>/STM32Cube_FW_L4_V1.18.2")
+        "-DSTM32CUBE_L4_DIR=<path>/STM32Cube_FW_L4_V1.18.2\n"
+        "Looked at (a package is a folder with Drivers/STM32L4xx_HAL_Driver in it): ${_seen}")
 endif()
 if(NOT EXISTS "${FREERTOS_DIR}/tasks.c")
     message(FATAL_ERROR "FreeRTOS not found at \"${FREERTOS_DIR}\" (the package's Middlewares/Third_Party/FreeRTOS/Source).")

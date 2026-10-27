@@ -54,20 +54,24 @@ static void testWifi() {
 
     char apPass[] = "k7mQ3xT9pW2r";
     EspIdfWifi::Config wc;
-    wc.apSsid = "DWC-bucket-1a2b";
-    wc.apPassword = apPass;
+    wc.apSsid = "DWC-bucket-1a2b";        // no password yet: the device makes one once the radio runs
     EspIdfWifi wifi(wc, onEvent, nullptr);
     simEsp().loopCreated = true;          // an application that made the default loop already
-    check(wifi.begin() == ESP_OK, "begin(): an existing default event loop is fine");
-    std::memset(apPass, 'x', sizeof apPass - 1);   // copied at begin()
+    check(wifi.begin() == ESP_OK, "begin() without an AP password; an existing default event loop is fine");
     check(simEsp().inited && simEsp().netifs == 2 && !simEsp().started, "both netifs, Wi-Fi initialised, the radio off");
+    check(wifi.apply(Mode::AccessPoint) == ESP_ERR_INVALID_STATE && !simEsp().started, "an AP without a password: refused");
+    check(wifi.apply(Mode::Station) == ESP_OK && simEsp().started && simEsp().connects == 0,
+          "the station with no network: the radio runs, nothing joined");
+    simEsp().deliver();
+    check(wifi.setApPassword("short") == ESP_ERR_INVALID_ARG && wifi.setApPassword(apPass) == ESP_OK, "setApPassword()");
+    std::memset(apPass, 'x', sizeof apPass - 1);   // copied
 
     std::printf("first start: the setup AP\n");
     WifiProvisioner prov;
     uint32_t now = 0;
     prov.begin(now, false, false);
     check(wifi.apply(prov.mode()) == ESP_OK, "apply(AccessPoint)");
-    check(simEsp().mode == WIFI_MODE_AP && simEsp().started, "mode AP, started");
+    check(simEsp().mode == WIFI_MODE_AP && simEsp().started && simEsp().starts == 1, "mode AP, already started");
     check(simEsp().apSsid == "DWC-bucket-1a2b" && simEsp().apSsidLen == 15 && simEsp().apPass == "k7mQ3xT9pW2r",
           "the SSID with its length, the password as given at begin()");
     check(simEsp().apAuth == WIFI_AUTH_WPA2_PSK && simEsp().apMax == 2 && simEsp().apChannel == 1, "WPA2-PSK, 2 clients, channel 1");

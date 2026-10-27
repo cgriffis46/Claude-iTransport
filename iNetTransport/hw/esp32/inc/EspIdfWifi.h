@@ -38,7 +38,7 @@ class EspIdfWifi {
 public:
     struct Config {
         const char* apSsid = "esp32-setup";   // 1..32 bytes; copied at begin()
-        const char* apPassword = nullptr;     // 8..63 characters (WPA2-PSK); copied at begin()
+        const char* apPassword = nullptr;     // 8..63 characters (WPA2-PSK); copied at begin(), or setApPassword()
         uint8_t     apChannel = 1;
         uint8_t     apMaxClients = 2;
         uint32_t    retryMs = 5000;
@@ -57,9 +57,15 @@ public:
 
     // esp_netif_init(), the default event loop (an existing one is fine),
     // both default netifs, esp_wifi_init(), the handlers, the retry timer.
-    // The radio stays off until apply(). Fails on an AP password outside
-    // 8..63 characters or an SSID outside 1..32 bytes.
+    // The radio stays off until apply(). Fails on an SSID outside 1..32
+    // bytes, or an AP password given but outside 8..63 characters.
     esp_err_t begin();
+
+    // The AP's password (copied), if it wasn't known at begin(): a device
+    // making its own wants the radio running first, since ESP-IDF's RNG
+    // gives true random numbers only then (esp_random.h). apply() refuses
+    // an AP mode until there is one. 8..63 characters.
+    esp_err_t setApPassword(const char* password);
 
     // The network to join (copied; an empty SSID: none). If the station is
     // on, it disconnects and joins this one.

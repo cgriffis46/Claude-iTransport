@@ -28,10 +28,9 @@ IpAddress fromEsp(const esp_ip4_addr_t& a) {
 
 esp_err_t EspIdfWifi::begin() {
     const size_t ns = cfg_.apSsid ? std::strlen(cfg_.apSsid) : 0;
-    const size_t np = cfg_.apPassword ? std::strlen(cfg_.apPassword) : 0;
-    if (ns < 1 || ns > 32 || np < 8 || np > 63) return ESP_ERR_INVALID_ARG;
+    if (ns < 1 || ns > 32) return ESP_ERR_INVALID_ARG;
     std::memcpy(apSsid_, cfg_.apSsid, ns);
-    std::memcpy(apPass_, cfg_.apPassword, np);
+    if (cfg_.apPassword != nullptr && setApPassword(cfg_.apPassword) != ESP_OK) return ESP_ERR_INVALID_ARG;
 
     esp_err_t e = esp_netif_init();
     if (e != ESP_OK) return e;
@@ -56,6 +55,14 @@ esp_err_t EspIdfWifi::begin() {
     e = esp_event_handler_instance_register(WIFI_EVENT, ESP_EVENT_ANY_ID, onWifi, this, nullptr);
     if (e == ESP_OK) e = esp_event_handler_instance_register(IP_EVENT, ESP_EVENT_ANY_ID, onIp, this, nullptr);
     return e;
+}
+
+esp_err_t EspIdfWifi::setApPassword(const char* password) {
+    const size_t np = password ? std::strlen(password) : 0;
+    if (np < 8 || np > 63) return ESP_ERR_INVALID_ARG;
+    std::memset(apPass_, 0, sizeof apPass_);
+    std::memcpy(apPass_, password, np);
+    return ESP_OK;
 }
 
 esp_err_t EspIdfWifi::setStation(const char* ssid, const char* password) {
@@ -94,6 +101,7 @@ esp_err_t EspIdfWifi::apply(Mode mode) {
         clients_ = 0;
         return ESP_OK;
     }
+    if (hasAp(mode) && apPass_[0] == 0) return ESP_ERR_INVALID_STATE;   // no AP password yet
     const wifi_mode_t wm = mode == Mode::Station ? WIFI_MODE_STA : mode == Mode::AccessPoint ? WIFI_MODE_AP : WIFI_MODE_APSTA;
     esp_err_t e = esp_wifi_set_mode(wm);
     if (e != ESP_OK) return e;

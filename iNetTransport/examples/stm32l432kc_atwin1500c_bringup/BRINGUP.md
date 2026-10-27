@@ -198,7 +198,10 @@ The firmware stops at the first step that can't work and says why. In order:
 | `time: no answer from the NTP server` | UDP 123 blocked on the way out, or the NTP server DHCP named isn't answering. The board carries on without the time, and retries every minute |
 | `[wifi] the module never answered "AT"` | TX/RX swapped, baud rate (ESP-AT v2 defaults to 115200), EN not high, or the supply sagging (use a separate regulator) |
 | `[wifi] join failed` | the SSID or passphrase, the band (ESP modules are 2.4 GHz only), or range |
-| `[winc] no answer on SPI1` | 3.3 V and GND, SCK/MISO/MOSI/CS, CHIP_EN high; RESET_N not held low |
+| `[winc] no answer on SPI1` | 3.3 V and GND, SCK/MISO/MOSI/CS, CHIP_EN high; RESET_N not held low. The line after it says what MISO brought back instead of the echo (also on each `[stats]` line until the module starts): |
+| `MISO read 0x00 every time` | nothing drives MISO, it is held low, or it is joined to MOSI (0x00 goes out while reading): MISO alone from A5 to the module, the module's 3.3 V, RESET_N high |
+| `MISO read 0xFF every time` | the module is silent and MISO is pulled up: its 3.3 V, CHIP_EN and RESET_N high, MISO on the module's MISO pin |
+| `MISO varied (...)` | something drives MISO but not with the echo: MOSI and MISO swapped or touching, SCK not reaching the module, or noise (shorter wires, a ground wire, a slower clock) |
 | `[winc] chip ID 0x... is not an ATWINC1500` | another chip on SPI1, or MISO picking up noise |
 | `[winc] firmware ... is older than 19.5.0` | update the module's firmware (Arduino IDE: WiFi101 firmware updater) |
 | `[winc] the firmware never started` / `boot ROM never ... ready` | power sagging during start-up, or no firmware in the module's flash |

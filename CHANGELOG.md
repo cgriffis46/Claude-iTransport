@@ -10,6 +10,18 @@ pull request, newest first.
 ### 2026-10-27
 
 #### Changed
+- `winc1500`: `winc_stats_t` also records what came back on MISO while the
+  driver waited for a command's echo and wasn't it (`echoMisses`, and the
+  bits ever 1, always 1 and last: `echoOr`, `echoAnd`, `echoLast`), so a
+  silent module (always 0xFF), a MISO held low or joined to MOSI (always
+  0x00) and miswiring or noise (varying) can be told apart without a logic
+  analyzer. The L432KC bring-up prints it after `[winc] no answer on
+  SPI1` and on each `[stats]` line until the module starts. Asked for after
+  the owner's first runs with the Adafruit breakout, whose captures showed
+  MISO copying MOSI. `Winc1500_test`: the bytes always 0xFF, always 0x00,
+  none before any access (a deliberate break of the recording caught);
+  iNetTransport 37/37; the firmware built for the L432KC in all three
+  configurations without warnings.
 - The L432KC network bring-up moved into the STM32CubeIDE CMake project
   `iNetTransport/examples/stm32l432kc_atwin1500c_bringup` (the owner's
   template): its sources (`Core/`), the guide (`BRINGUP.md`) and the build

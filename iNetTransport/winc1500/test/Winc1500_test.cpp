@@ -231,11 +231,33 @@ static void testStartup() {
 		r.run(500);
 		check(r.host.hasDev(DeviceEvent::Failed) && r.chip->error() == winc_error_t::no_chip, "MISO high (no module): no_chip");
 		check(r.chip->stats().spiRetries >= 9, "after retries with SPI resets");
+		{
+			const winc_stats_t st = r.chip->stats();
+			check(st.echoMisses >= 10 && st.echoOr == 0xFF && st.echoAnd == 0xFF && st.echoLast == 0xFF,
+			      "the bytes read instead of the echo: always 0xFF");
+		}
 		const uint32_t f = r.chip->stats().failures;
 		r.run(1500);
 		check(r.chip->stats().failures > f, "and it tries again by itself");
 		r.sim.stuckMiso = -1;
 		check(r.runUntil(5000, [&] { return r.host.hasDev(DeviceEvent::Ready); }), "the module answering again: Ready");
+	}
+	{
+		Rig r;
+		r.sim.stuckMiso = 0x00;
+		r.chip->configure(r.cfg);
+		r.run(500);
+		const winc_stats_t st = r.chip->stats();
+		check(r.chip->error() == winc_error_t::no_chip, "MISO low: no_chip");
+		check(st.echoMisses >= 10 && st.echoOr == 0x00 && st.echoAnd == 0x00 && st.echoLast == 0x00,
+		      "the bytes read instead of the echo: always 0x00");
+	}
+	{
+		Rig r;
+		r.chip->configure(r.cfg);
+		const winc_stats_t st0 = r.chip->stats();
+		check(st0.echoMisses == 0 && st0.echoOr == 0x00 && st0.echoAnd == 0xFF, "no bytes recorded before any access");
+		check(r.runUntil(5000, [&] { return r.host.hasDev(DeviceEvent::Ready); }), "a module that answers: Ready");
 	}
 	{
 		Rig r;

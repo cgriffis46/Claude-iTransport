@@ -330,6 +330,25 @@ xWifi *g_wincIf = nullptr;
 ServiceStats g_wincStats = {};
 
 // What to look at when the module didn't start.
+// What MISO brought back while the driver waited for its commands' echo:
+// all 0x00, all 0xFF and varying bits point at different faults.
+void wincMiso(const WINC1500::winc_stats_t &st) {
+	if (st.echoMisses == 0) return;
+	const unsigned long n = static_cast<unsigned long>(st.echoMisses);
+	if (st.echoOr == 0x00) {
+		log_printf("[winc]   MISO read 0x00 every time (%lu bytes): nothing drives it, it is held low, or it is joined to "
+		           "MOSI (0x00 goes out while reading). Check MISO PA6 [A5] to the module alone, its 3.3 V, RESET_N high.", n);
+	} else if (st.echoAnd == 0xFF) {
+		log_printf("[winc]   MISO read 0xFF every time (%lu bytes): pulled up, the module silent. "
+		           "Check its 3.3 V, CHIP_EN and RESET_N high, MISO to the module's MISO pin.", n);
+	} else {
+		log_printf("[winc]   MISO varied (%lu bytes; bits ever 1 0x%02X, always 1 0x%02X, last 0x%02X), never the echo:", n,
+		           st.echoOr, st.echoAnd, st.echoLast);
+		log_printf("[winc]   MOSI/MISO swapped or touching, SCK not reaching the module, or noise "
+		           "(shorter wires, a ground wire, -DWINC_SPI_PRESCALER=SPI_BAUDRATEPRESCALER_32).");
+	}
+}
+
 void wincWhy(const Winc &winc) {
 	typedef WINC1500::winc_error_t E;
 	const WINC1500::winc_stats_t st = winc.stats();
@@ -339,6 +358,7 @@ void wincWhy(const Winc &winc) {
 		           static_cast<unsigned long>(st.transfers), static_cast<unsigned long>(st.spiRetries));
 		log_printf("[winc]   3.3 V and GND (the module draws 300 mA peaks); SCK PA5 [A4], MISO PA6 [A5], MOSI PA7 [A6], "
 		           "CS PA4 [A3], RESET_N PA3 [A2]; CHIP_EN and WAKE tied to 3.3 V.");
+		wincMiso(st);
 		break;
 	case E::wrong_chip:
 		log_printf("[winc] chip ID 0x%06lX is not an ATWINC1500 (0x1002B0 / 0x1003A0 expected): another module on SPI1?",
@@ -474,6 +494,7 @@ void statsLine(uint32_t upMs) {
 		           static_cast<unsigned long>(s.messagesIn), static_cast<unsigned long>(s.messagesOut),
 		           static_cast<unsigned long>(s.allocWaits), static_cast<unsigned long>(s.rxBytes),
 		           static_cast<unsigned long>(s.txBytes), static_cast<unsigned long>(g_wincStats.connections));
+		if (s.inits == 0) wincMiso(s);	// never started: what MISO says, each time
 	}
 #endif
 }

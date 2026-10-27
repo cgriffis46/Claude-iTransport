@@ -1,5 +1,6 @@
 # tls: HTTPS for xHttpServer. MbedTlsServer (iTls.h's iTlsServer on
-# mbedTLS), WebPassword (PBKDF2 for WebAuth), TlsFreeRtos.h (locks and the
+# mbedTLS), WebPassword (PBKDF2 for WebAuth), DeviceCert (a device's own
+# self-signed certificate, made at first start), TlsFreeRtos.h (locks and the
 # FreeRTOS heap), config/inet_mbedtls_config.h (mbedTLS sized for an
 # STM32F207), and hw/stm32/src/TlsStm32Rng.cpp (entropy from the MCU's
 # RNG, compiled into the application).
@@ -13,8 +14,10 @@ add_library(inet_tls STATIC
     inc/MbedTlsServer.h
     inc/WebPassword.h
     inc/TlsFreeRtos.h
+    inc/DeviceCert.h
     src/MbedTlsServer.cpp
     src/WebPassword.cpp
+    src/DeviceCert.cpp
 )
 target_include_directories(inet_tls PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/inc)
 target_link_libraries(inet_tls PUBLIC mbedtls_inet inet_core inet_http)

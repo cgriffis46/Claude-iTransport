@@ -36,8 +36,10 @@ static bool randomFn(uint8_t* out, size_t n, void*) {
 }
 static std::atomic<int> g_verifies{0};
 // The "hash" is the password itself, in the salt field: a stand-in.
+static void (*g_duringVerify)() = nullptr;   // runs inside a check, as another thread would
 static bool verifyFn(const WebUser& u, const char* pw, void*) {
     ++g_verifies;
+    if (g_duringVerify) g_duringVerify();
     return std::strncmp(reinterpret_cast<const char*>(u.salt), pw, sizeof u.salt) == 0 && std::strlen(pw) < sizeof u.salt;
 }
 static WebUser user(const char* name, WebRole role, const char* pw) {
@@ -301,6 +303,93 @@ int main() {
         check(has(w.request("GET", "/api/session", "Cookie: " + a1 + "\r\n"), "200") &&
                   has(w.request("GET", "/api/session", "Cookie: " + a2 + "\r\n"), "200"),
               "logins in the same millisecond don't evict each other");
+    }
+
+    std::printf("users at run time\n");
+    {
+        const std::string json = "Content-Type: application/json\r\n";
+        auto login = [&](const char* u, const char* p) {
+            return w.request("POST", "/api/login", json, std::string("{\"user\":\"") + u + "\",\"password\":\"" + p + "\"}");
+        };
+        std::string r = login("adm", "adm-pass");
+        const std::string admCookie = cookieOf(r);
+        check(has(w.request("GET", "/api/session", "Cookie: " + admCookie + "\r\n"), "200"), "a session before");
+        check(auth.userCount() == 3 && auth.hasUsers(), "three users from Config");
+
+        // The new table lives on the stack here and is gone after the call:
+        // WebAuth must have copied it.
+        {
+            char name[WebAuth::kMaxName + 1];
+            std::strcpy(name, "zoe");
+            const WebUser fresh[] = {user(name, WebRole::Admin, "zoe-pass")};
+            check(auth.setUsers(fresh, 1), "setUsers(): one admin");
+            std::memset(name, 'x', sizeof name - 1);
+        }
+        check(auth.userCount() == 1, "one user now");
+        check(has(w.request("GET", "/api/session", "Cookie: " + admCookie + "\r\n"), "401"), "every session ended");
+        check(has(login("adm", "adm-pass"), "401"), "the old users are gone");
+        r = login("zoe", "zoe-pass");
+        check(has(r, "200") && has(r, "\"user\":\"zoe\",\"role\":\"admin\""), "the new one logs in (its name copied)");
+
+        // A bad table changes nothing.
+        const std::string longName(WebAuth::kMaxName + 1, 'n');
+        const WebUser dup[] = {user("a", WebRole::Viewer, "p"), user("a", WebRole::Admin, "q")};
+        const WebUser none[] = {user("a", WebRole::None, "p")};
+        const WebUser empty[] = {user("", WebRole::Viewer, "p")};
+        const WebUser tooLong[] = {user(longName.c_str(), WebRole::Viewer, "p")};
+        const WebUser okName[] = {user(longName.c_str() + 1, WebRole::Viewer, "p")};
+        std::vector<WebUser> many;
+        static char names[WebAuth::kMaxUsers + 1][4];
+        for (size_t i = 0; i <= WebAuth::kMaxUsers; ++i) {
+            std::snprintf(names[i], sizeof names[i], "u%zu", i);
+            many.push_back(user(names[i], WebRole::Viewer, "p"));
+        }
+        check(!auth.setUsers(dup, 2) && !auth.setUsers(none, 1) && !auth.setUsers(empty, 1) &&
+                  !auth.setUsers(tooLong, 1) && !auth.setUsers(nullptr, 1) &&
+                  !auth.setUsers(many.data(), WebAuth::kMaxUsers + 1),
+              "refused: a name twice, role None, empty, too long, no array, too many");
+        check(auth.userCount() == 1 && has(login("zoe", "zoe-pass"), "200"), "and nothing changed");
+        check(auth.setUsers(many.data(), WebAuth::kMaxUsers) && auth.userCount() == WebAuth::kMaxUsers,
+              "kMaxUsers accepted");
+        check(auth.setUsers(okName, 1) && has(login(okName[0].name, "p"), "200"), "a kMaxName long name logs in");
+
+        // Lockouts are forgotten with the table.
+        const WebUser one[] = {user("kim", WebRole::Operator, "kim-pass")};
+        auth.setUsers(one, 1);
+        for (int i = 0; i < 6; ++i) login("kim", "wrong");
+        check(has(login("kim", "kim-pass"), "429"), "kim locked out");
+        auth.setUsers(one, 1);
+        check(has(login("kim", "kim-pass"), "200"), "a new table clears the lockout");
+
+        // The users change while a password is being checked: refused, and
+        // nothing counted against the new table.
+        static WebAuth* s_auth = &auth;
+        static const WebUser other[] = {user("lee", WebRole::Viewer, "lee-pass")};
+        g_duringVerify = [] { s_auth->setUsers(other, 1); };
+        r = login("kim", "kim-pass");
+        g_duringVerify = nullptr;
+        check(has(r, "401") && has(r, "users changed"), "a right password checked across setUsers(): refused");
+        auth.setUsers(one, 1);
+        g_duringVerify = [] { s_auth->setUsers(other, 1); };
+        r = login("kim", "nope");
+        g_duringVerify = nullptr;
+        check(has(r, "401") && has(login("lee", "lee-pass"), "200"), "a wrong one: 401, the new user unaffected");
+
+        // endSessions() and no users at all.
+        r = login("lee", "lee-pass");
+        const std::string lee = cookieOf(r);
+        auth.endSessions();
+        check(has(w.request("GET", "/api/session", "Cookie: " + lee + "\r\n"), "401"), "endSessions()");
+        check(auth.setUsers(nullptr, 0) && !auth.hasUsers(), "no users: allowed (a device not set up yet)");
+        r = login("lee", "lee-pass");
+        check(has(r, "503") && has(r, "not set up"), "logins then 503: not set up");
+
+        WebAuth::Config bad = c;
+        bad.users = dup;
+        bad.userCount = 2;
+        WebAuth badAuth(bad);
+        check(!badAuth.hasUsers(), "a bad table in Config: no users, rather than some");
+        auth.setUsers(users, 3);   // back for the threads
     }
 
     std::printf("threads\n");

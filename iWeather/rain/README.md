@@ -65,7 +65,7 @@ cmake --build build && ctest --test-dir build
 
 - Nothing here has run on a board. There is no node application yet: wiring the DS3231 to `TimeBase`, the SX1262 and `meshcore::Node`, the report task, and the gateway's WU upload are still to write.
 - The rain-rate rule (decay, 15 minutes to zero) is general knowledge of Davis consoles, not taken from a Davis document.
-- Weather Underground's upload fields (`rainin` for the last 60 minutes, `dailyrainin` since local midnight) are general knowledge and not checked against WU's current documentation.
+- Weather Underground's upload fields: `rainin` is "rain over the past hour" and `dailyrainin` is "rain since the start of the day", both in inches. That's how openHAB's `wundergroundupdatereceiver` binding (citing WU's [PWS Upload Protocol](https://support.weather.com/s/article/PWS-Upload-Protocol?language=en_US) page) and pywws describe them; the WU page itself couldn't be reached from here. The same sources give the upload: a GET to `https://rtupdate.wunderground.com/weatherstation/updateweatherstation.php` with `ID`, `PASSWORD` (the device's key), `action=updateraw`, `dateutc` (`YYYY-MM-DD HH:MM:SS` or `now`) and `softwaretype`, answered `success`.
 - The report and time sync use MeshCore's development data types (FF00-FFFF), which MeshCore doesn't allocate. Group packets are authenticated only by the channel key, so use a private channel.
 - The time sync reaches the node late by up to the mesh's listen-before-talk wait (4 s), so the node steps its clock only when it is more than 2 s off.
 - If a sync fails after the data reached the flash, the retry can write a batch twice: a duplicate, never a gap.

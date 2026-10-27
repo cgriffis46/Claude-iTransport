@@ -929,8 +929,13 @@ GNSS receivers on a UART (`iTransport`): `nmea/` holds what they share,
   since local midnight (fixed offset or an offset function for DST); after
   a silence over 30 min the hour is invalid for an hour, and the day is
   invalid if the silence crossed midnight; a total going back or jumping
-  over 5000 tips is a reset (nothing counted). WU's field meanings are
-  general knowledge.
+  over 5000 tips is a reset (nothing counted). WU's fields (rainin "rain
+  over the past hour", dailyrainin "since the start of the day", inches;
+  GET rtupdate.wunderground.com/weatherstation/updateweatherstation.php,
+  ID, PASSWORD = the device key, action=updateraw, dateutc "YYYY-MM-DD
+  HH:MM:SS" or "now", reply "success") as openHAB's binding (citing WU's
+  PWS Upload Protocol page) and pywws give them; WU's page is unreachable
+  from here.
 - Tests: `rain_core_test` (102), `rain_log_test` (103), `rain_log_lfs_test`
   (178; `LITTLEFS_DIR`; W25Q16 simulated, power cut at every flash op of an
   append), `rain_accumulator_test` (46), `xrain_logger_test` (39; its own
@@ -1539,8 +1544,8 @@ which records the commit in `SOURCE.txt`; fix bugs here, then sync.
   application (DS3231 -> `TimeBase`, the reed EXTI, the SX1262 and
   `meshcore::Node`, the report task, battery), the ESP32 gateway (an ESP32
   `iBlockTransport` for the SX1262, Wi-Fi, SNTP, the WU upload), and a log
-  dump (serial or the web server). The rate rule and WU's fields are
-  general knowledge. The rain node and gateway on MeshCore depend on a
+  dump (serial or the web server). The rate rule is general knowledge;
+  WU's fields are from openHAB and pywws, not WU's own page. The rain node and gateway on MeshCore depend on a
   private channel key (2 byte MAC, no sender authentication).
 - `iTransport/itransport/REMOVED.txt` is left over from the zip import;
   the files it names are already gone.

@@ -162,6 +162,9 @@ pull request, newest first.
   "STM32L4 HAL not found". Only a folder with the HAL in it is taken now,
   and the error lists what was looked at. Checked with a zip and an empty
   folder beside the package (the owner's report, from CubeIDE on Windows).
+- `wifi_secrets.h.example` holds the placeholders again. The firmware reads
+  only `wifi_secrets.h` (git-ignored), never the example, so a network
+  written into the example is both public and unused.
 
 ### 2026-10-26
 

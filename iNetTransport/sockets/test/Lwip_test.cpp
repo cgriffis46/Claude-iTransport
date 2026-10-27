@@ -19,6 +19,8 @@
 #include "lwip/sockets.h"
 #include "LwipNetif.h"
 #include "SocketNetDevice.h"
+#include "SocketUdpServer.h"
+#include "CaptiveDns.h"
 #include "SimDnsServer.h"
 #include "SimNtpServer.h"
 #include "xEthernet.h"
@@ -252,6 +254,24 @@ int main() {
         check(client.eth.syncTime(2000), "syncTime()");
         const int64_t diff = static_cast<int64_t>(client.eth.unixTimeMs()) - static_cast<int64_t>(ntp.unixMs);
         check(diff >= 0 && diff < 1000, "the server's time");
+    }
+
+    std::printf("a captive portal's DNS: SocketUdpServer on lwIP\n");
+    {
+        CaptiveDns portalDns(IpAddress(10, 1, 2, 3));
+        SocketUdpServer server(portalDns);
+        check(server.begin(IpAddress(127, 0, 0, 1), 53), "bound to lwIP's 127.0.0.1:53");
+        std::atomic<bool> quit{false};
+        std::thread t([&] { while (!quit) server.pump(50); });
+        IpAddress ip;
+        check(client.eth.resolve("any.name.example", ip, 2000) && ip == IpAddress(10, 1, 2, 3),
+              "any name resolves to the portal, through SocketNetDevice's DNS client");
+        check(client.eth.resolve("captive.apple.com", ip, 2000) && ip == IpAddress(10, 1, 2, 3), "and another");
+        quit = true;
+        t.join();
+        const SocketUdpServer::Stats st = server.stats();
+        check(st.received >= 2 && st.sent >= 2 && st.errors == 0, "answered through lwIP's sendto()");
+        server.end();
     }
 
     std::printf("the link going down\n");

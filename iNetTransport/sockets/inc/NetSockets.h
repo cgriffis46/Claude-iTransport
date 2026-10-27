@@ -80,6 +80,10 @@ inline int  selectNow(int maxFd, fd_set* r, fd_set* w) {
     struct timeval tv = {0, 0};
     return lwip_select(maxFd, r, w, nullptr, &tv);
 }
+inline int  selectWait(int maxFd, fd_set* r, uint32_t timeoutMs) {   // readable, or timeoutMs passes
+    struct timeval tv = {static_cast<long>(timeoutMs / 1000), static_cast<long>((timeoutMs % 1000) * 1000)};
+    return lwip_select(maxFd, r, nullptr, nullptr, &tv);
+}
 inline int  lastError() { return errno; }
 }  // namespace netsock
 
@@ -126,6 +130,10 @@ inline int  pendingError(int fd) {
 inline int  selectNow(int maxFd, fd_set* r, fd_set* w) {
     struct timeval tv = {0, 0};
     return ::select(maxFd, r, w, nullptr, &tv);
+}
+inline int  selectWait(int maxFd, fd_set* r, uint32_t timeoutMs) {   // readable, or timeoutMs passes
+    struct timeval tv = {static_cast<time_t>(timeoutMs / 1000), static_cast<suseconds_t>((timeoutMs % 1000) * 1000)};
+    return ::select(maxFd, r, nullptr, nullptr, &tv);
 }
 inline int  lastError() { return errno; }
 }  // namespace netsock

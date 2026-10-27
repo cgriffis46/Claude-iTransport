@@ -18,6 +18,8 @@ add_library(inet_sockets STATIC
     inc/NetSockets.h
     inc/SocketNetDevice.h
     src/SocketNetDevice.cpp
+    inc/SocketUdpServer.h
+    src/SocketUdpServer.cpp
 )
 target_include_directories(inet_sockets PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/inc)
 target_link_libraries(inet_sockets PUBLIC inet_core inet_dns inet_sntp)

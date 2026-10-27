@@ -37,8 +37,10 @@ set(ITRANSPORT_LIB_DIR ${CMAKE_CURRENT_SOURCE_DIR}/lib)
 # from hw/zephyr itself (ZephyrSpiBlockTransport; see
 # iRadio/examples/zephyr). Its host test is built below.
 # Nor has ESP-IDF: an ESP-IDF application compiles hw/esp32's
-# EspIdfUartTransport in its own component (see safeTransport's
-# examples/esp32). Its host test is built below too.
+# EspIdfUartTransport, EspIdfI2CTransport and the CMSIS-RTOS2 shim
+# (EspIdfCmsisOs2.cpp) in its own component (see safeTransport's
+# examples/esp32 and ESP32-xSensor-Library). Their host tests are built
+# below too; the shim's needs FREERTOS_KERNEL_DIR.
 #
 #   cmake -B build -DSENSOR_FW_HARDWARE=ARDUINO ...
 #
@@ -478,4 +480,88 @@ if(SENSOR_FW_BUILD_TESTS)
     )
     target_link_libraries(esp32_uart_test PRIVATE sensor_transport)
     add_test(NAME esp32_uart_test COMMAND esp32_uart_test)
+
+    # The real EspIdfI2CTransport (and its bus worker) behind the same
+    # stand-in ESP-IDF headers, with a single threaded CMSIS-RTOS2
+    # (test/esp32/SimCmsis.h) over ARM's real cmsis_os2.h.
+    add_executable(esp32_i2c_test
+        test/esp32/esp32_i2c_test.cpp
+        hw/esp32/src/EspIdfI2CTransport.cpp
+    )
+    target_include_directories(esp32_i2c_test PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/test/esp32/sim
+        ${CMAKE_CURRENT_SOURCE_DIR}/test/esp32
+        ${CMAKE_CURRENT_SOURCE_DIR}/hw/esp32/inc
+        ${CMAKE_CURRENT_SOURCE_DIR}/hw/freertos/inc
+    )
+    target_link_libraries(esp32_i2c_test PRIVATE sensor_transport)
+    add_test(NAME esp32_i2c_test COMMAND esp32_i2c_test)
+
+    # The real EspIdfOneWireTransport behind the same stand-ins, on a
+    # simulated 1-Wire line with a DS18B20 (test/esp32/SimOneWireLine.h).
+    add_executable(esp32_onewire_test
+        test/esp32/esp32_onewire_test.cpp
+        hw/esp32/src/EspIdfOneWireTransport.cpp
+    )
+    target_include_directories(esp32_onewire_test PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/test/esp32/sim
+        ${CMAKE_CURRENT_SOURCE_DIR}/test/esp32
+        ${CMAKE_CURRENT_SOURCE_DIR}/hw/esp32/inc
+        ${CMAKE_CURRENT_SOURCE_DIR}/hw/freertos/inc
+    )
+    target_link_libraries(esp32_onewire_test PRIVATE sensor_transport)
+    add_test(NAME esp32_onewire_test COMMAND esp32_onewire_test)
+
+    # The real EspIdfAdcScanner behind the same stand-ins (sim/esp_adc: a
+    # DMA that hands out queued frames, a calibration with a known line).
+    add_executable(esp32_adc_test
+        test/esp32/esp32_adc_test.cpp
+        hw/esp32/src/EspIdfAdcScanner.cpp
+    )
+    target_include_directories(esp32_adc_test PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/test/esp32/sim
+        ${CMAKE_CURRENT_SOURCE_DIR}/hw/esp32/inc
+    )
+    target_link_libraries(esp32_adc_test PRIVATE sensor_transport)
+    add_test(NAME esp32_adc_test COMMAND esp32_adc_test)
+
+    # The CMSIS-RTOS2 shim on FreeRTOS's own kernel (its POSIX port), and
+    # EspIdfI2CTransport on the shim with a real worker task. Needs a
+    # FreeRTOS-Kernel checkout, V10.5.1 as in ESP-IDF v5.3.2:
+    #   git clone --branch V10.5.1 https://github.com/FreeRTOS/FreeRTOS-Kernel
+    set(FREERTOS_KERNEL_DIR "" CACHE PATH "FreeRTOS-Kernel source, for esp32_cmsis_os2_test")
+    if(FREERTOS_KERNEL_DIR)
+        enable_language(C)                     # the kernel is C
+        set(_k ${FREERTOS_KERNEL_DIR})
+        add_library(freertos_posix_kernel STATIC
+            ${_k}/tasks.c ${_k}/queue.c ${_k}/list.c ${_k}/timers.c
+            ${_k}/portable/MemMang/heap_3.c
+            ${_k}/portable/ThirdParty/GCC/Posix/port.c
+            ${_k}/portable/ThirdParty/GCC/Posix/utils/wait_for_event.c
+        )
+        target_include_directories(freertos_posix_kernel PUBLIC
+            ${CMAKE_CURRENT_SOURCE_DIR}/test/esp32/kernel
+            ${_k}/include
+            ${_k}/portable/ThirdParty/GCC/Posix
+            ${_k}/portable/ThirdParty/GCC/Posix/utils
+        )
+        find_package(Threads REQUIRED)
+        target_link_libraries(freertos_posix_kernel PUBLIC Threads::Threads)
+        add_executable(esp32_cmsis_os2_test
+            test/esp32/esp32_cmsis_os2_test.cpp
+            hw/esp32/src/EspIdfCmsisOs2.cpp
+            hw/esp32/src/EspIdfI2CTransport.cpp
+        )
+        # The kernel's wrappers (test/esp32/kernel) come before the
+        # single threaded stand-ins in test/esp32/sim, which give only
+        # driver/i2c_master.h and esp_err.h here.
+        target_include_directories(esp32_cmsis_os2_test PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/test/esp32/kernel
+            ${CMAKE_CURRENT_SOURCE_DIR}/test/esp32/sim
+            ${CMAKE_CURRENT_SOURCE_DIR}/hw/esp32/inc
+            ${CMAKE_CURRENT_SOURCE_DIR}/hw/freertos/inc
+        )
+        target_link_libraries(esp32_cmsis_os2_test PRIVATE freertos_posix_kernel sensor_transport)
+        add_test(NAME esp32_cmsis_os2_test COMMAND esp32_cmsis_os2_test)
+    endif()
 endif()

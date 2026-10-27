@@ -52,6 +52,12 @@
 #define MBEDTLS_ASN1_PARSE_C
 #define MBEDTLS_ASN1_WRITE_C
 #define MBEDTLS_OID_C
+// A device's own self-signed certificate (DeviceCert.h): writing keys and
+// certificates. Only linked where DeviceCert::make() is called.
+#define MBEDTLS_PK_WRITE_C
+#define MBEDTLS_PEM_WRITE_C
+#define MBEDTLS_X509_CREATE_C
+#define MBEDTLS_X509_CRT_WRITE_C
 
 // ---- public-key crypto ----
 #define MBEDTLS_BIGNUM_C

@@ -1,7 +1,10 @@
 #pragma once
 // Stand-in for ESP-IDF's driver/uart.h (v5.3.2): the names
-// EspIdfUartTransport uses, over a simulated UART per port.
+// EspIdfUartTransport and EspIdfOneWireTransport use, over a simulated UART
+// per port. A port can have a `line` (a 1-Wire bus, say): what is written
+// goes to it, and what it hears back is put in rxData.
 #include "esp_err.h"
+#include "driver/gpio.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
 
@@ -34,6 +37,14 @@ struct SimUartPort {
     std::vector<TickType_t> readWaits;
     esp_err_t     failParam = ESP_OK, failPin = ESP_OK, failInstall = ESP_OK;
     bool          shortWrite = false;      // uart_write_bytes sends one byte less
+    bool          txOpenDrainAtSetPin = false;   // the TX pin already open drain when uart_set_pin ran
+    int           baud = 0;                // from uart_param_config / uart_set_baudrate
+    std::vector<int> bauds;                // every uart_set_baudrate
+    int           flushes = 0;
+    esp_err_t     failBaud = ESP_OK;
+    // The wire: given what was sent at `baud`, appends what comes back.
+    void        (*line)(SimUartPort& p, const uint8_t* tx, size_t n, void* ctx) = nullptr;
+    void*         lineCtx = nullptr;
 };
 struct SimUart { SimUartPort port[UART_NUM_MAX]; void reset() { *this = SimUart(); } };
 inline SimUart& simUart() { static SimUart s; return s; }
@@ -43,12 +54,16 @@ inline esp_err_t uart_param_config(uart_port_t p, const uart_config_t* c) {
     if (u.failParam != ESP_OK) return u.failParam;
     u.config = *c;
     u.configured = true;
+    u.baud = c->baud_rate;
     return ESP_OK;
 }
 inline esp_err_t uart_set_pin(uart_port_t p, int tx, int rx, int, int) {
     SimUartPort& u = simUart().port[p];
     if (u.failPin != ESP_OK) return u.failPin;
     u.tx = tx; u.rx = rx;
+    for (const SimGpio::Call& c : simGpio().directions) {
+        if (c.pin == tx && c.mode == GPIO_MODE_OUTPUT_OD) u.txOpenDrainAtSetPin = true;
+    }
     return ESP_OK;
 }
 inline esp_err_t uart_driver_install(uart_port_t p, int rxSize, int txSize, int, QueueHandle_t*, int) {
@@ -76,5 +91,19 @@ inline int uart_write_bytes(uart_port_t p, const void* src, size_t size) {
     const uint8_t* s = static_cast<const uint8_t*>(src);
     const size_t n = u.shortWrite && size ? size - 1 : size;
     u.txData.insert(u.txData.end(), s, s + n);
+    if (u.line) u.line(u, s, n, u.lineCtx);
     return static_cast<int>(n);
+}
+inline esp_err_t uart_set_baudrate(uart_port_t p, uint32_t baud) {
+    SimUartPort& u = simUart().port[p];
+    if (u.failBaud != ESP_OK) return u.failBaud;
+    u.baud = static_cast<int>(baud);
+    u.bauds.push_back(static_cast<int>(baud));
+    return ESP_OK;
+}
+inline esp_err_t uart_flush_input(uart_port_t p) {
+    SimUartPort& u = simUart().port[p];
+    ++u.flushes;
+    u.rxData.clear();
+    return ESP_OK;
 }

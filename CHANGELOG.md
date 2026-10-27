@@ -155,6 +155,14 @@ pull request, newest first.
     warnings.
   - Not run on a board; no node or gateway application yet. ([#60](https://github.com/cgriffis46/Claude-iTransport/pull/60))
 
+#### Fixed
+- The L432KC bring-up's package search (`bringup.cmake`) took the zip CubeMX
+  downloads (`stm32cube_fw_l4_v1182.zip`) for the package on Windows, where
+  the glob ignores case and the version sort put it first, and stopped with
+  "STM32L4 HAL not found". Only a folder with the HAL in it is taken now,
+  and the error lists what was looked at. Checked with a zip and an empty
+  folder beside the package (the owner's report, from CubeIDE on Windows).
+
 ### 2026-10-26
 
 #### Added

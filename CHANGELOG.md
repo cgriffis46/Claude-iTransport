@@ -9,6 +9,15 @@ pull request, newest first.
 
 ### 2026-10-27
 
+#### Changed
+- `iWeather/rain`: Weather Underground's upload fields checked against
+  openHAB's `wundergroundupdatereceiver` (which cites WU's PWS Upload
+  Protocol page) and pywws: `rainin` is rain over the past hour,
+  `dailyrainin` since the start of the day, as `RainAccumulator` already
+  computes them. Noted in `RainAccumulator.h`, the README and CLAUDE.md,
+  with the upload URL and parameters the gateway will need. WU's page
+  itself couldn't be reached from here. No code changes.
+
 #### Added
 - `iWeather/` (a new module) with `rain/`: firmware logic for Claude-WX's 8"
   tipping-bucket rain gauge (0.01" a tip), for an STM32L432KC node on FreeRTOS

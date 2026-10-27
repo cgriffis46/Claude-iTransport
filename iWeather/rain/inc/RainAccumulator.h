@@ -6,6 +6,16 @@
  *  since local midnight (Weather Underground's rainin and dailyrainin,
  *  in hundredths of an inch since a tip is 0.01").
  *
+ *  WU's PWS upload protocol (support.weather.com, "PWS Upload Protocol";
+ *  the page itself couldn't be reached from here) as openHAB's
+ *  wundergroundupdatereceiver, which cites it, and pywws describe it:
+ *  rainin "rain over the past hour", dailyrainin "rain since the start of
+ *  the day", both inches; a GET to
+ *  https://rtupdate.wunderground.com/weatherstation/updateweatherstation.php
+ *  (weatherstation.wunderground.com for past data) with ID, PASSWORD (the
+ *  device's key, not the account password), action=updateraw, dateutc
+ *  "YYYY-MM-DD HH:MM:SS" or "now", softwaretype; the reply is "success".
+ *
  *      rain::RainAccumulator acc(-5 * 3600);       // or setOffsetFn() for daylight saving
  *      acc.ingest(report.total, gatewayUtcSeconds);
  *      if (acc.hourValid(now)) rainin = acc.lastHourTips(now) / 100.0;

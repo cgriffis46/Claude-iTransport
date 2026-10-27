@@ -10,6 +10,26 @@ pull request, newest first.
 ### 2026-10-27
 
 #### Changed
+- The L432KC network bring-up moved into the STM32CubeIDE CMake project
+  `iNetTransport/examples/stm32l432kc_atwin1500c_bringup` (the owner's
+  template): its sources (`Core/`), the guide (`BRINGUP.md`) and the build
+  rules (`bringup.cmake`, shared with `stm32l432kc_bringup`, which still
+  builds the same firmware from the command line). The CubeIDE project
+  builds the ATWINC1500 firmware by default, the command-line one the W5500.
+  The STM32CubeL4 package is found in `~/STM32Cube/Repository` (the newest
+  version, or `STM32CUBE_L4_DIR`). The startup file comes from the package:
+  CubeIDE's empty-project startup names the DMA1 channel and TIM6 vectors
+  differently, so the SPI DMA and HAL tick handlers would never have run.
+  The network to join can be put in a git-ignored `Core/Inc/wifi_secrets.h`
+  (from `wifi_secrets.h.example`); without one the firmware stops before the
+  join and says so. `sysmem.c` (CubeIDE's `_sbrk`, which keeps the heap off
+  the main stack) is built in both. The two build folders committed with the
+  template (`Debug/`, `build/`) are removed and ignored. Built here as
+  CubeIDE runs it (Unix Makefiles, its toolchain file, Debug and Release)
+  and from the command line in all three configurations, from a path with a
+  space, against ST's cmsis_device_l4 and the V1.18.2 HAL and FreeRTOS:
+  no warnings; the ATWINC1500 image 55.6 KB flash, 47.6 KB RAM. Not opened
+  in CubeIDE, not run on the board.
 - `WebAuth`: `Config::users` is now copied at construction, and a table
   breaking a rule (a name empty, over `kMaxName` or given twice, a role of
   None) gives no users rather than some of them. ([#62](https://github.com/cgriffis46/Claude-iTransport/pull/62))

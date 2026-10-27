@@ -12,7 +12,7 @@ pull request, newest first.
 #### Changed
 - `WebAuth`: `Config::users` is now copied at construction, and a table
   breaking a rule (a name empty, over `kMaxName` or given twice, a role of
-  None) gives no users rather than some of them.
+  None) gives no users rather than some of them. ([#62](https://github.com/cgriffis46/Claude-iTransport/pull/62))
 - `iWeather/rain`: Weather Underground's upload fields checked against
   openHAB's `wundergroundupdatereceiver` (which cites WU's PWS Upload
   Protocol page) and pywws: `rainin` is rain over the past hour,
@@ -24,7 +24,7 @@ pull request, newest first.
 
 #### Added
 - A secure captive portal's parts for a Wi-Fi device (first user: the
-  hydroponics bucket's ESP32-S3):
+  hydroponics bucket's ESP32-S3) ([#62](https://github.com/cgriffis46/Claude-iTransport/pull/62)):
   - `CaptiveDns` (`iNetTransport/dns`): the portal's DNS server as an
     `iUdpResponder`. Every A (or ANY) query of class IN is answered with
     the portal's address. Other types get "no data", other opcodes

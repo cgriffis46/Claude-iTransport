@@ -64,6 +64,9 @@ pull request, newest first.
     - `EspIdfWifi` applies the provisioner's modes to ESP-IDF's Wi-Fi
       (v5.3.2): the AP on WPA2-PSK; the station on WPA2 or better (open
       only without a password), retried every 5 s from an esp_timer.
+      The AP's password can be given after `begin()` (`setApPassword()`):
+      a device that makes its own wants the radio running first, since
+      ESP-IDF's RNG is truly random only then.
     - Its events go to a callback, and it is `SocketNetDevice`'s
       platform. While the AP is up, the address reported stays the AP's,
       because an address change drops every socket.

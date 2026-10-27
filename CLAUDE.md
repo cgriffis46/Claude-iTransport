@@ -71,6 +71,9 @@ iRadio/                  radios: the Davis ISS receiver on an RFM69 or an
                          for the RAK4631 (Zephyr) and RAK11310 (Pico SDK)
 iCan/                    CAN: the iCan interface, the MCP2515 over SPI and
                          an STM32's own bxCAN through ST's HAL
+iWeather/                a weather station's own logic: rain/ (the tipping-
+                         bucket gauge: debounce, rate, a monthly tip log on
+                         LittleFS, MeshCore reports, the gateway's totals)
 ```
 
 safeTransport (the Safe interface, safety devices and zones, the safety
@@ -881,6 +884,61 @@ GNSS receivers on a UART (`iTransport`): `nmea/` holds what they share,
   spec, and SO/INT come back at 5 V (FT pins needed). The second node: an
   L432KC with an Adafruit TJA1051T/3 breakout (VIO at 3.3 V).
 
+### iWeather
+- `rain/` (`weather_rain`; `rain/README.md` has the picture): Claude-WX's
+  8" tipping bucket, 0.01" a tip, reed switch to GND with the pull-up. The
+  plan (the owner's, 2026-10-27): an L432KC node on FreeRTOS with an external
+  RTC (DS3231), SPI NOR + LittleFS, an SX1262 on MeshCore; the gateway an
+  ESP32 (Arduino Nano ESP32 in the receiver panel's Nano socket) uploading to
+  Weather Underground; the gateway sends the time. The Davis receiver is
+  shelved (no working transmitters).
+- `TipCounter`: 100 ms lockout from the last tip (bounces counted); a total
+  that never goes back (seed it at start-up), last and shortest interval;
+  32-bit atomics, interrupt writes. `rateNow()`: 3,600,000 / interval ms in
+  0.01 in/hr, the time since the last tip once longer, 0 after 15 min
+  (Davis-style, general knowledge). `TimeBase`: UTC from the ms tick,
+  seqlock, signed 32-bit differences (24.8 days either side).
+- The log: `rain/YYYY-MM.bin`, header 16 bytes ("RAIN", version 1, size 16,
+  tip um 254, year, month, flags, month start Unix s), then u32 ms since the
+  month's start per tip, never decreasing (a clock set back is clamped and
+  counted). `RainLogWriter::write()` opens, appends, syncs and closes per
+  batch (one file open at a time, so a reader can share the store between
+  batches); never writes into a file whose header or length isn't right
+  (badFile); a failed sync can duplicate a batch on retry, never lose it.
+  `rain/total` (12 bytes, "RTOT", total, ~total). `iRainStore` (open one
+  file, read, append, sync; save/load small files whole);
+  `LittleFsRainStore` on `LittleFsNor` (two file buffers, the fs lock per
+  call), built with `LITTLEFS_DIR` from iNetTransport's sources (`INET_DIR`).
+- `LogBatcher<N>`: write at 32 tips or the oldest 60 s old; 5 s hold-off
+  after a failure or with no time; full: refused and counted.
+  `xRainLogger<N>` (native FreeRTOS, header only): `edgeFromISR()` stamps the
+  tick (configTICK_RATE_HZ 1000) into a stream buffer (N stamps, trigger
+  32, a stamp only if 4 bytes free: whole or not at all); `step()` waits at
+  most what the batch allows (at least a tick unless due: never spins),
+  writes, saves the total. The stream buffer's receive uses the task's
+  notification index 0 (FreeRTOS V10.5.1's stream_buffer.c, read): don't
+  notify the logger task otherwise.
+- Messages (MeshCore group data, dev types): report 0xFF52, 20 bytes LE
+  (version, flags time-valid/log-failing/log-lost/RTC-lost, seq, total,
+  Unix time, rate, peak, battery mV, bounces); time sync 0xFF54, 10 bytes
+  (version, flags, UTC ms). `timeSyncSteps()`: step only past 2 s (LBT can
+  hold a packet 4 s). `ReportScheduler`: at start, at once on a storm's
+  first tip, 60 s while raining (15 min after the last tip), 15 min dry.
+- `RainAccumulator` (gateway): each report's new tips into the minute it was
+  heard (60 one-minute bins: the last hour, to a report interval) and today
+  since local midnight (fixed offset or an offset function for DST); after
+  a silence over 30 min the hour is invalid for an hour, and the day is
+  invalid if the silence crossed midnight; a total going back or jumping
+  over 5000 tips is a reset (nothing counted). WU's field meanings are
+  general knowledge.
+- Tests: `rain_core_test` (102), `rain_log_test` (103), `rain_log_lfs_test`
+  (178; `LITTLEFS_DIR`; W25Q16 simulated, power cut at every flash op of an
+  append), `rain_accumulator_test` (46), `xrain_logger_test` (39; its own
+  FreeRTOS stand-in in `rain/test/stub`, receive blocking only on an empty
+  buffer, woken at the trigger level, as V10.5.1). Timeouts of 60 s each.
+  17 deliberate breaks caught. Cortex-M4F `-std=gnu++14 -fno-exceptions
+  -fno-rtti -Os` against FreeRTOS V10.5.1: no warnings, no libatomic calls.
+
 ### PLCTransport: its own repository now
 The PLC tag database (`PlcTagRegistry`), the CIP tag codec and TCP
 server, and the tags as JSON for the web server (`PlcTagWebApi`, writes
@@ -1098,9 +1156,13 @@ cmake -S iRadio -B build -DSENSOR_FW_HARDWARE=HOST \
       -DITRANSPORT_BUILD_WIRINGPI=OFF -DSENSOR_FW_BUILD_TESTS=ON   # davis, rfm95, sx126x, aes_cmac, lorawan, meshcore tests
 cmake -S iCan -B build -DSENSOR_FW_HARDWARE=HOST \
       -DITRANSPORT_BUILD_WIRINGPI=OFF -DSENSOR_FW_BUILD_TESTS=ON   # mcp2515_test (+ mcp2515_ref_test, bxcan_test, bxcan_defs_test with their dirs)
+cmake -S iWeather -B build -DSENSOR_FW_BUILD_TESTS=ON \
+      [-DLITTLEFS_DIR=<littlefs v2.9.3>]                          # rain tests (no itransport needed)
 ```
 
-Last known results: isensor 40 tests (its drivers, ds18b20_esp32_test,
+Last known results: iWeather 5 (rain_core_test, rain_log_test,
+rain_accumulator_test, xrain_logger_test, rain_log_lfs_test with
+LITTLEFS_DIR; 2026-10-27). isensor 40 tests (its drivers, ds18b20_esp32_test,
 analog_probe_test, nmea_parser_test and sea_level_barometer_test, plus
 itransport's 14; 44 with BME68X_DIR and BMP3_DIR, not re-run since the new
 ones), iTransport 14 (with esp32_onewire_test and esp32_adc_test; 15 with
@@ -1334,6 +1396,10 @@ which records the commit in `SOURCE.txt`; fix bugs here, then sync.
     cgriffis46/hydroponics-projects): the ESP32 1-Wire transport, the ADC
     scanner and `iAnalogInput`, pH and EC probes, the XGZP6857D pressure
     driver, and the tag JSON so the HMI page is served by the ESP32 itself.
+43. `iWeather/rain`: the tipping-bucket rain gauge's logic (Claude-WX's
+    gauge) for an L432KC node on FreeRTOS: debounce, rate, a monthly tip log
+    on LittleFS, the logger task, MeshCore report and time sync, and the
+    gateway's last hour / today.
 
 ## Open items
 
@@ -1469,5 +1535,12 @@ which records the commit in `SOURCE.txt`; fix bugs here, then sync.
   `EspIdfOneWireTransport`, `EspIdfAdcScanner`, `xgzp6857d` and the probes
   have run only on the PC behind stand-in ESP-IDF headers; none compiled
   with ESP-IDF's toolchain here (its install wasn't allowed in that session).
+- `iWeather/rain`: not run on a board. Not written yet: the L432 node
+  application (DS3231 -> `TimeBase`, the reed EXTI, the SX1262 and
+  `meshcore::Node`, the report task, battery), the ESP32 gateway (an ESP32
+  `iBlockTransport` for the SX1262, Wi-Fi, SNTP, the WU upload), and a log
+  dump (serial or the web server). The rate rule and WU's fields are
+  general knowledge. The rain node and gateway on MeshCore depend on a
+  private channel key (2 byte MAC, no sender authentication).
 - `iTransport/itransport/REMOVED.txt` is left over from the zip import;
   the files it names are already gone.

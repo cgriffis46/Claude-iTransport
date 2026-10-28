@@ -404,6 +404,24 @@ if(SENSOR_FW_BUILD_TESTS)
     target_link_libraries(stm32_uart_transport_test PRIVATE sensor_transport)
     add_test(NAME stm32_uart_transport_test COMMAND stm32_uart_transport_test)
 
+    # The real Stm32HalSpiBlockTransport/Stm32SpiItCallbacks sources against
+    # the simulated HAL SPI in stub_hal_spi/ (whose receive sends the
+    # buffer, as ST's does).
+    add_executable(stm32_spi_block_transport_test
+        test/stm32_spi_block_transport_test.cpp
+        test/stub_hal_spi/fake_spi_hal.cpp
+        hw/stm32/src/Stm32HalSpiBlockTransport.cpp
+        hw/stm32/src/Stm32SpiItCallbacks.cpp
+    )
+    target_include_directories(stm32_spi_block_transport_test PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/test/stub_hal_spi
+        ${CMAKE_CURRENT_SOURCE_DIR}/test/stub
+        ${CMAKE_CURRENT_SOURCE_DIR}/hw/stm32/inc
+        ${CMAKE_CURRENT_SOURCE_DIR}/hw/freertos/inc
+    )
+    target_link_libraries(stm32_spi_block_transport_test PRIVATE sensor_transport)
+    add_test(NAME stm32_spi_block_transport_test COMMAND stm32_spi_block_transport_test)
+
     # The real Stm32RtcClock.cpp against the simulated RTC in stub_hal_rtc/.
     add_executable(stm32_rtc_clock_test
         test/stm32_rtc_clock_test.cpp

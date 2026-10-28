@@ -21,7 +21,7 @@ pull request, newest first.
   transport already did). New `stm32_spi_block_transport_test`: the real
   transport and callbacks on a stand-in HAL whose receive sends the buffer
   as ST's does; reads by interrupt and DMA fail without the fix. iTransport
-  15/15 at ITRANSPORT_DEBUG 0 and 3, iNetTransport 38/38.
+  15/15 at ITRANSPORT_DEBUG 0 and 3, iNetTransport 38/38. ([#65](https://github.com/cgriffis46/Claude-iTransport/pull/65))
 
 
 #### Changed
@@ -36,7 +36,7 @@ pull request, newest first.
   MISO copying MOSI. `Winc1500_test`: the bytes always 0xFF, always 0x00,
   none before any access (a deliberate break of the recording caught);
   iNetTransport 37/37; the firmware built for the L432KC in all three
-  configurations without warnings.
+  configurations without warnings. ([#65](https://github.com/cgriffis46/Claude-iTransport/pull/65))
 - The L432KC network bring-up moved into the STM32CubeIDE CMake project
   `iNetTransport/examples/stm32l432kc_atwin1500c_bringup` (the owner's
   template): its sources (`Core/`), the guide (`BRINGUP.md`) and the build

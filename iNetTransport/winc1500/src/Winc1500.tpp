@@ -229,6 +229,7 @@ bool winc1500<TTransport>::opStep(uint32_t now, bool &again) {
 		return true;
 	case 2:
 		if (_b[0] == _cmd[0]) { _op.step = 3; _op.polls = 0; again = true; return true; }
+		noteEchoMiss(_b[0]);
 		if (++_op.polls >= resp_polls) return false;
 		_op.step = 1; again = true;
 		return true;

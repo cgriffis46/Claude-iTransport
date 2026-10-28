@@ -7,9 +7,36 @@ pull request, newest first.
 
 ## Unreleased
 
-### 2026-10-27
+### 2026-10-28
+
+#### Fixed
+- `Stm32HalSpiBlockTransport`: reads put 0x00 on MOSI. ST's
+  `HAL_SPI_Receive_IT`/`_DMA` on a full-duplex master transmit the
+  receive buffer itself (`HAL_SPI_TransmitReceive_*(pData, pData)`, read
+  in the L4 HAL V1.18.2), so each read sent whatever the buffer held: on
+  the owner's ATWINC1500 the byte just received (its echo `CA`/`C9`) went
+  straight back, which the module takes as a new command, so start-up
+  failed after the chip ID read. The buffer is zeroed first;
+  `SpiBlockTransport`'s rule is now that a read clocks out 0x00 (the Pico
+  transport already did). New `stm32_spi_block_transport_test`: the real
+  transport and callbacks on a stand-in HAL whose receive sends the buffer
+  as ST's does; reads by interrupt and DMA fail without the fix. iTransport
+  15/15 at ITRANSPORT_DEBUG 0 and 3, iNetTransport 38/38. ([#65](https://github.com/cgriffis46/Claude-iTransport/pull/65))
+
 
 #### Changed
+- `winc1500`: `winc_stats_t` also records what came back on MISO while the
+  driver waited for a command's echo and wasn't it (`echoMisses`, and the
+  bits ever 1, always 1 and last: `echoOr`, `echoAnd`, `echoLast`), so a
+  silent module (always 0xFF), a MISO held low or joined to MOSI (always
+  0x00) and miswiring or noise (varying) can be told apart without a logic
+  analyzer. The L432KC bring-up prints it after `[winc] no answer on
+  SPI1` and on each `[stats]` line until the module starts. Asked for after
+  the owner's first runs with the Adafruit breakout, whose captures showed
+  MISO copying MOSI. `Winc1500_test`: the bytes always 0xFF, always 0x00,
+  none before any access (a deliberate break of the recording caught);
+  iNetTransport 37/37; the firmware built for the L432KC in all three
+  configurations without warnings. ([#65](https://github.com/cgriffis46/Claude-iTransport/pull/65))
 - The L432KC network bring-up moved into the STM32CubeIDE CMake project
   `iNetTransport/examples/stm32l432kc_atwin1500c_bringup` (the owner's
   template): its sources (`Core/`), the guide (`BRINGUP.md`) and the build

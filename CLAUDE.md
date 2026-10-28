@@ -109,7 +109,10 @@ arduino, linux, rp2040, zephyr and esp32. Sources use flat `#include "Foo.h"`; e
   flags, shared by I2C/SPI/1-Wire.
 - `hw/stm32/`: `Stm32HalI2CTransport`, `Stm32HalSPITransport`,
   `Stm32HalSpiBlockTransport`, `Stm32HalUartTransport`,
-  `Stm32HalOneWireTransport`, and the HAL interrupt callbacks
+  `Stm32HalOneWireTransport` (`Stm32HalSpiBlockTransport` zeroes a read's
+  buffer first: ST's full-duplex receive transmits the buffer itself, and
+  an ATWINC1500 takes those bytes as commands; `stm32_spi_block_transport_test`
+  on `test/stub_hal_spi/`), and the HAL interrupt callbacks
   `Stm32{I2C,Spi,Uart}ItCallbacks.cpp`. These callbacks override the
   HAL's weak ones, so they must be compiled into the application, never
   pulled from a static library. The STM32 headers include the

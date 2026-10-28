@@ -7,7 +7,22 @@ pull request, newest first.
 
 ## Unreleased
 
-### 2026-10-27
+### 2026-10-28
+
+#### Fixed
+- `Stm32HalSpiBlockTransport`: reads put 0x00 on MOSI. ST's
+  `HAL_SPI_Receive_IT`/`_DMA` on a full-duplex master transmit the
+  receive buffer itself (`HAL_SPI_TransmitReceive_*(pData, pData)`, read
+  in the L4 HAL V1.18.2), so each read sent whatever the buffer held: on
+  the owner's ATWINC1500 the byte just received (its echo `CA`/`C9`) went
+  straight back, which the module takes as a new command, so start-up
+  failed after the chip ID read. The buffer is zeroed first;
+  `SpiBlockTransport`'s rule is now that a read clocks out 0x00 (the Pico
+  transport already did). New `stm32_spi_block_transport_test`: the real
+  transport and callbacks on a stand-in HAL whose receive sends the buffer
+  as ST's does; reads by interrupt and DMA fail without the fix. iTransport
+  15/15 at ITRANSPORT_DEBUG 0 and 3, iNetTransport 38/38.
+
 
 #### Changed
 - `winc1500`: `winc_stats_t` also records what came back on MISO while the

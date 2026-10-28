@@ -143,6 +143,13 @@ typedef struct winc_stats_t {
 	uint32_t heldReplies;	// received data left waiting in the module: the buffer was in use
 	uint32_t rxBytes;		// TCP payload, module -> host
 	uint32_t txBytes;		// TCP payload, host -> module
+	// What came back on MISO, since power-up, while waiting for a command's
+	// echo and wasn't it: for telling a silent module from a miswired one
+	// (always 0x00, always 0xFF, or bits that vary).
+	uint32_t echoMisses;	// bytes read that weren't the echo
+	uint8_t echoOr;			// their bits ever 1
+	uint8_t echoAnd;		// their bits always 1 (0xFF until the first)
+	uint8_t echoLast;		// the last of them
 } winc_stats_t;
 
 enum class winc_error_t : uint8_t {
@@ -222,6 +229,11 @@ public:
 		s.heldReplies = _stats.heldReplies.load();
 		s.rxBytes = _stats.rxBytes.load();
 		s.txBytes = _stats.txBytes.load();
+		s.echoMisses = _stats.echoMisses.load();
+		const uint32_t e = _stats.echoBits.load();
+		s.echoOr = static_cast<uint8_t>(e);
+		s.echoAnd = static_cast<uint8_t>(e >> 8);
+		s.echoLast = static_cast<uint8_t>(e >> 16);
 		return s;
 	}
 
@@ -439,8 +451,19 @@ private:
 
 	struct Stats {
 		std::atomic<uint32_t> transfers{0}, spiRetries{0}, failures{0}, inits{0}, interrupts{0},
-			messagesIn{0}, messagesOut{0}, allocWaits{0}, heldReplies{0}, rxBytes{0}, txBytes{0};
+			messagesIn{0}, messagesOut{0}, allocWaits{0}, heldReplies{0}, rxBytes{0}, txBytes{0}, echoMisses{0};
+		// echoOr | echoAnd << 8 | echoLast << 16, in one word so a reader
+		// sees the three together. Written by the driver's thread only.
+		std::atomic<uint32_t> echoBits{0x0000FF00u};
 	} _stats;
+
+	void noteEchoMiss(uint8_t b) {
+		const uint32_t e = _stats.echoBits.load();
+		const uint32_t o = (e & 0xFFu) | b;
+		const uint32_t a = (e >> 8) & 0xFFu & b;
+		_stats.echoBits.store(o | a << 8 | static_cast<uint32_t>(b) << 16);
+		_stats.echoMisses++;
+	}
 };
 
 }  // namespace WINC1500

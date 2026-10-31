@@ -9,6 +9,12 @@ pull request, newest first.
 
 ### 2026-10-31
 
+#### Added
+- The L432KC bring-up firmware logs link changes after start-up, for the
+  W5500, ESP-AT and ATWINC1500 alike: `link lost`, `link back after N ms`, the
+  new address, `address gone`, and `time: ... (stepped N ms)` when the clock
+  is set again. Before, a lost network showed only on the `[stats]` line.
+
 #### Changed
 - CLAUDE.md: the ATWINC1500 rejoined by itself after its network went away
   twice on the owner's board (the access point's firmware update, then its

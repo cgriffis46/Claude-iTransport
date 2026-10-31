@@ -13,6 +13,7 @@
  *           handshake, the firmware's version), joining the network,
  *           then the echo service; why it stopped, if it does.
  *   Both:   a DNS lookup and the time (SNTP), once there is an address.
+ *   After:  link lost / back, a new address, the clock set again.
  */
 
 #include <stdio.h>
@@ -448,6 +449,67 @@ void wincStart() {
 }
 #endif
 
+// Link, address and clock changes after start-up, each logged once when the
+// loop below sees it (polled every 500 ms: a drop shorter than that can be
+// missed). The drivers rejoin and xNetInterface sets the time again by
+// themselves; this only says so.
+struct LinkWatch {
+	xNetInterface *net;
+	const char *tag;
+	bool link, addr;
+	uint32_t downAt;		// tick the link was seen lost
+	uint64_t unixMs;		// the clock at the last poll, 0 not set
+	uint32_t tick;			// and the tick then
+};
+
+void watchStart(LinkWatch &w, xNetInterface *net, const char *tag) {
+	w.net = net;
+	w.tag = tag;
+	if (net == nullptr) return;
+	w.link = net->linkUp();
+	w.addr = net->hasAddress();
+	w.downAt = 0;
+	w.unixMs = net->unixTimeMs();
+	w.tick = osKernelGetTickCount();
+}
+
+void watchStep(LinkWatch &w) {
+	if (w.net == nullptr) return;
+	const uint32_t now = osKernelGetTickCount();
+	const bool link = w.net->linkUp();
+	if (link != w.link) {
+		w.link = link;
+		if (!link) {
+			w.downAt = now;
+			log_printf("[%s] link lost; the driver rejoins by itself", w.tag);
+		} else {
+			log_printf("[%s] link back after %lu ms", w.tag, static_cast<unsigned long>(now - w.downAt));
+		}
+	}
+	const bool addr = w.net->hasAddress();
+	if (addr != w.addr) {
+		w.addr = addr;
+		if (addr) logAddress(w.tag, w.net->address());
+		else log_printf("[%s] address gone", w.tag);
+	}
+	// The clock moved by more than the tick did: it was set (again).
+	const uint64_t unixMs = w.net->unixTimeMs();
+	if (unixMs != 0) {
+		char when[40];
+		if (w.unixMs == 0) {
+			log_printf("[%s] time: %s", w.tag, utcStr(unixMs, when, sizeof when));
+		} else {
+			const int64_t step = static_cast<int64_t>(unixMs - w.unixMs) - static_cast<int64_t>(now - w.tick);
+			if (step > 50 || step < -50) {
+				log_printf("[%s] time: %s (stepped %ld ms)", w.tag, utcStr(unixMs, when, sizeof when),
+				           static_cast<long>(step));
+			}
+		}
+	}
+	w.unixMs = unixMs;
+	w.tick = now;
+}
+
 void statsLine(uint32_t upMs) {
 	uint64_t now = 0;
 #if BRINGUP_ETH
@@ -517,12 +579,25 @@ void bringupThread(void *) {
 	wincStart();
 #endif
 
+	// Link changes from here on (start-up logged its own).
+	LinkWatch watch[3] = {};
+#if BRINGUP_ETH
+	watchStart(watch[0], g_eth, "eth");
+#endif
+#if BRINGUP_WIFI
+	watchStart(watch[1], g_wifi, "wifi");
+#endif
+#if BRINGUP_WINC
+	watchStart(watch[2], g_wincIf, "winc");
+#endif
+
 	// Heartbeat on LD3, statistics every STATS_PERIOD_MS.
 	const uint32_t t0 = osKernelGetTickCount();
 	uint32_t lastStats = t0;
 	for (;;) {
 		osDelay(500);
 		HAL_GPIO_TogglePin(LED_GPIO_Port, LED_Pin);
+		for (LinkWatch &w : watch) watchStep(w);
 		const uint32_t now = osKernelGetTickCount();
 		if (now - lastStats >= STATS_PERIOD_MS) {
 			lastStats = now;

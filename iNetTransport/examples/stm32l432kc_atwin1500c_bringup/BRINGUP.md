@@ -218,6 +218,12 @@ Once it's running, the `[stats]` line every 10 s is the health check:
 - `uart overflows` above 0 means the ESP's bytes are arriving faster than
   the driver thread drains them.
 
+After start-up, changes get a line of their own as the main loop sees them
+(it looks every 500 ms, so a shorter drop can be missed): `link lost`,
+`link back after N ms`, the new `address` once DHCP answers, `address gone`,
+and `time: ... (stepped N ms)` when the clock is set again (after a rejoin,
+or the next sync). The drivers rejoin by themselves; these lines only say so.
+
 A logic analyzer on CS, SCK, MOSI and MISO, decoded as SPI mode 0, makes the
 W5500 easy to read. A VERSIONR read is `00 39 00` out and `04` back on the
 fourth byte.

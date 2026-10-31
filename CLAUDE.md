@@ -1038,8 +1038,8 @@ doesn't allow the specifications to be distributed.
   access point's firmware update (about 4 min) and, 10 s after that
   rejoin, its "disable" button (about 100 s). The
   driver rejoined by itself both times, DHCP and the module's time again
-  each time, no restarts or SPI retries (seen only on the stats line: the
-  bring-up logs no link changes). `net_bringup.py --wifi` afterwards: all
+  each time, no restarts or SPI retries (seen on the stats line; the
+  bring-up has logged link changes since). `net_bringup.py --wifi` afterwards: all
   four passed (connect 13.2 ms median, 550.5 ms worst; latency 9.4 ms
   median; echo to 16 KB; 50 cycles).
 - `winc1500` run on a module (2026-10-28): the NUCLEO-L432KC bring-up with

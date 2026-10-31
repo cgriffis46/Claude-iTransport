@@ -7,6 +7,18 @@ pull request, newest first.
 
 ## Unreleased
 
+### 2026-10-31
+
+#### Changed
+- CLAUDE.md: the ATWINC1500 driver's first run on a module (the NUCLEO-L432KC
+  bring-up with Adafruit's breakout, firmware 19.6.1: start-up, join, DHCP,
+  DNS, time, the echo service listening), how the breakout was updated from
+  19.4.4, the faults found on the way, and what captures of Microchip's own
+  driver against 19.6.1 confirmed in `WincProtocol.h` (boot, HIF registers,
+  connect, DHCP, DNS, time, accept, recv, send) and where it differs. The
+  logic analyser's limits (4 channels, 10 MS/s: SPI at 2.5 MHz to decode)
+  and the Nucleo's SB16/SB18 under "Debugging on hardware". No code changes.
+
 ### 2026-10-28
 
 #### Fixed

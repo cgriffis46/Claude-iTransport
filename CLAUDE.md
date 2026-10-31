@@ -1019,6 +1019,47 @@ doesn't allow the specifications to be distributed.
   answered a byte late, a socket freed before the host's CLOSE, the
   session checked on SEND (the host makes up an accepted socket's
   session; the firmware can only echo it).
+- `winc1500` run on a module (2026-10-28): the NUCLEO-L432KC bring-up with
+  Adafruit's ATWINC1500 breakout (chip 0x1003A0, rev 3A0), firmware
+  19.6.1, SPI at 2.5 MHz (`WINC_SPI_PRESCALER=SPI_BAUDRATEPRESCALER_32`):
+  module ready in 302 ms, joined (WPA2) in 122 ms, DHCP, DNS
+  (`pool.ntp.org`), the module's NTP time, echo listening on :7; no SPI
+  retries or restarts in the first minute. Not yet on the module: TCP
+  data either way (`net_bringup.py`), an accept, transfers over 248
+  bytes, rejoining, a lost network. The breakout came with 19.4.4, which
+  the driver refuses (19.4's DHCP message is 16 bytes): updated to
+  19.6.1 with Arduino's WiFi101 firmware updater (its FirmwareUpdater
+  sketch on a Feather 32u4: CS 10, IRQ 3, RST 11, EN and WAKE on 3V,
+  `WiFi.setPins()` first in `setup()`; it also wrote one root
+  certificate, 324 bytes at flash 0x4000). Faults found on the way:
+  `Stm32HalSpiBlockTransport` sent the buffer's old bytes on MOSI while
+  reading, which the module takes as commands (fixed in #65); MOSI and
+  MISO touching on the breadboard (MISO a copy of MOSI); the SSID's case.
+  Before the fix, the module answered with RST tied high but never with RST
+  on A2; that wasn't isolated, and A2 works now.
+- Microchip's driver (WiFi101 on the Feather, 4 MHz) captured against
+  firmware 19.6.1 and decoded (2026-10-28). Everything `WincProtocol.h`
+  says about what the bring-up uses matches: boot (efuse bit 31, boot ROM
+  0x10ADD09E, gp1 0x102, start 0xEF522F61), the host version 0x13521352
+  (WiFi101 also claims 19.5.2), tstrM2mRev (19.6.1 needs a host of 19.3.0
+  or later), the HIF registers and steps (0x108C, 0x1078 polled, 0x150400,
+  0x106C = address << 2 | 2; 0x1070 bit 0 cleared, 0x1084, RX done = bit
+  1), connect (108 bytes: passphrase @0, security @65, channel @68, SSID
+  @70, no-save @103), the connection state (state, error), DHCP (20 bytes,
+  lease @16), DNS (the name with its NUL; the reply 68 bytes, the address
+  @64), the system time (8), accept (12: listening socket @8, the module's
+  socket @9), recv (8) and its reply (16; the data at body + offset @10),
+  send (16; the data 80 bytes after the body; one byte written as two),
+  the send reply (8), session IDs echoed. With the CRC off a block read or
+  write is C8/C7 + a 3-byte address + a 3-byte size, and after a block
+  write the module answers 00 C3 00. WiFi101 differs harmlessly: no-save 0
+  (ours 1), a message's header and body in two block writes and the F3
+  token in a CS window of its own (ours in one: the module takes it),
+  data in 248 byte pieces, an SSL cipher list (group 5) set at start-up,
+  and the module's GPIOs (0x20100/0x20108, likely its LEDs) driven.
+  WiFi101's `getTime()` on the 32u4 seemed to count from 2000 (AVR's
+  epoch), not 1970; the module's time itself was right. Not captured:
+  bind, listen, close. The captures and decoders weren't kept here.
 
 ### iNetTransport on the STM32F207 (and ESP32)
 - The F207 has its own Ethernet MAC and runs lwIP (CubeMX). The same
@@ -1196,6 +1237,13 @@ exports; `tools/saleae/saleae_log.py` turns them into a timeline.
   --pins "0=bus-irq,1=transfer,2=state,3=fault"`. The CSV formats it
   reads are from memory of Saleae's documentation: check them against
   the first real export.
+- The owner's analyser has 4 channels and its exports step in 100 ns
+  (10 MS/s): SPI needs 2.5 MHz or less to decode (at 10 MHz each bit is one
+  sample). For SPI clip CS, SCK, MOSI and MISO; there is no room for IRQ.
+  WiFi101 sets its SPI clock in `nm_bus_wrapper_samd21.cpp`'s `SPISettings`
+  (12 MHz; an 8 MHz 32u4 makes 4 MHz of it, which still decoded). On the
+  NUCLEO-L432KC, SB16 and SB18 join A4/A5 (SCK/MISO) to D4/D5: anything on
+  D5, such as the sensor bring-up's 921600 debug UART, shows up on MISO.
 - `saleae_log.py --rtc-edge --i2c i.csv --digital d.csv --sqw 0 --pps 3`:
   which SQW edge an RTC's seconds tick on (from fast reads of register 0,
   each taken at its last START), and the SQW against the PPS.
@@ -1509,6 +1557,10 @@ which records the commit in `SOURCE.txt`; fix bugs here, then sync.
     `CaptiveDns`, `SocketUdpServer`, `CaptiveRedirect`, `WifiProvisioner`,
     `EspIdfWifi`, `EspIdfSettings`, `DeviceCert`, and WebAuth's users at
     run time.
+45. The ATWINC1500 on a real module: the L432KC bring-up as an STM32CubeIDE
+    project, MOSI held at 0x00 during STM32 SPI reads, the MISO report, the
+    module updated to 19.6.1, Microchip's own driver captured as the
+    reference, and our driver through start-up, join, DHCP, DNS and time.
 
 ## Open items
 
@@ -1524,15 +1576,18 @@ which records the commit in `SOURCE.txt`; fix bugs here, then sync.
   granularity (no QSPI or memory mapping). FatFs's commit isn't atomic
   (it deletes, then renames). A constantly-read file can make a commit
   wait up to `busyWaitMs`.
-- ATWINC1500: not run on a module. The simulator follows Microchip's
-  driver, not the module (timing, dummy bytes and the firmware's
-  behaviour are guesses where the driver doesn't pin them down). Arduino
+- ATWINC1500: run on one module through start-up, join, DHCP, DNS, time
+  and listening (see above); TCP data, an accept, transfers over 248
+  bytes, rejoining and a lost network not yet. The simulator follows
+  Microchip's driver, not the module (timing, dummy bytes and the
+  firmware's behaviour are guesses where the driver doesn't pin them
+  down). Arduino
   splits block transfers into 248 byte pieces; ours are up to 1488 bytes
   in one (the packet size is set to 8 KB, as Microchip's driver does, but
   that size of transfer is untested on a module). No TLS on the module,
   UDP, power save, AP/provisioning, scanning, WPS, 802.1X/WEP, SNTP server
-  choice or OTA. Firmware 19.6.1/19.7 differences beyond 19.5.2's driver
-  are unknown.
+  choice or OTA. Firmware 19.6.1 matches 19.5.2's driver for every message
+  captured (see above); 19.7 is unknown.
 - `SocketNetDevice` has not run on an F207 or an ESP32: compiled for
   Cortex-M3 against lwIP 2.2.1 with CubeMX-like options, and run over lwIP
   on a PC. No Xtensa toolchain was used for the ESP32.

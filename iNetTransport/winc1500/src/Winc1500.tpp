@@ -716,8 +716,29 @@ void winc1500<TTransport>::socketFailed(uint8_t s, SocketEvent ev) {
 }
 
 template <typename TTransport>
+void winc1500<TTransport>::dropPending(Listener &L) {
+	if (L.pendW >= 0) queueClose(L.pendW);
+	L.pendW = -1;
+}
+
+// The connection kept for this port, to the socket that now listens on it.
+template <typename TTransport>
+void winc1500<TTransport>::takePending(uint8_t s, Listener &L) {
+	Sock &k = _sock[s];
+	k.mode = Sock::Established;
+	k.w = L.pendW;
+	k.session = L.pendSession;
+	k.ip = L.pendIp;
+	_wOwner[L.pendW] = s;
+	_wSession[L.pendW] = L.pendSession;
+	L.pendW = -1;
+	emit(s, SocketEvent::Connected);
+}
+
+template <typename TTransport>
 void winc1500<TTransport>::listenerFailed(uint8_t l) {
 	Listener &L = _lst[l];
+	dropPending(L);
 	if (L.w >= 0) queueClose(L.w);
 	const uint16_t port = L.port;
 	L = Listener();
@@ -733,6 +754,7 @@ template <typename TTransport>
 void winc1500<TTransport>::dropSockets(uint32_t now) {
 	(void)now;
 	for (uint8_t l = 0; l < winc_listeners; ++l) {
+		dropPending(_lst[l]);
 		if (_lst[l].w >= 0) queueClose(_lst[l].w);
 		_lst[l] = Listener();
 	}
@@ -860,12 +882,17 @@ void winc1500<TTransport>::progress(uint32_t now) {
 		k.mode = Sock::Listening;
 		k.reported = false;
 		_lst[l].idle = false;
-		if (_lst[l].st == Listener::Open) { k.reported = true; emit(s, SocketEvent::Listening); }
+		if (_lst[l].st == Listener::Open) {
+			k.reported = true;
+			emit(s, SocketEvent::Listening);
+			if (_lst[l].pendW >= 0) takePending(s, _lst[l]);
+		}
 	}
 	// A listening socket nobody listens on: closed after a while.
 	for (uint8_t l = 0; l < winc_listeners; ++l) {
 		Listener &L = _lst[l];
 		if (L.st == Listener::Free) continue;
+		if (L.pendW >= 0 && now - L.pendSince > winc_listen_linger_ms) dropPending(L);	// nobody came for it
 		bool wanted = false;
 		for (uint8_t s = 0; s < _nSocks; ++s) {
 			if ((_sock[s].mode == Sock::Listening || _sock[s].req == Sock::ListenReq) && _sock[s].port == L.port) wanted = true;
@@ -874,6 +901,7 @@ void winc1500<TTransport>::progress(uint32_t now) {
 		if (!L.idle) { L.idle = true; L.idleSince = now; continue; }
 		if (_txPending && (_txFor == TxFor::bind || _txFor == TxFor::listen) && _txIdx == static_cast<int8_t>(l)) continue;
 		if (L.st == Listener::NeedBind || now - L.idleSince > winc_listen_linger_ms) {
+			dropPending(L);
 			if (L.w >= 0) queueClose(L.w);
 			L = Listener();
 		}
@@ -1531,7 +1559,18 @@ void winc1500<TTransport>::ipMessage(uint8_t op, const uint8_t *p, uint16_t n, u
 			}
 		}
 		_wSession[cw] = nextSession();
-		queueClose(cw);	// nobody listening: turn the peer away
+		if (l >= 0 && _lst[l].pendW < 0) {
+			// Nobody listening this moment (a server between a close and its
+			// next listen()): kept for the next listen() on the port.
+			Listener &L = _lst[l];
+			L.pendW = cw;
+			L.pendSession = _wSession[cw];
+			L.pendIp = IpAddress(p[4], p[5], p[6], p[7]);
+			L.pendSince = now;
+			_wOwner[cw] = kPendW;
+			return;
+		}
+		queueClose(cw);	// nobody listening, and one already waiting: turn the peer away
 		return;
 	}
 	case sock_cmd_connect: {

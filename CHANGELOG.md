@@ -10,6 +10,8 @@ pull request, newest first.
 ### 2026-10-31
 
 #### Changed
+- `net_bringup.py` and `BRINGUP.md`: `--wifi` is for the ATWINC1500 build too
+  (echo only).
 - CLAUDE.md: the ATWINC1500 driver's first run on a module (the NUCLEO-L432KC
   bring-up with Adafruit's breakout, firmware 19.6.1: start-up, join, DHCP,
   DNS, time, the echo service listening), how the breakout was updated from
@@ -19,6 +21,26 @@ pull request, newest first.
   logic analyser's limits (4 channels, 10 MS/s: SPI at 2.5 MHz to decode)
   and the Nucleo's SB16/SB18 under "Debugging on hardware". No code changes.
   ([#66](https://github.com/cgriffis46/Claude-iTransport/pull/66))
+
+#### Fixed
+- `winc1500`: an 8 KB echo stalled on the owner's board. The module answered
+  a RECV with a 1460 byte TCP segment, the driver read 1400 of it and left the
+  rest, and with it the module's next message, waiting for the reader; the
+  echo service was waiting on a write whose SEND reply was that next message.
+  `winc_rx_bytes` is now 1572, the most a RECV reply can carry within the HIF
+  limit, so every reply is read whole and released at once (172 bytes more
+  RAM). `Winc1500_test`'s `testFlood`: 1460 and 1572 byte replies to a reader
+  with 100 bytes of room, while it writes twice: both writes go out (the
+  second didn't with 1400).
+- `winc1500`: the PC test script's churn test failed at its first connection.
+  A connection the module accepted while the echo service was between a close
+  and its next listen() was closed at once; it is now kept (one per port) for
+  the next listen() and closed after 2 s if nobody comes. `Winc1500_test`
+  checks the hand-over with data sent while waiting, a second peer turned
+  away, and the 2 s limit (without the backlog six checks fail).
+- iNetTransport 38/38 at ITRANSPORT_DEBUG 0 and 3; the L432KC bring-up builds
+  without warnings (192 bytes more code, 200 more RAM). Not yet run on the
+  module.
 
 ### 2026-10-28
 

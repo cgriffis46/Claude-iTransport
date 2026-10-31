@@ -39,8 +39,9 @@ pull request, newest first.
   checks the hand-over with data sent while waiting, a second peer turned
   away, and the 2 s limit (without the backlog six checks fail).
 - iNetTransport 38/38 at ITRANSPORT_DEBUG 0 and 3; the L432KC bring-up builds
-  without warnings (192 bytes more code, 200 more RAM). Not yet run on the
-  module.
+  without warnings (192 bytes more code, 200 more RAM). On the module
+  (`net_bringup.py --wifi`): connect, echo from 1 byte to 16 KB, latency and
+  50 connect/echo/close cycles all pass.
 
 ### 2026-10-28
 

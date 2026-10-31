@@ -496,11 +496,31 @@ static void testListen() {
 	check(r.runUntil(50, [&] { return r.host.has(1, SocketEvent::Listening); }), "Listening at once: the module's socket is still listening");
 	const int c2 = r.sim.peerConnect(80);
 	check(c2 >= 0 && r.runUntil(200, [&] { return r.host.has(1, SocketEvent::Connected); }), "the next peer: socket 1");
+	// A server between a close and its next listen(): the module has
+	// already accepted the peer (the owner's board, 2026-10-31: churn).
 	const int c3 = r.sim.peerConnect(80);
 	r.run(50);
-	check(c3 >= 0 && r.sim.conn(c3).deviceClosed, "a peer while nobody listens: closed");
+	check(c3 >= 0 && !r.sim.conn(c3).deviceClosed, "a peer while nobody listens: kept for the next listen()");
+	const int c4 = r.sim.peerConnect(80);
+	r.run(50);
+	check(c4 >= 0 && r.sim.conn(c4).deviceClosed, "a second one meanwhile: closed (a backlog of one)");
+	r.sim.peerSend(c3, std::string("early"));
+	r.run(20);
+	r.host.takeRx(0);   // the first connection's request, still in the test's buffer
+	r.chip->close(0);
+	r.run(20);
+	check(r.chip->listen(0, 80), "socket 0 closed, and listening again");
+	check(r.runUntil(50, [&] { return r.host.count(0, SocketEvent::Connected) == 2; }), "the waiting peer is its connection at once");
+	check(r.drain(0, 5, 200) == std::vector<uint8_t>({'e', 'a', 'r', 'l', 'y'}), "with what it sent while it waited");
+	r.host.send(0, std::vector<uint8_t>({'h', 'i'}));
+	check(r.runUntil(200, [&] { return r.sim.fromDevice(c3).size() == 2; }), "and answers go to it");
 	const int listening = r.sim.openSockets();
-	r.run(2500);
+	const int c5 = r.sim.peerConnect(80);
+	r.run(1800);
+	check(c5 >= 0 && !r.sim.conn(c5).deviceClosed, "a peer nobody comes for: still kept after 1.8 s");
+	r.run(400);
+	check(r.sim.conn(c5).deviceClosed, "and closed after 2 s");
+	r.run(200);
 	check(r.sim.openSockets() == listening - 1, "the listening socket closed after 2 s with nobody listening");
 	r.chip->close(0);
 	r.chip->close(1);
@@ -512,6 +532,36 @@ static void testListen() {
 	check(r.chip->listen(4, 83) && r.runUntil(100, [&] { return r.host.has(4, SocketEvent::Failed); }), "a third port: Failed (two at once)");
 	check(r.sim.misuse == 0, "no misuse");
 	r.misuseReport();
+}
+
+// A RECV reply bigger than the reader's room, while the writer waits for
+// its SEND's reply: the owner's board, 2026-10-31 (an 8 KB echo stalled:
+// a 1460 byte TCP segment didn't fit a 1400 byte buffer, the rest stayed
+// in the module, and with it every later message, the SEND's reply too).
+static void testFlood() {
+	std::printf("a reply bigger than the reader's room\n");
+	for (uint16_t seg : {uint16_t(1460), uint16_t(winc_rx_bytes)}) {
+		Rig r;
+		r.up();
+		r.sim.recvMax = seg;
+		check(r.chip->listen(0, 7) && r.runUntil(200, [&] { return r.host.has(0, SocketEvent::Listening); }), "listening");
+		const int c = r.sim.peerConnect(7);
+		check(c >= 0 && r.runUntil(200, [&] { return r.host.has(0, SocketEvent::Connected); }), "connected");
+		r.host.rxCap[0] = 100;   // a reader with little room, which doesn't read: it waits on its writes
+		const auto in = pattern(seg, 3);
+		r.sim.peerSend(c, in.data(), in.size());
+		r.run(50);
+		r.host.send(0, std::vector<uint8_t>(20, 'a'));
+		r.run(50);
+		r.host.send(0, std::vector<uint8_t>(20, 'b'));
+		char what[96];
+		std::snprintf(what, sizeof what, "a %u byte reply waiting for the reader: both writes still go out", static_cast<unsigned>(seg));
+		check(r.runUntil(500, [&] { return r.sim.fromDevice(c).size() == 40; }), what);
+		r.host.rxCap[0] = 4096;
+		check(r.drain(0, seg, 500) == in && !r.host.overrun, "and the reader gets all of it, in order, once it reads");
+		check(r.sim.misuse == 0, "no misuse");
+		r.misuseReport();
+	}
 }
 
 static void testDnsTime() {
@@ -645,6 +695,7 @@ int main() {
 	testWifi();
 	testTcp();
 	testListen();
+	testFlood();
 	testDnsTime();
 	testLinkLoss();
 	testFaults();

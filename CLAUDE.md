@@ -1006,7 +1006,12 @@ doesn't allow the specifications to be distributed.
   replies copied to a 1400 byte buffer and RX done at once; a reader that
   falls behind holds that buffer (other replies then wait in the module).
   One SEND in flight per socket. Listening: a module socket per port,
-  accepted connections numbered by the module; 2 ports. The module
+  accepted connections numbered by the module; 2 ports; a connection the
+  module accepts while nobody listens on the port is kept (one per port)
+  for the next listen() and closed after 2 s. The receive buffer
+  (`winc_rx_bytes`, 1572) holds the data of any RECV reply, so a reply is
+  read whole and released at once: one left half-read in the module keeps
+  every later message back, a SEND's reply too. The module
   doesn't rejoin: the driver does, every 5 s, silently. 11.6 KB code,
   3.9 KB RAM (L432, -Os). `test/sim/SimWinc1500.h` answers the SPI byte
   by byte as Microchip's driver expects; `WincRef_test`
@@ -1019,6 +1024,15 @@ doesn't allow the specifications to be distributed.
   answered a byte late, a socket freed before the host's CLOSE, the
   session checked on SEND (the host makes up an accepted socket's
   session; the firmware can only echo it).
+- On the module (2026-10-31), `net_bringup.py --wifi`: connect and latency
+  (9.3 ms median for 32 bytes) passed and echo up to 4000 bytes came back
+  whole, but an 8 KB echo stalled after 1280 bytes (a 1460 byte segment in
+  a 1400 byte buffer, the SEND's reply held behind the rest) and the churn
+  test's first connection was closed at once (accepted by the module
+  between the echo service's close and its next listen()). Both fixed
+  here (the 1572 byte buffer, the backlog of one), with
+  `Winc1500_test`'s `testFlood` and listen checks; not yet re-run on the
+  module.
 - `winc1500` run on a module (2026-10-28): the NUCLEO-L432KC bring-up with
   Adafruit's ATWINC1500 breakout (chip 0x1003A0, rev 3A0), firmware
   19.6.1, SPI at 2.5 MHz (`WINC_SPI_PRESCALER=SPI_BAUDRATEPRESCALER_32`):
@@ -1576,9 +1590,13 @@ which records the commit in `SOURCE.txt`; fix bugs here, then sync.
   granularity (no QSPI or memory mapping). FatFs's commit isn't atomic
   (it deletes, then renames). A constantly-read file can make a commit
   wait up to `busyWaitMs`.
-- ATWINC1500: run on one module through start-up, join, DHCP, DNS, time
-  and listening (see above); TCP data, an accept, transfers over 248
-  bytes, rejoining and a lost network not yet. The simulator follows
+- ATWINC1500: run on one module through start-up, join, DHCP, DNS, time,
+  accepts and echo up to 4000 bytes (see above); the 8 KB echo and churn
+  fixes not yet re-run there, nor rejoining and a lost network. With
+  several connections, one socket's RECV reply can still wait in the
+  module while another socket's reader holds the receive buffer; a
+  reader that stops reading while it waits on a write could then stall
+  the other (only one buffer; not seen, not yet handled). The simulator follows
   Microchip's driver, not the module (timing, dummy bytes and the
   firmware's behaviour are guesses where the driver doesn't pin them
   down). Arduino

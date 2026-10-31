@@ -105,8 +105,16 @@ const uint8_t  winc_alloc_fails_max		= 25;		// requests in a row with no buffer 
 
 // Received data: the most taken from the module at a time. RAM: the
 // driver keeps one buffer this size, and one of
-// winc_tx_bytes for the messages it sends.
-const uint16_t winc_rx_bytes = 1400;
+// winc_tx_bytes for the messages it sends. Big enough for the data of any
+// RECV reply (no HIF message is over hif_max_bytes, and the data comes
+// after the header and at least the reply itself), so a reply is always
+// read whole and released at once. One left half-read in the module would
+// keep every later message back, a SEND's reply among them: a reader
+// waiting on its write would then never read, and never let it go (the
+// owner's board, 2026-10-31: an 8 KB echo stalled; TCP segments of 1460
+// bytes didn't fit 1400). That the limit holds for the module's messages
+// as well as the host's is read from Microchip's m2m_hif.h, not seen.
+const uint16_t winc_rx_bytes = WINC::hif_max_bytes - WINC::hif_header_bytes - WINC::recv_reply_bytes;
 const uint16_t winc_tx_bytes = WINC::hif_header_bytes + WINC::send_data_offset + WINC::socket_max_send;
 
 const uint8_t winc_listeners = 2;	// ports listened on at once
@@ -327,14 +335,24 @@ private:
 		uint32_t since = 0;
 		bool idle = false;
 		uint32_t idleSince = 0;
+		// A connection the module accepted while nobody listened on the
+		// port: kept for the next listen() (a backlog of one), closed after
+		// winc_listen_linger_ms.
+		int8_t pendW = -1;
+		uint16_t pendSession = 0;
+		IpAddress pendIp;
+		uint32_t pendSince = 0;
 	};
 	static const uint8_t kFreeW = 0xFF;
 	static const uint8_t kStrayW = 0xFE;			// closing, or an accepted peer nobody wants
+	static const uint8_t kPendW = 0xFD;			// accepted, waiting for a listen() (Listener::pendW)
 	static const uint8_t kListenerW = 0x80;		// | listener index
 	int8_t allocW(uint8_t owner);
 	void queueClose(int8_t w);
 	void socketFailed(uint8_t s, SocketEvent ev);
 	void listenerFailed(uint8_t l);
+	void dropPending(Listener &L);
+	void takePending(uint8_t s, Listener &L);
 	uint16_t nextSession() { if (++_session == 0) ++_session; return _session; }
 	void emit(uint8_t s, SocketEvent ev) { if (_host) _host->socketEvent(s, ev); }
 	void devEvent(DeviceEvent ev) { if (_host) _host->deviceEvent(ev); }

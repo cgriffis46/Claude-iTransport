@@ -226,7 +226,7 @@ fourth byte.
 
 ```sh
 python3 iNetTransport/tools/net_bringup.py 192.168.1.77          # the address from the log
-python3 iNetTransport/tools/net_bringup.py 192.168.4.20 --wifi   # ESP-AT: echo only
+python3 iNetTransport/tools/net_bringup.py 192.168.4.20 --wifi   # ESP-AT or ATWINC1500: echo only
 ```
 
 It runs these tests, and exits 0 only if all of them pass:

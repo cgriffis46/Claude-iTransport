@@ -10,7 +10,7 @@ on the W5500 interface, and echo alone on the ESP-AT one. This script
 checks each byte that comes back, and measures what the link does:
 
   python3 net_bringup.py 192.168.1.77            # Ethernet: everything
-  python3 net_bringup.py 192.168.4.20 --wifi     # ESP-AT: echo tests only
+  python3 net_bringup.py 192.168.4.20 --wifi     # ESP-AT or ATWINC1500: echo tests only
   python3 net_bringup.py --self-test             # the script against a local stand-in
 
 Exit status 0 when every test passed. Standard library only.
@@ -308,7 +308,7 @@ def run(args):
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("host", nargs="?", help="the board's address (from its log)")
-    p.add_argument("--wifi", action="store_true", help="ESP-AT interface: echo tests only")
+    p.add_argument("--wifi", action="store_true", help="ESP-AT or ATWINC1500 build (echo only): echo tests only")
     p.add_argument("--kb", type=int, default=1024, help="KB for each throughput test (default 1024)")
     p.add_argument("--churn", type=int, default=50, help="connect/close cycles (default 50)")
     p.add_argument("--timeout", type=float, default=10.0, help="seconds before a stalled step fails (default 10)")

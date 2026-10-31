@@ -1034,7 +1034,14 @@ doesn't allow the specifications to be distributed.
   `Winc1500_test`'s `testFlood` and listen checks; re-run on the module the
   same day: connect (24.1 ms median, 891.6 ms worst once, not chased),
   echo of 13 sizes from 1 byte to 16 KB, latency (9.5 ms median) and 50
-  connect/echo/close cycles all passed.
+  connect/echo/close cycles all passed. Then a lost network, twice: the
+  access point's firmware update (about 4 min) and, 10 s after that
+  rejoin, its "disable" button (about 100 s). The
+  driver rejoined by itself both times, DHCP and the module's time again
+  each time, no restarts or SPI retries (seen only on the stats line: the
+  bring-up logs no link changes). `net_bringup.py --wifi` afterwards: all
+  four passed (connect 13.2 ms median, 550.5 ms worst; latency 9.4 ms
+  median; echo to 16 KB; 50 cycles).
 - `winc1500` run on a module (2026-10-28): the NUCLEO-L432KC bring-up with
   Adafruit's ATWINC1500 breakout (chip 0x1003A0, rev 3A0), firmware
   19.6.1, SPI at 2.5 MHz (`WINC_SPI_PRESCALER=SPI_BAUDRATEPRESCALER_32`):
@@ -1593,9 +1600,9 @@ which records the commit in `SOURCE.txt`; fix bugs here, then sync.
   (it deletes, then renames). A constantly-read file can make a commit
   wait up to `busyWaitMs`.
 - ATWINC1500: run on one module through start-up, join, DHCP, DNS, time,
-  accepts, echo up to 16 KB and 50 connections in a row (see above); not
-  yet rejoining, a lost network, throughput, or more than one connection
-  at once. With
+  accepts, echo up to 16 KB, 50 connections in a row and rejoining after
+  a lost network (see above); not yet throughput, or more than one
+  connection at once. With
   several connections, one socket's RECV reply can still wait in the
   module while another socket's reader holds the receive buffer; a
   reader that stops reading while it waits on a write could then stall

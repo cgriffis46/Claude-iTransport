@@ -10,6 +10,9 @@ pull request, newest first.
 ### 2026-10-31
 
 #### Changed
+- CLAUDE.md: the ATWINC1500 rejoined by itself after its network went away
+  twice on the owner's board, and `net_bringup.py --wifi` passed afterwards;
+  rejoining is no longer an open item. No code changes.
 - `net_bringup.py` and `BRINGUP.md`: `--wifi` is for the ATWINC1500 build too
   (echo only). ([#67](https://github.com/cgriffis46/Claude-iTransport/pull/67))
 - CLAUDE.md: the ATWINC1500 driver's first run on a module (the NUCLEO-L432KC

@@ -18,6 +18,7 @@ pull request, newest first.
   connect, DHCP, DNS, time, accept, recv, send) and where it differs. The
   logic analyser's limits (4 channels, 10 MS/s: SPI at 2.5 MHz to decode)
   and the Nucleo's SB16/SB18 under "Debugging on hardware". No code changes.
+  ([#66](https://github.com/cgriffis46/Claude-iTransport/pull/66))
 
 ### 2026-10-28
 

@@ -1034,9 +1034,9 @@ doesn't allow the specifications to be distributed.
   `Winc1500_test`'s `testFlood` and listen checks; re-run on the module the
   same day: connect (24.1 ms median, 891.6 ms worst once, not chased),
   echo of 13 sizes from 1 byte to 16 KB, latency (9.5 ms median) and 50
-  connect/echo/close cycles all passed. Then a lost network: the access
-  point went away twice (about 4 min, then about 100 s, 10 s after the
-  first rejoin; whether the second was the AP itself wasn't settled). The
+  connect/echo/close cycles all passed. Then a lost network, twice: the
+  access point's firmware update (about 4 min) and, 10 s after that
+  rejoin, its "disable" button (about 100 s). The
   driver rejoined by itself both times, DHCP and the module's time again
   each time, no restarts or SPI retries (seen only on the stats line: the
   bring-up logs no link changes). `net_bringup.py --wifi` afterwards: all

@@ -11,7 +11,8 @@ pull request, newest first.
 
 #### Changed
 - CLAUDE.md: the ATWINC1500 rejoined by itself after its network went away
-  twice on the owner's board, and `net_bringup.py --wifi` passed afterwards;
+  twice on the owner's board (the access point's firmware update, then its
+  "disable" button), and `net_bringup.py --wifi` passed afterwards;
   rejoining is no longer an open item. No code changes.
 - `net_bringup.py` and `BRINGUP.md`: `--wifi` is for the ATWINC1500 build too
   (echo only). ([#67](https://github.com/cgriffis46/Claude-iTransport/pull/67))

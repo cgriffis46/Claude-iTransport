@@ -1031,8 +1031,10 @@ doesn't allow the specifications to be distributed.
   test's first connection was closed at once (accepted by the module
   between the echo service's close and its next listen()). Both fixed
   here (the 1572 byte buffer, the backlog of one), with
-  `Winc1500_test`'s `testFlood` and listen checks; not yet re-run on the
-  module.
+  `Winc1500_test`'s `testFlood` and listen checks; re-run on the module the
+  same day: connect (24.1 ms median, 891.6 ms worst once, not chased),
+  echo of 13 sizes from 1 byte to 16 KB, latency (9.5 ms median) and 50
+  connect/echo/close cycles all passed.
 - `winc1500` run on a module (2026-10-28): the NUCLEO-L432KC bring-up with
   Adafruit's ATWINC1500 breakout (chip 0x1003A0, rev 3A0), firmware
   19.6.1, SPI at 2.5 MHz (`WINC_SPI_PRESCALER=SPI_BAUDRATEPRESCALER_32`):
@@ -1591,8 +1593,9 @@ which records the commit in `SOURCE.txt`; fix bugs here, then sync.
   (it deletes, then renames). A constantly-read file can make a commit
   wait up to `busyWaitMs`.
 - ATWINC1500: run on one module through start-up, join, DHCP, DNS, time,
-  accepts and echo up to 4000 bytes (see above); the 8 KB echo and churn
-  fixes not yet re-run there, nor rejoining and a lost network. With
+  accepts, echo up to 16 KB and 50 connections in a row (see above); not
+  yet rejoining, a lost network, throughput, or more than one connection
+  at once. With
   several connections, one socket's RECV reply can still wait in the
   module while another socket's reader holds the receive buffer; a
   reader that stops reading while it waits on a write could then stall

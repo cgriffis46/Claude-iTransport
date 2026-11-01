@@ -981,7 +981,12 @@ doesn't allow the specifications to be distributed.
   startup names vectors differently (`DMA1_CH2_IRQHandler`,
   `TIM6_DACUNDER_IRQHandler`) and a misnamed handler links silently to
   `Default_Handler`. The Wi-Fi network is in a git-ignored
-  `Core/Inc/wifi_secrets.h`. On Windows give CMake `-G "Unix Makefiles"`
+  `Core/Inc/wifi_secrets.h`. `BRINGUP_HMI` (on in the CubeIDE project)
+  adds an SSD1306 128x64 and an LPS35HW on I2C1 at PA9/PA10 (not PB6/PB7:
+  SB16/SB18 join those to SPI1; not with ESP-AT, which uses PA9/PA10) and
+  the HMI from `hmi/bringup.json` (tables made at build time with Python 3,
+  else the committed copies in `hmi/`). I2C1's TIMINGR (0x10909CEC, 100 kHz
+  at 80 MHz) is ST's example value, not recomputed. On Windows give CMake `-G "Unix Makefiles"`
   or Ninja (it picks Visual Studio otherwise, which can't cross-compile).
 - The L432 is most likely the node that sends data out (a transmitter:
   MQTT, `xHttpClient`), not the one that receives or serves. Size new

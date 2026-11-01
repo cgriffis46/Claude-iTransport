@@ -22,6 +22,15 @@
 #define WINC_SPI_PRESCALER SPI_BAUDRATEPRESCALER_8
 #endif
 
+/* The SSD1306 OLED and LPS35HW on I2C1 (PA9/PA10), with the HMI. */
+#ifndef BRINGUP_HMI
+#define BRINGUP_HMI 0
+#endif
+/* I2C1's TIMINGR at an 80 MHz PCLK1: 100 kHz. 0x00702991 for 400 kHz. */
+#ifndef I2C1_TIMING
+#define I2C1_TIMING 0x10909CEC
+#endif
+
 /* ESP-AT Wi-Fi on USART1. */
 #ifndef BRINGUP_WIFI
 #define BRINGUP_WIFI 0

@@ -1,0 +1,44 @@
+{
+  "name": "bringup",
+  "display": {"type": "ssd1306", "height": 64},
+  "refreshMs": 1000,
+  "samples": {
+    "sys.time": 52245,
+    "sys.up": 3725,
+    "lps.press": 1013.4,
+    "lps.temp": 21.6,
+    "net.link": true,
+    "net.rssi": -44,
+    "net.ip0": 192, "net.ip1": 168, "net.ip2": 1, "net.ip3": 101,
+    "net.conns": 62,
+    "sys.heap": 19800
+  },
+  "screens": [
+    {"id": "home",
+     "items": [
+       {"at": [0, 0], "text": "Bring-up"},
+       {"at": [13, 0], "time": "sys.time", "format": "hhmmss"},
+       {"at": [0, 1], "text": "Press"},
+       {"at": [6, 1], "value": "lps.press", "width": 7, "decimals": 1, "unit": " hPa"},
+       {"at": [0, 2], "text": "Temp"},
+       {"at": [6, 2], "value": "lps.temp", "width": 7, "decimals": 1, "unit": "°C"},
+       {"at": [0, 3], "text": "Link"},
+       {"at": [6, 3], "state": "net.link", "on": "up", "off": "down"},
+       {"at": [11, 3], "value": "net.rssi", "width": 4, "unit": " dBm"},
+       {"at": [0, 4], "text": "IP"},
+       {"at": [3, 4], "value": "net.ip0", "width": 3},
+       {"at": [6, 4], "text": "."},
+       {"at": [7, 4], "value": "net.ip1", "width": 3},
+       {"at": [10, 4], "text": "."},
+       {"at": [11, 4], "value": "net.ip2", "width": 3},
+       {"at": [14, 4], "text": "."},
+       {"at": [15, 4], "value": "net.ip3", "width": 3},
+       {"at": [0, 5], "text": "Conns"},
+       {"at": [6, 5], "value": "net.conns", "width": 7},
+       {"at": [0, 6], "text": "Heap"},
+       {"at": [6, 6], "value": "sys.heap", "width": 7, "unit": " B"},
+       {"at": [0, 7], "text": "Up"},
+       {"at": [6, 7], "time": "sys.up", "format": "hhmmss"}
+     ]}
+  ]
+}

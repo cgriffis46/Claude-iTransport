@@ -14,6 +14,10 @@
  *                         CHIP_EN, WAKE: 3.3 V   LED: LD3, PB3 [D13]
  *
  *   One of the three per build (an L432 board has one network interface).
+ *
+ *   The display and sensor (BRINGUP_HMI; not with ESP-AT, which has these pins):
+ *   I2C1 SCL PA9 [D1], SDA PA10 [D0]: SSD1306 OLED 0x3C, LPS35HW 0x5D.
+ *   (Not PB6/PB7 [D5/D4]: SB16/SB18 join them to SPI1's PA5/PA6.)
  */
 #ifndef MAIN_H
 #define MAIN_H
@@ -36,6 +40,7 @@ extern "C" {
 #define LED_GPIO_Port       GPIOB
 
 extern SPI_HandleTypeDef  hspi1;
+extern I2C_HandleTypeDef  hi2c1;    /* display and sensor */
 extern UART_HandleTypeDef huart1;   /* ESP-AT module */
 extern UART_HandleTypeDef huart2;   /* log */
 

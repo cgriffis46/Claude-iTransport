@@ -28,6 +28,9 @@ It is two projects that build the same firmware from the same sources:
   with ESP-AT v2.x (recommended), or an ESP-01 with AT 1.7 or later
 - Or an ATWINC1500 module (Adafruit's ATWINC1500 breakout, or any with the
   module's SPI pins brought out), firmware 19.5.0 or later
+- Optionally, for the HMI (`BRINGUP_HMI`, on in the CubeIDE project): an
+  SSD1306 128x64 I2C OLED and an LPS35HW pressure sensor breakout (Adafruit's
+  has pull-ups on SDA and SCL)
 - Jumper wires, kept short (under 10 cm) if you can: SPI runs at up to 20 MHz
 - A PC on the same network, with Python 3
 - STM32CubeIDE (it brings the toolchain and CMake), or `arm-none-eabi-gcc` 11
@@ -77,6 +80,24 @@ firmware 19.5.0 or later (Arduino IDE: the WiFi101 firmware updater).
 
 The ESP-01 also needs GPIO0 and GPIO2 high to boot from flash. Most modules
 have pull-ups on them.
+
+| OLED (SSD1306 128x64, I2C) and LPS35HW | NUCLEO-L432KC | |
+|---|---|---|
+| VCC / VIN | 3V3 | |
+| GND | GND | |
+| SCL | PA9 [D1] | I2C1, 100 kHz (`-DI2C1_TIMING=0x00702991` for 400 kHz); both devices on the same two wires |
+| SDA | PA10 [D0] | |
+
+The OLED answers at 0x3C (0x3D with its address jumper moved) and the
+LPS35HW at 0x5D (its SDO pulled high, as on Adafruit's breakout). The bus
+needs pull-ups, 2.2 to 10 kOhm to 3.3 V; most breakouts have them, and the
+firmware adds the STM32's weak ones. These are USART1's pins, so the HMI
+can't be built with the ESP-AT module. Not PB6/PB7 [D5/D4], I2C1's other
+pins: the solder bridges below join them to SPI1. With no buttons the HMI
+shows its home screen only: the time, pressure, temperature, the link and
+RSSI, the address, connections, free heap and uptime (modulo a day). The
+screen is `hmi/bringup.json`; `python3 iDisplay/hmi/tools/hmi_gen.py
+hmi/bringup.json` also writes `bringup_preview.html`, the screen in a browser.
 
 **Solder bridges.** On the NUCLEO-L432KC, SB16 and SB18 join PA5/PA6 [A4/A5]
 to PB7/PB6 [D4/D5] for Arduino Nano compatibility. The firmware leaves
@@ -159,7 +180,9 @@ board it should look roughly like this (your numbers will differ):
 [    0.012] === iNetTransport bring-up: NUCLEO-L432KC ===
 [    0.013] SYSCLK 80 MHz, LSE running (MSI trimmed), reset cause: reset pin
 [    0.014] building: Ethernet (W5500) yes, Wi-Fi (ESP-AT) no
-[    0.015] [eth] W5500: pulsing RSTn (PA3)
+[    0.015] [i2c] I2C1 (SCL PA9 [D1], SDA PA10 [D0]): 0x3C 0x5D        (BRINGUP_HMI)
+[    0.020] [hmi] SSD1306 128x64 at 0x3C, LPS35HW at 0x5D, HMI "bringup" refreshed every 1000 ms
+[    0.021] [eth] W5500: pulsing RSTn (PA3)
 [    0.090] [eth] SPI /256 (312 kHz): VERSIONR 0x04, write/read-back, 2 KB DMA transfer: ok
 [    0.101] [eth] SPI /32 (2500 kHz): VERSIONR 0x04, write/read-back, 2 KB DMA transfer: ok
 [    0.104] [eth] SPI /8 (10000 kHz): ... ok

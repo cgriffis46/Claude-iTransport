@@ -14,7 +14,8 @@
 #   -DSTM32CUBE_L4_DIR=...      another STM32Cube_FW_L4_V1.x.y folder
 #   -DWINC_SPI_PRESCALER=SPI_BAUDRATEPRESCALER_32   a slower SPI clock
 #   -DBRINGUP_WINC=OFF -DBRINGUP_ETH=ON              the W5500 instead
-#   -DBRINGUP_WINC=OFF -DBRINGUP_WIFI=ON             an ESP-AT module instead
+#   -DBRINGUP_WINC=OFF -DBRINGUP_WIFI=ON -DBRINGUP_HMI=OFF   an ESP-AT module instead
+#   -DBRINGUP_HMI=OFF                                no OLED and sensor on I2C1
 # The same firmware builds from the command line in ../stm32l432kc_bringup.
 cmake_minimum_required(VERSION 3.20)
 
@@ -27,6 +28,7 @@ project(stm32l432kc_atwin1500c_bringup C CXX ASM)
 option(BRINGUP_ETH  "W5500 Ethernet on SPI1" OFF)
 option(BRINGUP_WIFI "ESP-AT Wi-Fi on USART1" OFF)
 option(BRINGUP_WINC "ATWINC1500 Wi-Fi on SPI1" ON)
+option(BRINGUP_HMI  "SSD1306 OLED + LPS35HW on I2C1 (PA9/PA10), with the HMI" ON)
 
 set(BRINGUP_TARGET ${PROJECT_NAME})
 set(BRINGUP_LINKER_SCRIPT "${CMAKE_CURRENT_SOURCE_DIR}/STM32L432KCUX_FLASH.ld")

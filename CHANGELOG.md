@@ -10,6 +10,15 @@ pull request, newest first.
 ### 2026-10-31
 
 #### Added
+- The L432KC bring-up firmware drives an SSD1306 128x64 OLED and an LPS35HW
+  on I2C1 (PA9/PA10), with an HMI from `hmi/bringup.json` on the OLED: the
+  time, pressure, temperature, link, RSSI, address, connections, free heap
+  and uptime (`BRINGUP_HMI`, on in the CubeIDE project; not with ESP-AT, which
+  has those pins). It scans I2C1 at start-up and logs what answers, the
+  OLED coming on or failing, and the sensor's readings starting or stopping.
+  The HMI's tables are made from the JSON at build time when Python 3 is
+  found, else the generated copies in `hmi/` are used. USART1 is now set up
+  only in the ESP-AT build.
 - The L432KC bring-up firmware logs link changes after start-up, for the
   W5500, ESP-AT and ATWINC1500 alike: `link lost`, `link back after N ms`, the
   new address, `address gone`, and `time: ... (stepped N ms)` when the clock

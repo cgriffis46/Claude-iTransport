@@ -15,6 +15,7 @@ extern "C" {
 #define HAL_EXTI_MODULE_ENABLED
 #define HAL_FLASH_MODULE_ENABLED
 #define HAL_GPIO_MODULE_ENABLED
+#define HAL_I2C_MODULE_ENABLED
 #define HAL_PWR_MODULE_ENABLED
 #define HAL_RCC_MODULE_ENABLED
 #define HAL_SPI_MODULE_ENABLED
@@ -36,6 +37,7 @@ extern "C" {
 #define INSTRUCTION_CACHE_ENABLE 1U
 #define DATA_CACHE_ENABLE      1U
 
+#define USE_HAL_I2C_REGISTER_CALLBACKS  0U
 #define USE_HAL_SPI_REGISTER_CALLBACKS  0U
 #define USE_HAL_UART_REGISTER_CALLBACKS 0U
 #define USE_SPI_CRC            0U
@@ -46,6 +48,7 @@ extern "C" {
 #include "stm32l4xx_hal_dma.h"
 #include "stm32l4xx_hal_cortex.h"
 #include "stm32l4xx_hal_flash.h"
+#include "stm32l4xx_hal_i2c.h"
 #include "stm32l4xx_hal_pwr.h"
 #include "stm32l4xx_hal_spi.h"
 #include "stm32l4xx_hal_uart.h"

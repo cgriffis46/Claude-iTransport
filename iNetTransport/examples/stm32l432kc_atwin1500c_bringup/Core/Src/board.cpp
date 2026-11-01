@@ -9,6 +9,7 @@
 #include "config.h"
 
 SPI_HandleTypeDef  hspi1;
+I2C_HandleTypeDef  hi2c1;
 UART_HandleTypeDef huart1;
 UART_HandleTypeDef huart2;
 static DMA_HandleTypeDef hdma_spi1_rx;
@@ -201,12 +202,36 @@ static void uart_init(UART_HandleTypeDef *h, USART_TypeDef *inst, uint32_t baud)
 	if (HAL_UART_Init(h) != HAL_OK) Error_Handler();
 }
 
+#if BRINGUP_HMI
+// I2C1 for the display and sensor. TIMINGR for a 80 MHz I2CCLK (PCLK1):
+// 0x10909CEC is 100 kHz, 0x00702991 400 kHz, the values in ST's STM32L4
+// examples at 80 MHz (general knowledge, not recomputed here).
+static void i2c1_init(void) {
+	hi2c1.Instance = I2C1;
+	hi2c1.Init.Timing = I2C1_TIMING;
+	hi2c1.Init.OwnAddress1 = 0;
+	hi2c1.Init.AddressingMode = I2C_ADDRESSINGMODE_7BIT;
+	hi2c1.Init.DualAddressMode = I2C_DUALADDRESS_DISABLE;
+	hi2c1.Init.OwnAddress2 = 0;
+	hi2c1.Init.OwnAddress2Masks = I2C_OA2_NOMASK;
+	hi2c1.Init.GeneralCallMode = I2C_GENERALCALL_DISABLE;
+	hi2c1.Init.NoStretchMode = I2C_NOSTRETCH_DISABLE;
+	if (HAL_I2C_Init(&hi2c1) != HAL_OK) Error_Handler();
+	if (HAL_I2CEx_ConfigAnalogFilter(&hi2c1, I2C_ANALOGFILTER_ENABLE) != HAL_OK) Error_Handler();
+}
+#endif
+
 void board_init(void) {
 	gpio_init();
 	dma_init();
 	spi1_init(SPI_BAUDRATEPRESCALER_256);
 	uart_init(&huart2, USART2, 115200);
+#if BRINGUP_WIFI
 	uart_init(&huart1, USART1, ESP_BAUD);
+#endif
+#if BRINGUP_HMI
+	i2c1_init();	// PA9/PA10: USART1's pins, so never with BRINGUP_WIFI
+#endif
 }
 
 void board_w5500_reset(void) {
@@ -301,10 +326,34 @@ extern "C" void HAL_UART_MspInit(UART_HandleTypeDef *h) {
 	}
 }
 
+extern "C" void HAL_I2C_MspInit(I2C_HandleTypeDef *h) {
+	if (h->Instance != I2C1) return;
+	// I2CCLK from PCLK1 (80 MHz), as I2C1_TIMING assumes.
+	RCC_PeriphCLKInitTypeDef pc = {};
+	pc.PeriphClockSelection = RCC_PERIPHCLK_I2C1;
+	pc.I2c1ClockSelection = RCC_I2C1CLKSOURCE_PCLK1;
+	if (HAL_RCCEx_PeriphCLKConfig(&pc) != HAL_OK) Error_Handler();
+	__HAL_RCC_GPIOA_CLK_ENABLE();
+	GPIO_InitTypeDef g = {};
+	g.Pin = GPIO_PIN_9 | GPIO_PIN_10;    // SCL, SDA
+	g.Mode = GPIO_MODE_AF_OD;
+	g.Pull = GPIO_PULLUP;                // weak (~40 k): the modules' own pull-ups do the work
+	g.Speed = GPIO_SPEED_FREQ_HIGH;
+	g.Alternate = GPIO_AF4_I2C1;
+	HAL_GPIO_Init(GPIOA, &g);
+	__HAL_RCC_I2C1_CLK_ENABLE();
+	HAL_NVIC_SetPriority(I2C1_EV_IRQn, kIrqPriority, 0);
+	HAL_NVIC_EnableIRQ(I2C1_EV_IRQn);
+	HAL_NVIC_SetPriority(I2C1_ER_IRQn, kIrqPriority, 0);
+	HAL_NVIC_EnableIRQ(I2C1_ER_IRQn);
+}
+
 // ---- interrupt handlers ----
 
 extern "C" void SPI1_IRQHandler(void) { HAL_SPI_IRQHandler(&hspi1); }
 extern "C" void DMA1_Channel2_IRQHandler(void) { HAL_DMA_IRQHandler(&hdma_spi1_rx); }
 extern "C" void DMA1_Channel3_IRQHandler(void) { HAL_DMA_IRQHandler(&hdma_spi1_tx); }
 extern "C" void USART1_IRQHandler(void) { HAL_UART_IRQHandler(&huart1); }
+extern "C" void I2C1_EV_IRQHandler(void) { HAL_I2C_EV_IRQHandler(&hi2c1); }
+extern "C" void I2C1_ER_IRQHandler(void) { HAL_I2C_ER_IRQHandler(&hi2c1); }
 extern "C" void EXTI1_IRQHandler(void) { HAL_GPIO_EXTI_IRQHandler(W5500_INT_Pin); }

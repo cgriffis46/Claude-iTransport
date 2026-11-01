@@ -14,8 +14,12 @@
  *           then the echo service; why it stopped, if it does.
  *   Both:   a DNS lookup and the time (SNTP), once there is an address.
  *   After:  link lost / back, a new address, the clock set again.
+ *   HMI:    (BRINGUP_HMI) the I2C1 scan, then the OLED, the LPS35HW and
+ *           the HMI start first, so the display runs while the network
+ *           comes up; the loop hands it the network's figures.
  */
 
+#include <math.h>
 #include <stdio.h>
 #include <string.h>
 #include "main.h"
@@ -25,6 +29,9 @@
 #include "config.h"
 #include "log.h"
 #include "services.h"
+#if BRINGUP_HMI
+#include "hmi.h"
+#endif
 #include "Stm32HalSpiBlockTransport.h"
 #include "Stm32HalUartTransport.h"
 #include "W5500.h"
@@ -510,6 +517,33 @@ void watchStep(LinkWatch &w) {
 	w.tick = now;
 }
 
+#if BRINGUP_HMI
+// The figures the display shows, from whichever interface this build has.
+void hmiStep(uint32_t upMs) {
+	hmi_status_t s = {};
+	s.link = -1;
+	s.rssi = NAN;
+	xNetInterface *net = nullptr;
+#if BRINGUP_ETH
+	net = g_eth;
+	s.connections = static_cast<int32_t>(g_ethStats.connections);
+#endif
+#if BRINGUP_WINC
+	net = g_wincIf;
+	s.connections = static_cast<int32_t>(g_wincStats.connections);
+	if (g_winc && g_wincIf && g_wincIf->linkUp()) s.rssi = g_winc->rssi();
+#endif
+	if (net != nullptr) {
+		s.link = net->linkUp() ? 1 : 0;
+		if (net->hasAddress()) memcpy(s.ip, net->address().ip.b, 4);
+		s.unixMs = net->unixTimeMs();
+	}
+	s.heapFree = static_cast<int32_t>(xPortGetFreeHeapSize());
+	s.upMs = upMs;
+	hmi_update(&s);
+}
+#endif
+
 void statsLine(uint32_t upMs) {
 	uint64_t now = 0;
 #if BRINGUP_ETH
@@ -569,6 +603,9 @@ void bringupThread(void *) {
 	log_printf("building: Ethernet (W5500) %s, Wi-Fi (ESP-AT) %s, Wi-Fi (ATWINC1500) %s", BRINGUP_ETH ? "yes" : "no",
 	           BRINGUP_WIFI ? "yes" : "no", BRINGUP_WINC ? "yes" : "no");
 
+#if BRINGUP_HMI
+	hmi_start();
+#endif
 #if BRINGUP_ETH
 	ethStart();
 #endif
@@ -599,6 +636,9 @@ void bringupThread(void *) {
 		HAL_GPIO_TogglePin(LED_GPIO_Port, LED_Pin);
 		for (LinkWatch &w : watch) watchStep(w);
 		const uint32_t now = osKernelGetTickCount();
+#if BRINGUP_HMI
+		hmiStep(now - t0);
+#endif
 		if (now - lastStats >= STATS_PERIOD_MS) {
 			lastStats = now;
 			statsLine(now - t0);

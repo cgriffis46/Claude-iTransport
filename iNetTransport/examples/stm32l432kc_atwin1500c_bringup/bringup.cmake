@@ -82,6 +82,7 @@ message(STATUS "STM32L4 HAL: ${STM32_HAL_DIR}")
 option(BRINGUP_ETH  "W5500 Ethernet on SPI1" OFF)
 option(BRINGUP_WIFI "ESP-AT Wi-Fi on USART1" OFF)
 option(BRINGUP_WINC "ATWINC1500 Wi-Fi on SPI1" OFF)
+option(BRINGUP_HMI  "SSD1306 OLED + LPS35HW on I2C1 (PA9/PA10), with the HMI" OFF)
 option(ETH_DHCP     "Ethernet address by DHCP" ON)
 set(WIFI_SSID "" CACHE STRING "Wi-Fi network to join (or Core/Inc/wifi_secrets.h)")
 set(WIFI_PASS "" CACHE STRING "Its passphrase")
@@ -102,6 +103,10 @@ if(_ifaces GREATER 1)
         "one network interface: for Wi-Fi, use -DBRINGUP_ETH=OFF with -DBRINGUP_WIFI=ON (ESP-AT) or "
         "-DBRINGUP_WINC=ON (ATWINC1500). A board with more needs a bigger STM32.")
 endif()
+if(BRINGUP_HMI AND BRINGUP_WIFI)
+    message(FATAL_ERROR "BRINGUP_HMI puts I2C1 on PA9/PA10, which the ESP-AT module's USART1 uses: "
+        "turn one of BRINGUP_HMI and BRINGUP_WIFI off.")
+endif()
 if(_ifaces EQUAL 0)
     message(FATAL_ERROR "Choose a network interface: -DBRINGUP_ETH=ON (W5500), -DBRINGUP_WIFI=ON (ESP-AT) "
         "or -DBRINGUP_WINC=ON (ATWINC1500).")
@@ -111,12 +116,15 @@ set(REPO "${BRINGUP_DIR}/../../..")
 set(IT "${REPO}/iTransport/itransport")
 set(INET "${REPO}/iNetTransport")
 set(CORE "${BRINGUP_DIR}/Core")
+set(ISENSOR "${REPO}/isensor")
+set(IDISPLAY "${REPO}/iDisplay")
 
 set(CPU_FLAGS -mcpu=cortex-m4 -mthumb -mfpu=fpv4-sp-d16 -mfloat-abi=hard)
 
 # --- ST's HAL, CMSIS and FreeRTOS: built as they come ---------------------
 set(HAL_MODULES hal hal_cortex hal_dma hal_dma_ex hal_exti hal_flash hal_flash_ex hal_flash_ramfunc
-                hal_gpio hal_pwr hal_pwr_ex hal_rcc hal_rcc_ex hal_spi hal_spi_ex hal_uart hal_uart_ex)
+                hal_gpio hal_i2c hal_i2c_ex hal_pwr hal_pwr_ex hal_rcc hal_rcc_ex hal_spi hal_spi_ex
+                hal_uart hal_uart_ex)
 set(VENDOR_SOURCES
     "${STM32_DEVICE_DIR}/Source/Templates/system_stm32l4xx.c"
     "${STM32_DEVICE_DIR}/Source/Templates/gcc/startup_stm32l432xx.s"
@@ -147,10 +155,16 @@ set(INCLUDES
     "${INET}/inc" "${INET}/hw/freertos/inc" "${INET}/dhcp/inc" "${INET}/dns/inc" "${INET}/sntp/inc"
     "${INET}/w5500/inc" "${INET}/espat/inc" "${INET}/winc1500/inc"
 )
+if(BRINGUP_HMI)
+    list(APPEND INCLUDES
+        "${ISENSOR}/inc" "${ISENSOR}/lps35hw/inc"
+        "${IDISPLAY}/inc" "${IDISPLAY}/ssd1306/inc" "${IDISPLAY}/gui/inc" "${IDISPLAY}/hmi/inc"
+        "${IDISPLAY}/hw/freertos/inc")
+endif()
 
 set(DEFS STM32L432xx USE_HAL_DRIVER
     BRINGUP_ETH=$<BOOL:${BRINGUP_ETH}> BRINGUP_WIFI=$<BOOL:${BRINGUP_WIFI}> BRINGUP_WINC=$<BOOL:${BRINGUP_WINC}>
-    ETH_DHCP=$<BOOL:${ETH_DHCP}> ESP_BAUD=${ESP_BAUD})
+    BRINGUP_HMI=$<BOOL:${BRINGUP_HMI}> ETH_DHCP=$<BOOL:${ETH_DHCP}> ESP_BAUD=${ESP_BAUD})
 if(NOT WIFI_SSID STREQUAL "")
     list(APPEND DEFS "WIFI_SSID=\"${WIFI_SSID}\"" "WIFI_PASS=\"${WIFI_PASS}\"")
 endif()
@@ -191,6 +205,41 @@ add_executable(${BRINGUP_TARGET}
     "${INET}/sntp/src/SntpClient.cpp"
     $<TARGET_OBJECTS:${BRINGUP_TARGET}_vendor>
 )
+if(BRINGUP_HMI)
+    target_sources(${BRINGUP_TARGET} PRIVATE
+        "${CORE}/Src/hmi.cpp"
+        "${IT}/src/I2CTransport.cpp"
+        "${IT}/hw/stm32/src/Stm32HalI2CTransport.cpp"
+        "${IT}/hw/stm32/src/Stm32I2CItCallbacks.cpp"
+        "${IDISPLAY}/src/Font5x7.cpp"
+        "${IDISPLAY}/src/MonoCanvas.cpp"
+        "${IDISPLAY}/src/iTextSurface.cpp"
+        "${IDISPLAY}/gui/src/xGuiCore.cpp"
+        "${IDISPLAY}/gui/src/xTime.cpp"
+        "${IDISPLAY}/hmi/src/xHmi.cpp"
+        "${IDISPLAY}/hmi/src/xTagTable.cpp"
+        "${IDISPLAY}/hw/freertos/src/xGui.cpp")
+    # The HMI's tables, from hmi/bringup.json by iDisplay's hmi_gen.py. With
+    # Python 3 they are made again at build time from the JSON; without it
+    # (CubeIDE on a PC with no Python) the copies in hmi/ are used, which
+    # hmi_gen.py wrote: run it again by hand after changing the JSON:
+    #   python3 iDisplay/hmi/tools/hmi_gen.py <this folder>/hmi/bringup.json --out-dir <this folder>/hmi --no-preview
+    find_package(Python3 COMPONENTS Interpreter QUIET)
+    if(Python3_Interpreter_FOUND)
+        set(_hmi "${CMAKE_CURRENT_BINARY_DIR}/hmi")
+        add_custom_command(OUTPUT "${_hmi}/bringup_hmi.h" "${_hmi}/bringup_hmi.cpp"
+            COMMAND Python3::Interpreter "${IDISPLAY}/hmi/tools/hmi_gen.py" "${BRINGUP_DIR}/hmi/bringup.json"
+                    --out-dir "${_hmi}" --force
+            DEPENDS "${BRINGUP_DIR}/hmi/bringup.json" "${IDISPLAY}/hmi/tools/hmi_gen.py"
+            COMMENT "hmi_gen.py bringup"
+            VERBATIM)
+    else()
+        set(_hmi "${BRINGUP_DIR}/hmi")
+        message(STATUS "No Python 3: the HMI tables in hmi/ are used as they are")
+    endif()
+    target_sources(${BRINGUP_TARGET} PRIVATE "${_hmi}/bringup_hmi.cpp" "${_hmi}/bringup_hmi.h")
+    target_include_directories(${BRINGUP_TARGET} PRIVATE "${_hmi}")
+endif()
 set_target_properties(${BRINGUP_TARGET} PROPERTIES SUFFIX ".elf")
 target_include_directories(${BRINGUP_TARGET} PRIVATE ${INCLUDES})
 target_compile_definitions(${BRINGUP_TARGET} PRIVATE ${DEFS})

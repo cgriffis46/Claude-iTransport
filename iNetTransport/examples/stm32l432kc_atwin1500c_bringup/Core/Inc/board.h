@@ -13,7 +13,7 @@ extern "C" {
 #endif
 
 void board_clock_init(void);     /* 80 MHz from MSI + PLL, MSI trimmed by LSE when present */
-void board_init(void);           /* GPIO, DMA, SPI1, USART1, USART2, interrupts */
+void board_init(void);           /* GPIO, DMA, SPI1, USART2, USART1 (ESP-AT) or I2C1 (HMI), interrupts */
 int  board_lse_ok(void);         /* the LSE crystal started */
 void board_spi_set_prescaler(uint32_t prescaler); /* SPI_BAUDRATEPRESCALER_x: re-initialises SPI1 */
 uint32_t board_spi_hz(void);     /* SPI1's clock now */

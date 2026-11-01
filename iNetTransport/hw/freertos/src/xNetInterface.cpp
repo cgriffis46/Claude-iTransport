@@ -8,14 +8,27 @@ xNetInterface::xNetInterface(iNetDevice& dev, const Config& cfg)
 }
 
 xNetInterface::~xNetInterface() {
+    freeAll();
+}
+
+// Everything begin() made, and the handles back to null: after a begin()
+// that ran out of heap, nothing is left half made for a second begin()
+// (or run()) to take for a working interface.
+void xNetInterface::freeAll() {
     for (Slot& k : slots_) {
         if (k.rx) vStreamBufferDelete(k.rx);
         if (k.tx) vStreamBufferDelete(k.tx);
         if (k.ev) vEventGroupDelete(k.ev);
+        k.rx = k.tx = nullptr;
+        k.ev = nullptr;
     }
     if (events_) vEventGroupDelete(events_);
     if (requestMutex_) vSemaphoreDelete(requestMutex_);
     if (inbox_) vQueueDelete(inbox_);
+    events_ = nullptr;
+    requestMutex_ = nullptr;
+    inbox_ = nullptr;
+    nSockets_ = 0;
 }
 
 TickType_t xNetInterface::toTicks(uint32_t ms) {
@@ -36,14 +49,20 @@ bool xNetInterface::begin(const NetConfig& net) {
     inbox_  = xQueueCreate(cfg_.inboxDepth, sizeof(Msg));
     events_ = xEventGroupCreate();
     requestMutex_ = xSemaphoreCreateMutex();
-    if (inbox_ == nullptr || events_ == nullptr || requestMutex_ == nullptr) return false;
+    if (inbox_ == nullptr || events_ == nullptr || requestMutex_ == nullptr) {
+        freeAll();
+        return false;
+    }
     xEventGroupSetBits(events_, kIfLinkDown);
     for (uint8_t s = 0; s < nSockets_; ++s) {
         Slot& k = slots_[s];
         k.rx = xStreamBufferCreate(cfg_.rxBufBytes, 1);
         k.tx = xStreamBufferCreate(cfg_.txBufBytes, 1);
         k.ev = xEventGroupCreate();
-        if (k.rx == nullptr || k.tx == nullptr || k.ev == nullptr) return false;
+        if (k.rx == nullptr || k.tx == nullptr || k.ev == nullptr) {
+            freeAll();
+            return false;
+        }
         xEventGroupSetBits(k.ev, kEvClosed); // a socket nobody has opened is closed
     }
     return reconfigure(net);

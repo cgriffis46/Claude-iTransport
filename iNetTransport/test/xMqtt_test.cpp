@@ -434,6 +434,29 @@ int main() {
         check(!r.b([](SimMqttBroker& k) { return k.protocolError; }), "no malformed packets");
     }
 
+    std::printf("begin() again after the heap ran out\n");
+    {
+        // A begin() that runs out of heap part way frees what it had, so
+        // a second one neither leaks it nor finds anything half made.
+        int fails = 0, retried = 0, worked = 0, leaks = 0;
+        for (int k = 0; k < 64; ++k) {
+            Rig r;
+            const int before = simrtos::live();
+            simrtos::heapLeft() = k;
+            const bool first = r.mqtt->begin();
+            simrtos::heapLeft() = -1;
+            if (first) break;
+            ++fails;
+            leaks += simrtos::live() != before;
+            if (!r.start()) continue;
+            ++retried;
+            worked += r.mqtt->waitConnected(3000);
+        }
+        check(fails >= 10, "begin() fails at each of its allocations");
+        check(leaks == 0, "and frees what it had allocated");
+        check(retried == fails && worked == fails, "and begin() again, with room, connects every time");
+    }
+
     std::printf("%s\n", g_failures ? "FAILED" : "all passed");
     return g_failures ? 1 : 0;
 }

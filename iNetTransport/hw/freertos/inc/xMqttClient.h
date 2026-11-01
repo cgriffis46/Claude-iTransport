@@ -80,7 +80,8 @@ public:
     void setCallback(Callback cb, void* ctx) { cb_ = cb; cbCtx_ = ctx; }   // before begin()
 
     // Allocates the buffers and FreeRTOS objects. Call once, before
-    // run() and anything else. false: out of FreeRTOS heap.
+    // run() and anything else. false: out of FreeRTOS heap, and what it
+    // allocated is freed again, so begin() can be tried again.
     bool begin();
 
     // The MQTT thread's body. Returns only after stop().
@@ -129,6 +130,7 @@ private:
     void flushLocked();      // MqttClient's output to the socket
     void closeLocked();      // the TCP connection is over; the MQTT thread only
     void backoff();
+    void freeAll();
     bool waitAck(uint8_t slot, uint32_t gen, uint32_t timeoutMs);
     static uint32_t nowMs();
 

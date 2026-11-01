@@ -24,6 +24,19 @@ pull request, newest first.
   new address, `address gone`, and `time: ... (stepped N ms)` when the clock
   is set again. Before, a lost network showed only on the `[stats]` line.
 
+#### Fixed
+- `xNetInterface::begin()`, `xHttpServer::begin()` and `xMqttClient::begin()`:
+  one that ran out of FreeRTOS heap part way left what it had made in place.
+  A second `begin()` then reported success over the missing parts (a
+  socket's stream buffers and event group; a client slot's request buffer
+  and token queue), and the first connection used them: a crash, found by
+  the host tests below before the fix. `xMqttClient` leaked them instead.
+  Each now frees everything on failure, so `begin()` can be tried again.
+  The host FreeRTOS stand-in can run its heap out after N allocations and
+  counts what is live; `xNet_test`, `xHttp_test` and `xMqtt_test` fail
+  `begin()` at each allocation in turn, then check the retry works on
+  every socket or client slot and nothing leaks.
+
 #### Changed
 - CLAUDE.md: the ATWINC1500 rejoined by itself after its network went away
   twice on the owner's board (the access point's firmware update, then its

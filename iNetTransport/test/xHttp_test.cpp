@@ -340,6 +340,39 @@ int main() {
         check(!r.web->begin(), "begin() refuses maxClients 0");
     }
 
+    std::printf("begin() again after the heap ran out\n");
+    {
+        // As xNetInterface: a begin() that runs out of heap part way must
+        // leave nothing behind for a second begin() to call ready, or the
+        // client slots it skipped (no request buffer, no token queue) are
+        // used by the first browsers.
+        int fails = 0, retried = 0, worked = 0, leaks = 0;
+        for (int k = 0; k < 64; ++k) {
+            Rig r;
+            const int before = simrtos::live();
+            simrtos::heapLeft() = k;
+            const bool first = r.web->begin();
+            simrtos::heapLeft() = -1;
+            if (first) break;
+            ++fails;
+            leaks += simrtos::live() != before;
+            if (!r.start()) continue;
+            ++retried;
+            bool ok = true;
+            for (int i = 0; ok && i < 3; ++i) {   // every client slot, one after another
+                Browser b(r);
+                ok = b.connect() && (b.send(kGet), b.waitFor("hello"));
+                b.close();
+                ok = ok && eventually([&] { return r.web->stats().active == 0; }, 2000);
+            }
+            worked += ok;
+        }
+        check(fails >= 7, "begin() fails at each of its allocations");
+        check(leaks == 0, "and frees what it had allocated");
+        check(retried == fails, "and begin() again, with room, succeeds every time");
+        check(worked == fails, "and serves on every client slot");
+    }
+
     std::printf("%s\n", g_failures ? "FAILED" : "all passed");
     return g_failures ? 1 : 0;
 }

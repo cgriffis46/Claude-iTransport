@@ -50,6 +50,19 @@ inline bool waitFor(std::unique_lock<std::mutex>& l, TickType_t ticks, Pred p) {
     if (ticks == portMAX_DELAY) { cv().wait(l, p); return true; }
     return cv().wait_for(l, std::chrono::milliseconds(ticks), p);
 }
+// A heap that runs out on purpose: heapLeft() allocations succeed, then
+// every one fails (nullptr), as pvPortMalloc() and the xCreate calls do on
+// a full FreeRTOS heap. -1 (the default): never runs out.
+// live() counts what is allocated and not yet freed, for leak checks.
+inline std::atomic<int>& heapLeft() { static std::atomic<int> n{-1}; return n; }
+inline std::atomic<int>& live() { static std::atomic<int> n{0}; return n; }
+inline bool heapTake() {
+    int n = heapLeft().load();
+    while (n > 0 && !heapLeft().compare_exchange_weak(n, n - 1)) {}
+    if (n != 0) ++live();
+    return n != 0;
+}
+template <typename T> inline void heapFree(T* p) { if (p) { --live(); delete p; } }
 } // namespace simrtos
 
 inline TickType_t xTaskGetTickCount() {
@@ -62,8 +75,8 @@ inline void vTaskDelay(TickType_t t) { std::this_thread::sleep_for(std::chrono::
 struct SimQueue { size_t item, depth; std::deque<std::vector<uint8_t>> q; };
 typedef SimQueue* QueueHandle_t;
 
-inline QueueHandle_t xQueueCreate(UBaseType_t depth, UBaseType_t item) { return new SimQueue{item, depth, {}}; }
-inline void vQueueDelete(QueueHandle_t h) { delete h; }
+inline QueueHandle_t xQueueCreate(UBaseType_t depth, UBaseType_t item) { return simrtos::heapTake() ? new SimQueue{item, depth, {}} : nullptr; }
+inline void vQueueDelete(QueueHandle_t h) { simrtos::heapFree(h); }
 inline BaseType_t xQueueReset(QueueHandle_t h) { std::lock_guard<std::mutex> l(simrtos::mu()); h->q.clear(); return pdPASS; }
 inline BaseType_t xQueueSend(QueueHandle_t h, const void* item, TickType_t ticks) {
     std::unique_lock<std::mutex> l(simrtos::mu());
@@ -90,8 +103,8 @@ inline BaseType_t xQueueReceive(QueueHandle_t h, void* out, TickType_t ticks) {
 struct SimStream { size_t cap, trigger; std::deque<uint8_t> d; };
 typedef SimStream* StreamBufferHandle_t;
 
-inline StreamBufferHandle_t xStreamBufferCreate(size_t size, size_t trigger) { return new SimStream{size, trigger ? trigger : 1, {}}; }
-inline void vStreamBufferDelete(StreamBufferHandle_t h) { delete h; }
+inline StreamBufferHandle_t xStreamBufferCreate(size_t size, size_t trigger) { return simrtos::heapTake() ? new SimStream{size, trigger ? trigger : 1, {}} : nullptr; }
+inline void vStreamBufferDelete(StreamBufferHandle_t h) { simrtos::heapFree(h); }
 inline size_t xStreamBufferSend(StreamBufferHandle_t h, const void* data, size_t len, TickType_t ticks) {
     std::unique_lock<std::mutex> l(simrtos::mu());
     simrtos::waitFor(l, ticks, [&] { return h->d.size() < h->cap; });
@@ -119,8 +132,8 @@ inline BaseType_t xStreamBufferReset(StreamBufferHandle_t h) { std::lock_guard<s
 struct SimEvents { EventBits_t bits; };
 typedef SimEvents* EventGroupHandle_t;
 
-inline EventGroupHandle_t xEventGroupCreate() { return new SimEvents{0}; }
-inline void vEventGroupDelete(EventGroupHandle_t h) { delete h; }
+inline EventGroupHandle_t xEventGroupCreate() { return simrtos::heapTake() ? new SimEvents{0} : nullptr; }
+inline void vEventGroupDelete(EventGroupHandle_t h) { simrtos::heapFree(h); }
 inline EventBits_t xEventGroupSetBits(EventGroupHandle_t h, EventBits_t b) {
     std::lock_guard<std::mutex> l(simrtos::mu());
     h->bits |= b;
@@ -172,8 +185,8 @@ inline BaseType_t xTaskCreate(TaskFunction_t fn, const char*, configSTACK_DEPTH_
 inline void vTaskDelete(TaskHandle_t) {}
 
 // ---- heap ----
-inline void* pvPortMalloc(size_t n) { return std::malloc(n); }
-inline void vPortFree(void* p) { std::free(p); }
+inline void* pvPortMalloc(size_t n) { return simrtos::heapTake() ? std::malloc(n) : nullptr; }
+inline void vPortFree(void* p) { if (p) { --simrtos::live(); std::free(p); } }
 
 // ---- semaphores and mutexes (semphr.h) ----
 // One kind of object for all three: a mutex is a binary semaphore that
@@ -181,17 +194,17 @@ inline void vPortFree(void* p) { std::free(p); }
 struct SimSemaphore { int count; TaskHandle_t owner; int depth; int max; };
 typedef SimSemaphore* SemaphoreHandle_t;
 
-inline SemaphoreHandle_t xSemaphoreCreateMutex() { return new SimSemaphore{1, nullptr, 0, 1}; }
-inline SemaphoreHandle_t xSemaphoreCreateRecursiveMutex() { return new SimSemaphore{1, nullptr, 0, 1}; }
-inline SemaphoreHandle_t xSemaphoreCreateBinary() { return new SimSemaphore{0, nullptr, 0, 1}; }   // starts taken
+inline SemaphoreHandle_t xSemaphoreCreateMutex() { return simrtos::heapTake() ? new SimSemaphore{1, nullptr, 0, 1} : nullptr; }
+inline SemaphoreHandle_t xSemaphoreCreateRecursiveMutex() { return simrtos::heapTake() ? new SimSemaphore{1, nullptr, 0, 1} : nullptr; }
+inline SemaphoreHandle_t xSemaphoreCreateBinary() { return simrtos::heapTake() ? new SimSemaphore{0, nullptr, 0, 1} : nullptr; }   // starts taken
 inline SemaphoreHandle_t xSemaphoreCreateCounting(UBaseType_t max, UBaseType_t initial) {
-    return new SimSemaphore{static_cast<int>(initial), nullptr, 0, static_cast<int>(max)};
+    return simrtos::heapTake() ? new SimSemaphore{static_cast<int>(initial), nullptr, 0, static_cast<int>(max)} : nullptr;
 }
 inline UBaseType_t uxSemaphoreGetCount(SemaphoreHandle_t h) {
     std::lock_guard<std::mutex> l(simrtos::mu());
     return static_cast<UBaseType_t>(h->count);
 }
-inline void vSemaphoreDelete(SemaphoreHandle_t h) { delete h; }
+inline void vSemaphoreDelete(SemaphoreHandle_t h) { simrtos::heapFree(h); }
 inline BaseType_t xSemaphoreTake(SemaphoreHandle_t h, TickType_t ticks) {
     std::unique_lock<std::mutex> l(simrtos::mu());
     if (!simrtos::waitFor(l, ticks, [&] { return h->count > 0; })) return pdFAIL;
@@ -233,8 +246,8 @@ inline BaseType_t xSemaphoreGiveRecursive(SemaphoreHandle_t h) {
 struct SimMessages { size_t cap, used; std::deque<std::vector<uint8_t>> q; };
 typedef SimMessages* MessageBufferHandle_t;
 
-inline MessageBufferHandle_t xMessageBufferCreate(size_t bytes) { return new SimMessages{bytes, 0, {}}; }
-inline void vMessageBufferDelete(MessageBufferHandle_t h) { delete h; }
+inline MessageBufferHandle_t xMessageBufferCreate(size_t bytes) { return simrtos::heapTake() ? new SimMessages{bytes, 0, {}} : nullptr; }
+inline void vMessageBufferDelete(MessageBufferHandle_t h) { simrtos::heapFree(h); }
 inline size_t xMessageBufferSend(MessageBufferHandle_t h, const void* data, size_t len, TickType_t ticks) {
     std::unique_lock<std::mutex> l(simrtos::mu());
     if (len + 4 > h->cap) return 0;

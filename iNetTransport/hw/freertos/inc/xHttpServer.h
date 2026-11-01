@@ -82,7 +82,8 @@ public:
     bool get(const char* path, HttpHandler fn, void* ctx = nullptr) { return on(HttpMethod::Get, path, fn, ctx); }
     bool post(const char* path, HttpHandler fn, void* ctx = nullptr) { return on(HttpMethod::Post, path, fn, ctx); }
 
-    // Allocates every client's buffers. false: out of FreeRTOS heap.
+    // Allocates every client's buffers. false: out of FreeRTOS heap, and
+    // what it allocated is freed again, so begin() can be tried again.
     bool begin();
 
     // The daemon thread's body. Returns after stop(), once every client
@@ -123,6 +124,7 @@ private:
     static void clientThread(void* arg);
     Client* freeClient();
     void refuse(Client& c, uint16_t code);
+    void freeAll();
 
     xNetInterface& net_;
     Config         cfg_;

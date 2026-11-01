@@ -541,6 +541,51 @@ int main() {
         clock.join();
     }
 
+    std::printf("begin() again after the heap ran out\n");
+    {
+        // The heap runs out at each allocation of begin() in turn. The
+        // failed begin() must leave nothing half made: a second one, with
+        // room, has to build every buffer, not report success over the
+        // missing ones (a socket's buffers missing: a crash on first use).
+        int fails = 0, retried = 0, worked = 0, leaks = 0;
+        for (int k = 0; k < 64; ++k) {
+            SimW5500 sim;
+            Chip chip(W5500::w5500_param_t(), sim);
+            xEthernet eth(chip);
+            NetConfig net;
+            net.mac = MacAddress(0x02, 0, 0, 0x12, 0x34, 0x56);
+            net.ip = IpAddress(192, 168, 1, 50);
+            net.subnet = IpAddress(255, 255, 255, 0);
+            const int before = simrtos::live();
+            simrtos::heapLeft() = k;
+            const bool first = eth.begin(net);
+            simrtos::heapLeft() = -1;
+            if (first) break;   // k allocations were enough: every failure point seen
+            ++fails;
+            leaks += simrtos::live() != before;
+            if (!eth.begin(net)) continue;
+            ++retried;
+            std::atomic<bool> quit{false};
+            std::thread driver([&] { while (!quit) eth.service(20); });
+            bool ok = eth.waitAddress(1000);
+            for (int s = 0; ok && s < eth.socketCount(); ++s) {
+                xClient c(eth);
+                ok = c.connect(kServer, 80, 1000) && c.write(reinterpret_cast<const uint8_t*>("x"), 1, 1000) == 1;
+                sim.peerSend(static_cast<uint8_t>(c.socket()), reinterpret_cast<const uint8_t*>("y"), 1);
+                uint8_t b = 0;
+                ok = ok && c.read(&b, 1, 1000) == 1 && b == 'y';
+                c.stop(1000);
+            }
+            worked += ok;
+            quit = true;
+            driver.join();
+        }
+        check(fails > 10, "begin() fails at each of its allocations");
+        check(leaks == 0, "and frees what it had made");
+        check(retried == fails, "and begin() again, with room, succeeds every time");
+        check(worked == fails, "with every socket's buffers there (connect, write, read on each)");
+    }
+
     std::printf("%s (%d failure%s)\n", g_failures ? "FAILED" : "PASSED", g_failures, g_failures == 1 ? "" : "s");
     return g_failures ? 1 : 0;
 }

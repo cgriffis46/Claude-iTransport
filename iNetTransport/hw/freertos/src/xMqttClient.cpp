@@ -6,7 +6,15 @@ xMqttClient::xMqttClient(xNetInterface& net, const Config& cfg)
     : net_(net), cfg_(cfg), client_(net) {}
 
 xMqttClient::~xMqttClient() {
+    freeAll();
+}
+
+// The buffers and FreeRTOS objects, and the handles back to null: what a
+// begin() that ran out of heap had made is neither leaked nor left for a
+// second begin() to find.
+void xMqttClient::freeAll() {
     if (core_) core_->~MqttClient();
+    core_ = nullptr;
     vPortFree(rx_);
     vPortFree(tx_);
     vPortFree(flight_);
@@ -17,6 +25,10 @@ xMqttClient::~xMqttClient() {
         if (s) vSemaphoreDelete(s);
     }
     if (events_) vEventGroupDelete(events_);
+    rx_ = tx_ = flight_ = scratch_ = nullptr;
+    inbox_ = nullptr;
+    session_ = requestMutex_ = requestDone_ = recvMutex_ = nullptr;
+    events_ = nullptr;
 }
 
 uint32_t xMqttClient::nowMs() {
@@ -38,7 +50,10 @@ bool xMqttClient::begin() {
     events_ = xEventGroupCreate();
     bool ok = rx_ && tx_ && flight_ && scratch_ && inbox_ && session_ && requestMutex_ && requestDone_ &&
               recvMutex_ && events_;
-    if (!ok) return false;
+    if (!ok) {
+        freeAll();
+        return false;
+    }
     core_ = new (coreMem_) MqttClient(
         MqttClient::Buffers{rx_, cfg_.maxPacket, tx_, cfg_.maxPacket, flight_, cfg_.inFlightBytes}, *this);
     backoffMs_ = cfg_.reconnectMinMs;

@@ -75,7 +75,8 @@ public:
 
     // Creates the queue, event groups and stream buffers, and asks the
     // driver thread to start the chip with this address. Call once,
-    // before the driver thread runs. false: out of FreeRTOS heap.
+    // before the driver thread runs. false: out of FreeRTOS heap, and
+    // everything it made is freed again, so begin() can be tried again.
     bool begin(const NetConfig& net);
 
     // Start the chip again with a new address. Every socket is lost.
@@ -193,6 +194,7 @@ private:
     void kick();                 // wake the driver thread: data to send, or room to receive
 
     void handle(const Msg& m);
+    void freeAll();
     static uint32_t nowMs();
 
     // iNetDeviceHost, all on the driver thread but wakeFromIsr().

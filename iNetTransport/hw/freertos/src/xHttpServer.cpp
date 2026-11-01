@@ -4,6 +4,13 @@
 xHttpServer::xHttpServer(xNetInterface& net, const Config& cfg) : net_(net), cfg_(cfg) {}
 
 xHttpServer::~xHttpServer() {
+    freeAll();
+}
+
+// Every client's buffers, and the handles back to null, so a begin()
+// that ran out of heap leaves nothing for a second begin() (or run()) to
+// take for a server that is ready.
+void xHttpServer::freeAll() {
     if (clients_) {
         for (uint8_t i = 0; i < cfg_.maxClients; ++i) {
             Client& c = clients_[i];
@@ -12,8 +19,10 @@ xHttpServer::~xHttpServer() {
             c.~Client();
         }
         vPortFree(clients_);
+        clients_ = nullptr;
     }
     if (slots_) vSemaphoreDelete(slots_);
+    slots_ = nullptr;
 }
 
 bool xHttpServer::begin() {
@@ -24,6 +33,7 @@ bool xHttpServer::begin() {
     if (slots_ == nullptr || clients_ == nullptr) {
         vPortFree(clients_);
         clients_ = nullptr;
+        freeAll();
         return false;
     }
     bool ok = true;
@@ -33,7 +43,8 @@ bool xHttpServer::begin() {
         c->tokens = xQueueCreate(cfg_.tokenQueueDepth, sizeof(HttpToken));
         ok &= arena != nullptr && c->tokens != nullptr;
     }
-    return ok;   // on false the destructor frees what was allocated
+    if (!ok) freeAll();
+    return ok;
 }
 
 xHttpServer::Stats xHttpServer::stats() const {

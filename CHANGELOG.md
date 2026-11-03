@@ -15,7 +15,7 @@ pull request, newest first.
   0x06) on any `iTransport`, shared by the devices on an RS485 bus; the line
   must be quiet for the gap before each request, optional local echo
   check, `setWake()` and `sleepHintMs()` for an RTOS thread.
-  `modbus_rtu_master_test`.
+  `modbus_rtu_master_test`. ([#69](https://github.com/cgriffis46/Claude-iTransport/pull/69))
 - `iWeather/wind` (`weather_wind`): Claude-WX's wind vane. `Rs485WindVane`
   (the AS5600 vane board over Modbus, `WindVaneRegisters.h`), `AdcWindVane`
   (on an `iAnalogInput`), `WindVaneBase` (north offset, reversed),
@@ -25,6 +25,7 @@ pull request, newest first.
   and `iAnalogInput`; the line's gap is now also counted from the last byte
   heard, and the vane's poll runs start to start. `wind_test` (62 checks).
   Compiled for Cortex-M4F and M0+ as gnu++14; not run on hardware.
+  ([#69](https://github.com/cgriffis46/Claude-iTransport/pull/69))
 
 ### 2026-10-31
 

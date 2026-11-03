@@ -75,7 +75,8 @@ iCan/                    CAN: the iCan interface, the MCP2515 over SPI and
                          an STM32's own bxCAN through ST's HAL
 iWeather/                a weather station's own logic: rain/ (the tipping-
                          bucket gauge: debounce, rate, a monthly tip log on
-                         LittleFS, MeshCore reports, the gateway's totals)
+                         LittleFS, MeshCore reports, the gateway's totals); wind/
+                         (the RS485 vane on a Modbus master, vector means)
 ```
 
 safeTransport (the Safe interface, safety devices and zones, the safety
@@ -233,6 +234,22 @@ arduino, linux, rp2040, zephyr and esp32. Sources use flat `#include "Foo.h"`; e
   calibration per channel, published with a seqlock; `addChannel()` before
   `begin()`. The S3's pattern channel is 4 bits (ESP-IDF's example masks 3).
   `esp32_adc_test` behind `sim/esp_adc/`.
+- `inc/ModbusRtu.h`, `ModbusRtuMaster` (in `sensor_transport`, platform-free):
+  a Modbus RTU master on any `iTransport` (an RS485 UART), one per bus,
+  shared by its devices through `iModbusMaster` (0x03, 0x04, 0x06; `main(nowMs)`
+  polled; answers to an `iModbusListener` from `main()`, the master idle
+  first so the listener can chain). It is the transport's sink: a 256 byte
+  SPSC ring from the receive interrupt, parsed in `main()`; `setWake()` for
+  an RTOS thread. Answer length from the function code and byte count, so
+  no 3.5 character timer: the line must be quiet for `interFrameGapMs` (5)
+  since the last exchange and the last byte heard (the rest of an answer
+  given up on can't pass for the next). `responseTimeoutMs` 100. DE/RE by
+  the UART (STM32 RS485 mode, ESP-IDF `UART_MODE_RS485_HALF_DUPLEX`);
+  `localEcho` checks and skips the request heard back. `sleepHintMs()`. From
+  general knowledge of the Modbus specs (not read here); the CRC checked on
+  the published `01 03 00 00 00 0A C5 CD`. `modbus_rtu_master_test`. 1.3 KB
+  code (M4F, -Os). Written by a claude.ai session (`isensor_wind`, on its own
+  ports) and moved onto `iTransport` here.
 
 ### isensor drivers
 `aht20 bme280 bme680 bmp280 bmp390 bno085 ds1307 ds3231 DS18B20 HMC6352 htu21df lps35hw lsm303dlhc mmc56x3
@@ -949,6 +966,27 @@ GNSS receivers on a UART (`iTransport`): `nmea/` holds what they share,
   17 deliberate breaks caught. Cortex-M4F `-std=gnu++14 -fno-exceptions
   -fno-rtti -Os` against FreeRTOS V10.5.1: no warnings, no libatomic calls.
 
+- `wind/` (`weather_wind`, header only; `wind/README.md`): Claude-WX's wind
+  vane, the plan the owner's (2026-11-03): an RS485 board in the vane (AS5600 +
+  STM32G031, Modbus RTU, `WindVaneRegisters.h` shared with its firmware, not
+  written yet) read by `Rs485WindVane` on itransport's `ModbusRtuMaster`.
+  `iWindVane`/`iAnemometer` (`main(nowMs)`, `direction()`/`speed()` a
+  `wind::Reading` with status and time, `directionDeg()`/`speedMps()` NAN
+  unless Ok); `WindVaneBase` (north offset, reversed: the vane's AS5600 faces
+  down at the magnet, so probably reversed; general knowledge); faults:
+  SensorFault (no magnet, no AS5600), Stale (sample counter frozen 8 polls),
+  Timeout/CommError after 3 failed polls (fewer: the reading ages), the last
+  good value kept. `AdcWindVane` on an `iAnalogInput` (mV band, tolerance,
+  OutOfRange, Stale). `WindVectorAverager<N>` (integer sums, cm/s and Q15,
+  12 bytes a slot) and `VectorMeanWindVane<N>`, a decorator: the
+  speed-weighted vector mean, Calm under 0.5 m/s, InsufficientData under
+  75 % of the window, Yamartino sigma-theta (general knowledge), steadiness,
+  u/v. Polls and samples start to start. No anemometer driver yet.
+  `wind_test` (62 checks, 12 deliberate breaks caught; with
+  `modbus_rtu_master_test` 15). M4F/M0+ gnu++14 -Os: 3.6 KB code, 9.6 KB RAM
+  for the master, a vane and 2 and 10 minute means. From a claude.ai session
+  (`isensor_wind`) moved here; Claude-WX keeps the mechanics.
+
 ### PLCTransport: its own repository now
 The PLC tag database (`PlcTagRegistry`), the CIP tag codec and TCP
 server, and the tags as JSON for the web server (`PlcTagWebApi`, writes
@@ -1333,12 +1371,13 @@ cmake -S iRadio -B build -DSENSOR_FW_HARDWARE=HOST \
 cmake -S iCan -B build -DSENSOR_FW_HARDWARE=HOST \
       -DITRANSPORT_BUILD_WIRINGPI=OFF -DSENSOR_FW_BUILD_TESTS=ON   # mcp2515_test (+ mcp2515_ref_test, bxcan_test, bxcan_defs_test with their dirs)
 cmake -S iWeather -B build -DSENSOR_FW_BUILD_TESTS=ON \
-      [-DLITTLEFS_DIR=<littlefs v2.9.3>]                          # rain tests (no itransport needed)
+      [-DLITTLEFS_DIR=<littlefs v2.9.3>]                          # rain and wind tests (wind uses itransport's headers)
 ```
 
 Last known results: iWeather 5 (rain_core_test, rain_log_test,
-rain_accumulator_test, xrain_logger_test, rain_log_lfs_test with
-LITTLEFS_DIR; 2026-10-27). isensor 40 tests (its drivers, ds18b20_esp32_test,
+rain_accumulator_test, wind_test, xrain_logger_test; 6 with LITTLEFS_DIR:
+rain_log_lfs_test, not given on 2026-11-03), iTransport 16 with
+modbus_rtu_master_test, isensor 42 (2026-11-03, level 0). isensor 40 tests (its drivers, ds18b20_esp32_test,
 analog_probe_test, nmea_parser_test and sea_level_barometer_test, plus
 itransport's 14; 44 with BME68X_DIR and BMP3_DIR, not re-run since the new
 ones), iTransport 14 (with esp32_onewire_test and esp32_adc_test; 15 with
@@ -1584,6 +1623,9 @@ which records the commit in `SOURCE.txt`; fix bugs here, then sync.
     project, MOSI held at 0x00 during STM32 SPI reads, the MISO report, the
     module updated to 19.6.1, Microchip's own driver captured as the
     reference, and our driver through start-up, join, DHCP, DNS and time.
+46. `iWeather/wind` and itransport's `ModbusRtuMaster`: Claude-WX's wind vane
+    (an RS485 AS5600 board) and the averaged wind, moved from a claude.ai
+    session's `isensor_wind` onto `iTransport` and `iAnalogInput`.
 
 ## Open items
 
@@ -1737,5 +1779,13 @@ which records the commit in `SOURCE.txt`; fix bugs here, then sync.
   dump (serial or the web server). The rate rule is general knowledge;
   WU's fields are from openHAB and pywws, not WU's own page. The rain node and gateway on MeshCore depend on a
   private channel key (2 byte MAC, no sender authentication).
+- `iWeather/wind`: not run on a board or with a real Modbus device. Not
+  written yet: the vane board's firmware (an RTU slave on the STM32G031, the
+  AS5600 over I2C, `WindVaneRegisters.h`), its PCB and the vane cap's mount
+  for it (the cap is drawn for Adafruit's 6357 breakout), an anemometer
+  driver, configuring the board's address/baud from the host (registers
+  exist, no helper), and an `x*` thread for master and vane. `reversed` for
+  Claude-WX's vane to be checked on the bench. Which board reads the bus
+  (the RAK4631 with an RS485 module, or the L432KC) isn't decided here.
 - `iTransport/itransport/REMOVED.txt` is left over from the zip import;
   the files it names are already gone.

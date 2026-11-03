@@ -93,6 +93,9 @@ add_library(sensor_transport STATIC
     src/SpiBlockTransport.cpp
     inc/DebugLog.h
     src/DebugLog.cpp
+    inc/ModbusRtu.h
+    inc/ModbusRtuMaster.h
+    src/ModbusRtuMaster.cpp
 )
 
 target_include_directories(sensor_transport PUBLIC
@@ -372,6 +375,10 @@ if(SENSOR_FW_BUILD_TESTS)
     add_executable(onewire_test test/onewire_test.cpp)
     target_link_libraries(onewire_test PRIVATE sensor_transport)
     add_test(NAME onewire_test COMMAND onewire_test)
+
+    add_executable(modbus_rtu_master_test test/modbus_rtu_master_test.cpp)
+    target_link_libraries(modbus_rtu_master_test PRIVATE sensor_transport)
+    add_test(NAME modbus_rtu_master_test COMMAND modbus_rtu_master_test)
 
     add_executable(spi_block_transport_test test/spi_block_transport_test.cpp)
     target_include_directories(spi_block_transport_test PRIVATE

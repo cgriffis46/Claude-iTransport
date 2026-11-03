@@ -8,8 +8,13 @@
 #                 gateway's last hour / today from the totals
 #                 (weather_rain); xRainLogger, the interrupt and the logger
 #                 task on native FreeRTOS (header only)
+#   wind/         the wind vane (Claude-WX wind_vane): the RS485 AS5600 vane
+#                 board over Modbus RTU (itransport's ModbusRtuMaster), an
+#                 analog vane, and the speed-weighted 2 / 10 minute vector
+#                 mean with sigma-theta (weather_wind, header only)
 #
-# Pure C++; needs only isensor's RtcDate.h (ISENSOR_DIR/inc). The LittleFS
+# Pure C++; rain needs only isensor's RtcDate.h (ISENSOR_DIR/inc), wind
+# itransport's headers and ModbusRtuMaster.cpp (ITRANSPORT_DIR). The LittleFS
 # store and its test need iNetTransport's storage/ (INET_DIR) and a LittleFS
 # tree (LITTLEFS_DIR).
 #
@@ -30,10 +35,11 @@ set(ISENSOR_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../isensor
 set(INET_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../iNetTransport
     CACHE PATH "The iNetTransport folder (for LittleFsNor and SpiNorFlash)")
 set(ITRANSPORT_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../iTransport/itransport
-    CACHE PATH "The itransport folder (for iBlockTransport.h)")
+    CACHE PATH "The itransport folder (iBlockTransport.h; wind's iTransport.h, ModbusRtuMaster)")
 set(LITTLEFS_DIR "" CACHE PATH "A LittleFS source tree (2.9 or later), for LittleFsRainStore")
 set(FREERTOS_INCLUDE_DIRS "" CACHE STRING "FreeRTOS include directories, for xRainLogger.h")
 
 set(IWEATHER_LIB_DIR ${CMAKE_CURRENT_SOURCE_DIR}/lib)
 
 add_subdirectory(rain)
+add_subdirectory(wind)

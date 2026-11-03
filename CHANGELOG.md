@@ -7,6 +7,25 @@ pull request, newest first.
 
 ## Unreleased
 
+### 2026-11-03
+
+#### Added
+- itransport: `ModbusRtuMaster` (`inc/ModbusRtu.h`, `inc/ModbusRtuMaster.h`,
+  `src/ModbusRtuMaster.cpp`), a non-blocking Modbus RTU master (0x03, 0x04,
+  0x06) on any `iTransport`, shared by the devices on an RS485 bus; the line
+  must be quiet for the gap before each request, optional local echo
+  check, `setWake()` and `sleepHintMs()` for an RTOS thread.
+  `modbus_rtu_master_test`.
+- `iWeather/wind` (`weather_wind`): Claude-WX's wind vane. `Rs485WindVane`
+  (the AS5600 vane board over Modbus, `WindVaneRegisters.h`), `AdcWindVane`
+  (on an `iAnalogInput`), `WindVaneBase` (north offset, reversed),
+  `WindVectorAverager<N>` and the `VectorMeanWindVane<N>` decorator (2 and
+  10 minute speed-weighted vector means, sigma-theta). Ported from a
+  claude.ai session's `isensor_wind` (pushed to Claude-WX) onto `iTransport`
+  and `iAnalogInput`; the line's gap is now also counted from the last byte
+  heard, and the vane's poll runs start to start. `wind_test` (62 checks).
+  Compiled for Cortex-M4F and M0+ as gnu++14; not run on hardware.
+
 ### 2026-10-31
 
 #### Changed

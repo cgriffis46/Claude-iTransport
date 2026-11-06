@@ -1,7 +1,7 @@
 /*
  * Winc1500.tpp
  *
- *  winc1500<TTransport>'s member definitions, included at the end of
+ *  winc1500<TTransport, SOCKETS>'s member definitions, included at the end of
  *  Winc1500.h. See there, and WincProtocol.h for where the numbers come
  *  from.
  */
@@ -13,16 +13,16 @@ namespace WINC1500 {
 
 using namespace WINC;
 
-template <typename TTransport>
+template <typename TTransport, uint8_t SOCKETS>
 template <typename... TArgs>
-winc1500<TTransport>::winc1500(const winc_param_t &param, TArgs&&... transportArgs)
+winc1500<TTransport, SOCKETS>::winc1500(const winc_param_t &param, TArgs&&... transportArgs)
 	: TTransport(std::forward<TArgs>(transportArgs)...), _param(param) {
-	_nSocks = _param.sockets < 1 ? 1 : (_param.sockets > tcp_sockets ? tcp_sockets : _param.sockets);
 	if (_param.pollMs == 0) _param.pollMs = 1;
 	memset(_ssid, 0, sizeof _ssid);
 	memset(_pass, 0, sizeof _pass);
 	memset(_dnsName, 0, sizeof _dnsName);
 	memset(_tx, 0, sizeof _tx);
+	for (uint8_t s = 0; s < SOCKETS; ++s) clearRx(s);
 	for (uint8_t w = 0; w < tcp_sockets; ++w) { _wOwner[w] = kFreeW; _wSession[w] = 0; }
 }
 
@@ -30,8 +30,8 @@ winc1500<TTransport>::winc1500(const winc_param_t &param, TArgs&&... transportAr
 // Requests from the interface
 // ---------------------------------------------------------------------
 
-template <typename TTransport>
-void winc1500<TTransport>::configure(const NetConfig &cfg) {
+template <typename TTransport, uint8_t SOCKETS>
+void winc1500<TTransport, SOCKETS>::configure(const NetConfig &cfg) {
 	const bool wasRunning = _configured;
 	_cfg = cfg;
 	_configured = true;
@@ -40,13 +40,13 @@ void winc1500<TTransport>::configure(const NetConfig &cfg) {
 	_error = winc_error_t::none;
 }
 
-template <typename TTransport>
-bool winc1500<TTransport>::connect(uint8_t s, const IpAddress &ip, uint16_t port, uint16_t localPort) {
+template <typename TTransport, uint8_t SOCKETS>
+bool winc1500<TTransport, SOCKETS>::connect(uint8_t s, const IpAddress &ip, uint16_t port, uint16_t localPort) {
 	(void)localPort;	// the module picks it
 	if (!_configured || s >= _nSocks || port == 0) return false;
 	Sock &k = _sock[s];
 	if (k.w >= 0) queueClose(k.w);	// whatever it was doing: dropped, no event
-	if (_rxOwner == static_cast<int8_t>(s)) { _rxLen = _rxPos = 0; _rxOwner = -1; }
+	clearRx(s);
 	if (_heldSock == static_cast<int8_t>(s)) _heldSock = -1;
 	if (_txPending && _txIdx == static_cast<int8_t>(s) && (_txFor == TxFor::connect || _txFor == TxFor::send || _txFor == TxFor::recv)) _txPending = false;
 	k = Sock();
@@ -56,12 +56,12 @@ bool winc1500<TTransport>::connect(uint8_t s, const IpAddress &ip, uint16_t port
 	return true;
 }
 
-template <typename TTransport>
-bool winc1500<TTransport>::listen(uint8_t s, uint16_t port) {
+template <typename TTransport, uint8_t SOCKETS>
+bool winc1500<TTransport, SOCKETS>::listen(uint8_t s, uint16_t port) {
 	if (!_configured || s >= _nSocks || port == 0) return false;
 	Sock &k = _sock[s];
 	if (k.w >= 0) queueClose(k.w);
-	if (_rxOwner == static_cast<int8_t>(s)) { _rxLen = _rxPos = 0; _rxOwner = -1; }
+	clearRx(s);
 	if (_heldSock == static_cast<int8_t>(s)) _heldSock = -1;
 	if (_txPending && _txIdx == static_cast<int8_t>(s) && (_txFor == TxFor::connect || _txFor == TxFor::send || _txFor == TxFor::recv)) _txPending = false;
 	k = Sock();
@@ -70,20 +70,20 @@ bool winc1500<TTransport>::listen(uint8_t s, uint16_t port) {
 	return true;
 }
 
-template <typename TTransport>
-void winc1500<TTransport>::close(uint8_t s) {
+template <typename TTransport, uint8_t SOCKETS>
+void winc1500<TTransport, SOCKETS>::close(uint8_t s) {
 	if (s >= _nSocks) return;
 	Sock &k = _sock[s];
 	if (k.w >= 0) queueClose(k.w);	// CLOSE has no reply: the socket is free once it's sent
-	if (_rxOwner == static_cast<int8_t>(s)) { _rxLen = _rxPos = 0; _rxOwner = -1; }
+	clearRx(s);
 	if (_heldSock == static_cast<int8_t>(s)) _heldSock = -1;
 	if (_txPending && _txIdx == static_cast<int8_t>(s) && (_txFor == TxFor::connect || _txFor == TxFor::send || _txFor == TxFor::recv)) _txPending = false;
 	k = Sock();
 	k.closedEvent = true;	// reported from poll()
 }
 
-template <typename TTransport>
-bool winc1500<TTransport>::resolve(const char *name) {
+template <typename TTransport, uint8_t SOCKETS>
+bool winc1500<TTransport, SOCKETS>::resolve(const char *name) {
 	if (!_configured || name == nullptr) return false;
 	const size_t n = strlen(name);
 	if (n == 0 || n >= hostname_max) return false;
@@ -93,8 +93,8 @@ bool winc1500<TTransport>::resolve(const char *name) {
 	return true;
 }
 
-template <typename TTransport>
-bool winc1500<TTransport>::requestTime(const char *server) {
+template <typename TTransport, uint8_t SOCKETS>
+bool winc1500<TTransport, SOCKETS>::requestTime(const char *server) {
 	// The firmware's SNTP client uses its own servers; the one named is
 	// not used (19.5 has no request to set it).
 	if (!_configured || server == nullptr) return false;
@@ -105,8 +105,8 @@ bool winc1500<TTransport>::requestTime(const char *server) {
 	return true;
 }
 
-template <typename TTransport>
-void winc1500<TTransport>::join(const char *ssid, const char *passphrase) {
+template <typename TTransport, uint8_t SOCKETS>
+void winc1500<TTransport, SOCKETS>::join(const char *ssid, const char *passphrase) {
 	const size_t ns = ssid ? strlen(ssid) : 0;
 	const size_t np = passphrase ? strlen(passphrase) : 0;
 	_joinErr = 0;
@@ -123,8 +123,8 @@ void winc1500<TTransport>::join(const char *ssid, const char *passphrase) {
 	if (_assoc || _joining) { _leaveReq = true; _leaveQuiet = true; }	// leave the network we're on first
 }
 
-template <typename TTransport>
-void winc1500<TTransport>::leave() {
+template <typename TTransport, uint8_t SOCKETS>
+void winc1500<TTransport, SOCKETS>::leave() {
 	_joinReq = false;
 	_rejoin = false;
 	_leaveReq = true;
@@ -135,8 +135,8 @@ void winc1500<TTransport>::leave() {
 // The SPI access engine
 // ---------------------------------------------------------------------
 
-template <typename TTransport>
-void winc1500<TTransport>::startOp(OpKind k, uint32_t addr, uint32_t value, uint8_t *rbuf,
+template <typename TTransport, uint8_t SOCKETS>
+void winc1500<TTransport, SOCKETS>::startOp(OpKind k, uint32_t addr, uint32_t value, uint8_t *rbuf,
                                    const uint8_t *wbuf, uint16_t len) {
 	_op = Op();
 	_op.kind = k;
@@ -148,8 +148,8 @@ void winc1500<TTransport>::startOp(OpKind k, uint32_t addr, uint32_t value, uint
 	_opActive = true;
 }
 
-template <typename TTransport>
-uint8_t winc1500<TTransport>::buildCommand() {
+template <typename TTransport, uint8_t SOCKETS>
+uint8_t winc1500<TTransport, SOCKETS>::buildCommand() {
 	const uint32_t a = _op.addr;
 	// A one-byte block is sent as two: Microchip's workaround for the
 	// chip's single-byte transfers.
@@ -185,8 +185,8 @@ uint8_t winc1500<TTransport>::buildCommand() {
 	return n;
 }
 
-template <typename TTransport>
-bool winc1500<TTransport>::issueWrite(const uint8_t *hdr, uint8_t hl, const uint8_t *data, size_t n, uint32_t now) {
+template <typename TTransport, uint8_t SOCKETS>
+bool winc1500<TTransport, SOCKETS>::issueWrite(const uint8_t *hdr, uint8_t hl, const uint8_t *data, size_t n, uint32_t now) {
 	if (!TTransport::beginWrite(hdr, hl, data, n)) {
 		if (!_op.xfer && _op.xferAt == 0) _op.xferAt = now ? now : 1;	// refused: retried until the bus timeout
 		return false;
@@ -197,8 +197,8 @@ bool winc1500<TTransport>::issueWrite(const uint8_t *hdr, uint8_t hl, const uint
 	return true;
 }
 
-template <typename TTransport>
-bool winc1500<TTransport>::issueRead(uint8_t *data, size_t n, uint32_t now) {
+template <typename TTransport, uint8_t SOCKETS>
+bool winc1500<TTransport, SOCKETS>::issueRead(uint8_t *data, size_t n, uint32_t now) {
 	if (!TTransport::beginRead(nullptr, 0, data, n)) {
 		if (!_op.xfer && _op.xferAt == 0) _op.xferAt = now ? now : 1;
 		return false;
@@ -211,8 +211,8 @@ bool winc1500<TTransport>::issueRead(uint8_t *data, size_t n, uint32_t now) {
 
 // One step of a register or block access. Returns false on a protocol
 // error; sets again when the next step can run at once.
-template <typename TTransport>
-bool winc1500<TTransport>::opStep(uint32_t now, bool &again) {
+template <typename TTransport, uint8_t SOCKETS>
+bool winc1500<TTransport, SOCKETS>::opStep(uint32_t now, bool &again) {
 	static const uint8_t token = data_token_single;
 	static const uint8_t zero2[2] = {0, 0};
 	again = false;
@@ -294,8 +294,8 @@ bool winc1500<TTransport>::opStep(uint32_t now, bool &again) {
 
 // The reset command between tries: CF FF FF FF, a byte skipped, the echo
 // and the state polled (and not insisted on), a millisecond's pause.
-template <typename TTransport>
-bool winc1500<TTransport>::resetStep(uint32_t now, bool &again) {
+template <typename TTransport, uint8_t SOCKETS>
+bool winc1500<TTransport, SOCKETS>::resetStep(uint32_t now, bool &again) {
 	again = false;
 	switch (_op.step) {
 	case 0: {
@@ -334,8 +334,8 @@ bool winc1500<TTransport>::resetStep(uint32_t now, bool &again) {
 
 // A protocol or bus error: reset the SPI and start the access again, up
 // to spi_tries times. false: give up.
-template <typename TTransport>
-bool winc1500<TTransport>::opError(uint32_t now) {
+template <typename TTransport, uint8_t SOCKETS>
+bool winc1500<TTransport, SOCKETS>::opError(uint32_t now) {
 	_op.xfer = false;
 	if (++_op.tries >= spi_tries) return false;
 	_stats.spiRetries++;
@@ -348,8 +348,8 @@ bool winc1500<TTransport>::opError(uint32_t now) {
 	return true;
 }
 
-template <typename TTransport>
-typename winc1500<TTransport>::OpResult winc1500<TTransport>::runOp(uint32_t now) {
+template <typename TTransport, uint8_t SOCKETS>
+typename winc1500<TTransport, SOCKETS>::OpResult winc1500<TTransport, SOCKETS>::runOp(uint32_t now) {
 	for (int guard = 0; guard < 64; ++guard) {
 		if (_op.xfer) {
 			if (TTransport::isBusy()) {
@@ -397,8 +397,8 @@ typename winc1500<TTransport>::OpResult winc1500<TTransport>::runOp(uint32_t now
 // Start-up
 // ---------------------------------------------------------------------
 
-template <typename TTransport>
-void winc1500<TTransport>::resetRuntime() {
+template <typename TTransport, uint8_t SOCKETS>
+void winc1500<TTransport, SOCKETS>::resetRuntime() {
 	_proc = Proc::none;
 	_pstep = 0;
 	_opActive = false;
@@ -408,8 +408,7 @@ void winc1500<TTransport>::resetRuntime() {
 	_heldLeft = 0;
 	_heldCounted = false;
 	_txPending = false;
-	_rxLen = _rxPos = 0;
-	_rxOwner = -1;
+	for (uint8_t s = 0; s < SOCKETS; ++s) clearRx(s);
 	_ready = false;
 	_setupStep = 0;
 	for (uint8_t i = 0; i < winc_listeners; ++i) _lst[i] = Listener();
@@ -426,8 +425,8 @@ void winc1500<TTransport>::resetRuntime() {
 	_timeSent = false;
 }
 
-template <typename TTransport>
-void winc1500<TTransport>::restart(uint32_t now) {
+template <typename TTransport, uint8_t SOCKETS>
+void winc1500<TTransport, SOCKETS>::restart(uint32_t now) {
 	resetRuntime();
 	_crcOff = false;
 	_crcProbeOff = false;
@@ -437,8 +436,8 @@ void winc1500<TTransport>::restart(uint32_t now) {
 	enter(winc_state_t::reset_hold, now);
 }
 
-template <typename TTransport>
-void winc1500<TTransport>::fail(winc_error_t e, uint32_t now) {
+template <typename TTransport, uint8_t SOCKETS>
+void winc1500<TTransport, SOCKETS>::fail(winc_error_t e, uint32_t now) {
 	_error = e;
 	_stats.failures++;
 	if (_state == winc_state_t::run) {
@@ -453,8 +452,8 @@ void winc1500<TTransport>::fail(winc_error_t e, uint32_t now) {
 	waitThen(now, winc_error_backoff_ms);
 }
 
-template <typename TTransport>
-uint32_t winc1500<TTransport>::poll(uint32_t now) {
+template <typename TTransport, uint8_t SOCKETS>
+uint32_t winc1500<TTransport, SOCKETS>::poll(uint32_t now) {
 	if (!_configured) return 1000;
 	if (_delaying) {
 		if (static_cast<int32_t>(now - _delayUntil) < 0) return _delayUntil - now;
@@ -468,8 +467,8 @@ uint32_t winc1500<TTransport>::poll(uint32_t now) {
 	return runStartup(now);
 }
 
-template <typename TTransport>
-uint32_t winc1500<TTransport>::runStartup(uint32_t now) {
+template <typename TTransport, uint8_t SOCKETS>
+uint32_t winc1500<TTransport, SOCKETS>::runStartup(uint32_t now) {
 	typedef winc_state_t S;
 	// Most states: start an access, and when it's done act on it.
 	OpResult r = OpResult::done;
@@ -685,8 +684,8 @@ uint32_t winc1500<TTransport>::runStartup(uint32_t now) {
 // The running module
 // ---------------------------------------------------------------------
 
-template <typename TTransport>
-int8_t winc1500<TTransport>::allocW(uint8_t owner) {
+template <typename TTransport, uint8_t SOCKETS>
+int8_t winc1500<TTransport, SOCKETS>::allocW(uint8_t owner) {
 	for (uint8_t w = 0; w < tcp_sockets; ++w) {
 		if (_wOwner[w] == kFreeW && !(_closeMask & (1u << w))) {
 			_wOwner[w] = owner;
@@ -697,33 +696,33 @@ int8_t winc1500<TTransport>::allocW(uint8_t owner) {
 	return -1;
 }
 
-template <typename TTransport>
-void winc1500<TTransport>::queueClose(int8_t w) {
+template <typename TTransport, uint8_t SOCKETS>
+void winc1500<TTransport, SOCKETS>::queueClose(int8_t w) {
 	if (w < 0 || w >= static_cast<int8_t>(tcp_sockets)) return;
 	_wOwner[w] = kStrayW;
 	_closeMask = static_cast<uint8_t>(_closeMask | (1u << w));
 }
 
-template <typename TTransport>
-void winc1500<TTransport>::socketFailed(uint8_t s, SocketEvent ev) {
+template <typename TTransport, uint8_t SOCKETS>
+void winc1500<TTransport, SOCKETS>::socketFailed(uint8_t s, SocketEvent ev) {
 	Sock &k = _sock[s];
 	if (k.w >= 0) queueClose(k.w);
-	if (_rxOwner == static_cast<int8_t>(s)) { _rxLen = _rxPos = 0; _rxOwner = -1; }
+	clearRx(s);
 	if (_heldSock == static_cast<int8_t>(s)) _heldSock = -1;
 	if (_txPending && _txIdx == static_cast<int8_t>(s) && (_txFor == TxFor::connect || _txFor == TxFor::send || _txFor == TxFor::recv)) _txPending = false;
 	k = Sock();
 	emit(s, ev);
 }
 
-template <typename TTransport>
-void winc1500<TTransport>::dropPending(Listener &L) {
+template <typename TTransport, uint8_t SOCKETS>
+void winc1500<TTransport, SOCKETS>::dropPending(Listener &L) {
 	if (L.pendW >= 0) queueClose(L.pendW);
 	L.pendW = -1;
 }
 
 // The connection kept for this port, to the socket that now listens on it.
-template <typename TTransport>
-void winc1500<TTransport>::takePending(uint8_t s, Listener &L) {
+template <typename TTransport, uint8_t SOCKETS>
+void winc1500<TTransport, SOCKETS>::takePending(uint8_t s, Listener &L) {
 	Sock &k = _sock[s];
 	k.mode = Sock::Established;
 	k.w = L.pendW;
@@ -735,8 +734,8 @@ void winc1500<TTransport>::takePending(uint8_t s, Listener &L) {
 	emit(s, SocketEvent::Connected);
 }
 
-template <typename TTransport>
-void winc1500<TTransport>::listenerFailed(uint8_t l) {
+template <typename TTransport, uint8_t SOCKETS>
+void winc1500<TTransport, SOCKETS>::listenerFailed(uint8_t l) {
 	Listener &L = _lst[l];
 	dropPending(L);
 	if (L.w >= 0) queueClose(L.w);
@@ -750,8 +749,8 @@ void winc1500<TTransport>::listenerFailed(uint8_t l) {
 // Every connection and listening socket is lost (link down, a new
 // address, the module restarting). Connects and listens not yet
 // started stay: they wait for the next address.
-template <typename TTransport>
-void winc1500<TTransport>::dropSockets(uint32_t now) {
+template <typename TTransport, uint8_t SOCKETS>
+void winc1500<TTransport, SOCKETS>::dropSockets(uint32_t now) {
 	(void)now;
 	for (uint8_t l = 0; l < winc_listeners; ++l) {
 		dropPending(_lst[l]);
@@ -761,13 +760,12 @@ void winc1500<TTransport>::dropSockets(uint32_t now) {
 	for (uint8_t s = 0; s < _nSocks; ++s) {
 		if (_sock[s].mode != Sock::Idle) socketFailed(s, SocketEvent::Failed);
 	}
-	_rxLen = _rxPos = 0;
-	_rxOwner = -1;
+	for (uint8_t s = 0; s < SOCKETS; ++s) clearRx(s);
 	_heldSock = -1;
 }
 
-template <typename TTransport>
-void winc1500<TTransport>::linkLost(uint32_t now) {
+template <typename TTransport, uint8_t SOCKETS>
+void winc1500<TTransport, SOCKETS>::linkLost(uint32_t now) {
 	_up = false;
 	_net = NetConfig();
 	devEvent(DeviceEvent::LinkDown);
@@ -775,26 +773,25 @@ void winc1500<TTransport>::linkLost(uint32_t now) {
 	dropSockets(now);
 }
 
-template <typename TTransport>
-void winc1500<TTransport>::deliverRx() {
-	if (_rxLen == 0 || _host == nullptr) return;
-	if (_rxOwner < 0 || _sock[_rxOwner].mode != Sock::Established) {	// nobody to give it to
-		_rxLen = _rxPos = 0;
-		_rxOwner = -1;
-		return;
+template <typename TTransport, uint8_t SOCKETS>
+void winc1500<TTransport, SOCKETS>::deliverRx() {
+	if (_host == nullptr) return;
+	for (uint8_t s = 0; s < SOCKETS; ++s) {
+		if (_rxLen[s] == 0) continue;
+		if (_sock[s].mode != Sock::Established) { clearRx(s); continue; }	// nobody to give it to
+		const size_t room = _host->rxSpace(s);
+		size_t n = static_cast<size_t>(_rxLen[s] - _rxPos[s]);
+		if (n > room) n = room;
+		if (n == 0) continue;
+		_host->rxDeliver(s, _rx[s] + _rxPos[s], n);
+		_stats.rxBytes += static_cast<uint32_t>(n);
+		_rxPos[s] = static_cast<uint16_t>(_rxPos[s] + n);
+		if (_rxPos[s] == _rxLen[s]) clearRx(s);
 	}
-	const size_t room = _host->rxSpace(static_cast<uint8_t>(_rxOwner));
-	size_t n = static_cast<size_t>(_rxLen - _rxPos);
-	if (n > room) n = room;
-	if (n == 0) return;
-	_host->rxDeliver(static_cast<uint8_t>(_rxOwner), _rx + _rxPos, n);
-	_stats.rxBytes += static_cast<uint32_t>(n);
-	_rxPos = static_cast<uint16_t>(_rxPos + n);
-	if (_rxPos == _rxLen) { _rxLen = _rxPos = 0; _rxOwner = -1; }
 }
 
-template <typename TTransport>
-void winc1500<TTransport>::checkTimers(uint32_t now) {
+template <typename TTransport, uint8_t SOCKETS>
+void winc1500<TTransport, SOCKETS>::checkTimers(uint32_t now) {
 	// Wi-Fi.
 	if (_joining && !_up && now - _joinAt > (_assoc ? winc_dhcp_timeout_ms : winc_join_timeout_ms)) {
 		_joining = false;
@@ -831,12 +828,12 @@ void winc1500<TTransport>::checkTimers(uint32_t now) {
 
 // Bookkeeping that needs no bus: events to report, listens to attach to
 // a listening socket, sockets the peer closed whose data has all gone.
-template <typename TTransport>
-void winc1500<TTransport>::progress(uint32_t now) {
+template <typename TTransport, uint8_t SOCKETS>
+void winc1500<TTransport, SOCKETS>::progress(uint32_t now) {
 	for (uint8_t s = 0; s < _nSocks; ++s) {
 		Sock &k = _sock[s];
 		if (k.closedEvent) { k.closedEvent = false; emit(s, SocketEvent::Closed); }
-		if (k.ending && !(_rxOwner == static_cast<int8_t>(s) && _rxLen != 0) && _heldSock != static_cast<int8_t>(s)) {
+		if (k.ending && _rxLen[s] == 0 && _heldSock != static_cast<int8_t>(s)) {
 			const SocketEvent ev = k.endEv;
 			socketFailed(s, ev);	// the reader has every byte: now the close
 		}
@@ -908,8 +905,8 @@ void winc1500<TTransport>::progress(uint32_t now) {
 	}
 }
 
-template <typename TTransport>
-void winc1500<TTransport>::beginMessage(uint8_t gid, uint8_t op, uint16_t ctrlLen) {
+template <typename TTransport, uint8_t SOCKETS>
+void winc1500<TTransport, SOCKETS>::beginMessage(uint8_t gid, uint8_t op, uint16_t ctrlLen) {
 	memset(_tx, 0, hif_header_bytes + ctrlLen);
 	_tx[0] = gid;
 	_tx[1] = static_cast<uint8_t>(op & ~req_data_pkt);
@@ -920,8 +917,8 @@ void winc1500<TTransport>::beginMessage(uint8_t gid, uint8_t op, uint16_t ctrlLe
 }
 
 // The next request for the module, built in _tx. false: none.
-template <typename TTransport>
-bool winc1500<TTransport>::prepareRequest(uint32_t now) {
+template <typename TTransport, uint8_t SOCKETS>
+bool winc1500<TTransport, SOCKETS>::prepareRequest(uint32_t now) {
 	if (_txPending) return true;	// one the module had no buffer for: the same again
 	uint8_t *c = _tx + hif_header_bytes;
 	_txIdx = -1;
@@ -1047,7 +1044,7 @@ bool winc1500<TTransport>::prepareRequest(uint32_t now) {
 		const uint8_t s = static_cast<uint8_t>((_recvRr + i) % _nSocks);
 		Sock &k = _sock[s];
 		if (k.mode != Sock::Established || k.recvArmed || k.ending || _host == nullptr) continue;
-		if ((_rxOwner == static_cast<int8_t>(s) && _rxLen != 0) || _heldSock == static_cast<int8_t>(s)) continue;
+		if (_rxLen[s] != 0 || _heldSock == static_cast<int8_t>(s)) continue;
 		if (_host->rxSpace(s) == 0) continue;
 		beginMessage(group_ip, sock_cmd_recv, recv_cmd_bytes);
 		put32(c + 0, 0xFFFFFFFFu);	// no timeout
@@ -1079,8 +1076,8 @@ bool winc1500<TTransport>::prepareRequest(uint32_t now) {
 }
 
 // The request in _tx reached the module.
-template <typename TTransport>
-void winc1500<TTransport>::onSent(uint32_t now) {
+template <typename TTransport, uint8_t SOCKETS>
+void winc1500<TTransport, SOCKETS>::onSent(uint32_t now) {
 	_txPending = false;
 	_stats.messagesOut++;
 	switch (_txFor) {
@@ -1150,8 +1147,8 @@ void winc1500<TTransport>::onSent(uint32_t now) {
 
 // Sending a message: its header in reg_nmi_state, ask for a buffer, wait
 // for one, write the message there, and say so.
-template <typename TTransport>
-uint32_t winc1500<TTransport>::stepSend(uint32_t now) {
+template <typename TTransport, uint8_t SOCKETS>
+uint32_t winc1500<TTransport, SOCKETS>::stepSend(uint32_t now) {
 	OpResult r;
 	switch (_pstep) {
 	case 0:
@@ -1218,8 +1215,8 @@ uint32_t winc1500<TTransport>::stepSend(uint32_t now) {
 }
 
 // Checking for a message from the module, and reading it.
-template <typename TTransport>
-uint32_t winc1500<TTransport>::stepReceive(uint32_t now) {
+template <typename TTransport, uint8_t SOCKETS>
+uint32_t winc1500<TTransport, SOCKETS>::stepReceive(uint32_t now) {
 	switch (_pstep) {
 	case 0:
 		if (!_opActive) { readReg(reg_rcv_ctrl_0); return 0; }
@@ -1275,8 +1272,8 @@ uint32_t winc1500<TTransport>::stepReceive(uint32_t now) {
 }
 
 // A RECV reply's data, a buffer at a time; then "RX done".
-template <typename TTransport>
-uint32_t winc1500<TTransport>::stepHeldData(uint32_t now) {
+template <typename TTransport, uint8_t SOCKETS>
+uint32_t winc1500<TTransport, SOCKETS>::stepHeldData(uint32_t now) {
 	if (!_opActive) {
 		if (_heldSock < 0) {	// nobody wants it any more
 			_heldLeft = 0;
@@ -1285,16 +1282,15 @@ uint32_t winc1500<TTransport>::stepHeldData(uint32_t now) {
 			return 0;
 		}
 		_heldPiece = _heldLeft < winc_rx_bytes ? _heldLeft : winc_rx_bytes;
-		readBlock(_heldAddr, _rx, _heldPiece);
+		readBlock(_heldAddr, _rx[_heldSock], _heldPiece);
 		return 0;
 	}
 	const OpResult r = runOp(now);
 	if (r == OpResult::busy) return 0;
 	if (r == OpResult::failed) { fail(winc_error_t::bus, now); return 0; }
 	if (_heldSock >= 0) {
-		_rxLen = _heldPiece;
-		_rxPos = 0;
-		_rxOwner = _heldSock;
+		_rxLen[_heldSock] = _heldPiece;
+		_rxPos[_heldSock] = 0;
 	}
 	_heldAddr += _heldPiece;
 	_heldLeft = static_cast<uint16_t>(_heldLeft - _heldPiece);
@@ -1309,8 +1305,8 @@ uint32_t winc1500<TTransport>::stepHeldData(uint32_t now) {
 	return 0;
 }
 
-template <typename TTransport>
-uint32_t winc1500<TTransport>::stepRxDone(uint32_t now) {
+template <typename TTransport, uint8_t SOCKETS>
+uint32_t winc1500<TTransport, SOCKETS>::stepRxDone(uint32_t now) {
 	if (!_opActive) {
 		if (_pstep == 0) readReg(reg_rcv_ctrl_0);
 		else writeReg(reg_rcv_ctrl_0, _ctrl0 | 2u);
@@ -1327,8 +1323,8 @@ uint32_t winc1500<TTransport>::stepRxDone(uint32_t now) {
 	return 0;
 }
 
-template <typename TTransport>
-uint32_t winc1500<TTransport>::runMain(uint32_t now) {
+template <typename TTransport, uint8_t SOCKETS>
+uint32_t winc1500<TTransport, SOCKETS>::runMain(uint32_t now) {
 	checkTimers(now);
 	if (_state != winc_state_t::run) return 0;	// a timer failed the module
 	deliverRx();
@@ -1340,9 +1336,10 @@ uint32_t winc1500<TTransport>::runMain(uint32_t now) {
 	case Proc::rx_done: return stepRxDone(now);
 	default: break;
 	}
-	// A reply's data still in the module: when the buffer is free.
+	// A reply's data still in the module: when its socket's buffer is
+	// free (at once: the buffer is empty before a RECV is asked for).
 	if (_msgHeld && _heldLeft > 0) {
-		if (_rxLen == 0 || _heldSock < 0) {
+		if (_heldSock < 0 || _rxLen[_heldSock] == 0) {
 			_proc = Proc::held_data;
 			_opActive = false;
 			return 0;
@@ -1367,8 +1364,8 @@ uint32_t winc1500<TTransport>::runMain(uint32_t now) {
 	return nextWake(now);
 }
 
-template <typename TTransport>
-uint32_t winc1500<TTransport>::nextWake(uint32_t now) {
+template <typename TTransport, uint8_t SOCKETS>
+uint32_t winc1500<TTransport, SOCKETS>::nextWake(uint32_t now) {
 	uint32_t w = 1000;
 	auto until = [&](uint32_t t) { const int32_t d = static_cast<int32_t>(t - now); return d <= 0 ? 0u : static_cast<uint32_t>(d); };
 	if (!_msgHeld) { const uint32_t d = until(_nextCheck); if (d < w) w = d; }
@@ -1391,8 +1388,8 @@ uint32_t winc1500<TTransport>::nextWake(uint32_t now) {
 // Messages from the module
 // ---------------------------------------------------------------------
 
-template <typename TTransport>
-void winc1500<TTransport>::dispatch(uint32_t now) {
+template <typename TTransport, uint8_t SOCKETS>
+void winc1500<TTransport, SOCKETS>::dispatch(uint32_t now) {
 	const uint8_t gid = _hdr[0];
 	const uint8_t op = _hdr[1];
 	const uint16_t len = le16(_hdr + 2);
@@ -1404,8 +1401,8 @@ void winc1500<TTransport>::dispatch(uint32_t now) {
 	else if (gid == group_ip) ipMessage(op, p, n, now);
 }
 
-template <typename TTransport>
-void winc1500<TTransport>::wifiMessage(uint8_t op, const uint8_t *p, uint16_t n, uint32_t now) {
+template <typename TTransport, uint8_t SOCKETS>
+void winc1500<TTransport, SOCKETS>::wifiMessage(uint8_t op, const uint8_t *p, uint16_t n, uint32_t now) {
 	switch (op) {
 	case wifi_resp_con_state: {
 		if (n < 2) return;
@@ -1487,8 +1484,8 @@ static inline int64_t wincDaysFromCivil(int y, unsigned m, unsigned d) {
 	return static_cast<int64_t>(era) * 146097 + static_cast<int64_t>(doe) - 719468;
 }
 
-template <typename TTransport>
-void winc1500<TTransport>::timeReply(const uint8_t *p, uint32_t now) {
+template <typename TTransport, uint8_t SOCKETS>
+void winc1500<TTransport, SOCKETS>::timeReply(const uint8_t *p, uint32_t now) {
 	const unsigned year = le16(p), mon = p[2], day = p[3], h = p[4], mi = p[5], se = p[6];
 	_timeSent = false;
 	if (!_timeReq) return;
@@ -1502,8 +1499,8 @@ void winc1500<TTransport>::timeReply(const uint8_t *p, uint32_t now) {
 	if (_host) _host->timeReceived(true, static_cast<uint64_t>(secs) * 1000u + 500u, now);
 }
 
-template <typename TTransport>
-void winc1500<TTransport>::ipMessage(uint8_t op, const uint8_t *p, uint16_t n, uint32_t now) {
+template <typename TTransport, uint8_t SOCKETS>
+void winc1500<TTransport, SOCKETS>::ipMessage(uint8_t op, const uint8_t *p, uint16_t n, uint32_t now) {
 	(void)now;
 	switch (op) {
 	case sock_cmd_bind:
@@ -1617,8 +1614,8 @@ void winc1500<TTransport>::ipMessage(uint8_t op, const uint8_t *p, uint16_t n, u
 			if (k.mode != Sock::Established || k.w != w || k.session != session) continue;
 			k.recvArmed = false;
 			if (status > 0) {
-				// The data, at offset from the reply's start, is read once
-				// the buffer is free; the module waits until then.
+				// The data, at offset from the reply's start, goes into
+				// this socket's buffer (empty: a RECV is asked for only then).
 				_heldSock = static_cast<int8_t>(s);
 				_heldAddr = _msgAddr + hif_header_bytes + offset;
 				_heldLeft = static_cast<uint16_t>(status);

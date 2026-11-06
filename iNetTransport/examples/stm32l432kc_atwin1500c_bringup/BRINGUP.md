@@ -227,7 +227,16 @@ fourth byte.
 ```sh
 python3 iNetTransport/tools/net_bringup.py 192.168.1.77          # the address from the log
 python3 iNetTransport/tools/net_bringup.py 192.168.4.20 --wifi   # ESP-AT or ATWINC1500: echo only
+python3 iNetTransport/tools/net_bringup.py 192.168.4.20 --wifi --clients 3   # ATWINC1500: 3 echo clients at once
 ```
+
+Each service has a thread that listens, and every connection gets a thread
+of its own (1 KB of stack from the FreeRTOS heap) for as long as it lasts.
+The W5500 and ESP-AT builds serve one client per service, the ATWINC1500
+build three echo clients at once (`kWincEchoClients` in `bringup.cpp`, one
+interface socket and one 1572 byte receive buffer in the driver each). The
+log says `echo: connection (2 of 3)`. While all are busy nobody listens: the
+ATWINC1500 holds one more peer for up to 2 s, then closes it.
 
 It runs these tests, and exits 0 only if all of them pass:
 
@@ -238,6 +247,8 @@ It runs these tests, and exits 0 only if all of them pass:
 - 1 MB upload (discard)
 - 1 MB download (chargen), with every byte checked against the pattern
 - all three at once
+- with `--clients N`: N echo connections open together, each streaming 64 KB
+  (`--parallel-kb`) both ways at the same time, every byte checked
 - the board's clock against the PC's, which should be within 2 s
   (`--time-tolerance`) if both keep NTP time
 

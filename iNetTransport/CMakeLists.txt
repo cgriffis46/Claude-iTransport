@@ -148,6 +148,21 @@ if(SENSOR_FW_BUILD_TESTS)
     target_link_libraries(xNet_test PRIVATE w5500_driver espat_driver winc1500_driver inet_mqtt inet_http Threads::Threads)
     add_test(NAME xNet_test COMMAND xNet_test)
 
+    # The bring-up firmware's test services (a thread per client) on xWifi
+    # and the simulated ATWINC1500, CMSIS-RTOS2 from test/stub_cmsis.
+    set(BRINGUP_DIR ${CMAKE_CURRENT_SOURCE_DIR}/examples/stm32l432kc_atwin1500c_bringup)
+    add_executable(BringupServices_test test/BringupServices_test.cpp ${BRINGUP_DIR}/Core/Src/services.cpp
+        hw/freertos/src/xNetInterface.cpp hw/freertos/src/xClient.cpp hw/freertos/src/xWifi.cpp)
+    target_include_directories(BringupServices_test PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/test/stub_cmsis
+        ${CMAKE_CURRENT_SOURCE_DIR}/test/stub
+        ${CMAKE_CURRENT_SOURCE_DIR}/test/sim
+        ${CMAKE_CURRENT_SOURCE_DIR}/hw/freertos/inc
+        ${BRINGUP_DIR}/Core/Inc
+    )
+    target_link_libraries(BringupServices_test PRIVATE winc1500_driver Threads::Threads)
+    add_test(NAME BringupServices_test COMMAND BringupServices_test)
+
     # xMqttClient on real threads: the MQTT thread and the W5500's driver
     # thread, with SimMqttBroker on the far end of the TCP connection.
     add_executable(xMqtt_test test/xMqtt_test.cpp ${XNET_SOURCES})

@@ -203,7 +203,7 @@ firmware, over any `iTransport` (`Stm32HalUartTransport` on the L432).
 
 ## ATWINC1500 driver
 
-`winc1500<TTransport>` (`winc1500/`) drives Microchip's (Atmel's) ATWINC1500
+`winc1500<TTransport, SOCKETS>` (`winc1500/`) drives Microchip's (Atmel's) ATWINC1500
 Wi-Fi module (Adafruit's breakout, the Feather M0 WiFi's module, Arduino's
 MKR1000) over any `iBlockTransport` (`Stm32HalSpiBlockTransport` on the L432).
 It was written here, non-blocking, with Microchip's host driver 19.5.2 (BSD-3,
@@ -215,8 +215,8 @@ WINC1500::winc_param_t p;
 p.hardReset = [](bool asserted) { HAL_GPIO_WritePin(WINC_RST_GPIO_Port, WINC_RST_Pin,
                                                     asserted ? GPIO_PIN_RESET : GPIO_PIN_SET); };
 p.pollMs = 100;                       // IRQN wired to interruptFromIsr()
-static WINC1500::winc1500<Stm32HalSpiBlockTransport> winc(p, &hspi1, WINC_CS_GPIO_Port, WINC_CS_Pin, spiMutex);
-static xWifi wifi(winc, cfg);         // cfg.rxBufBytes = 1400 or more: see below
+static WINC1500::winc1500<Stm32HalSpiBlockTransport, 3> winc(p, &hspi1, WINC_CS_GPIO_Port, WINC_CS_Pin, spiMutex);
+static xWifi wifi(winc, cfg);         // cfg.maxSockets = 3
 // in HAL_GPIO_EXTI_Callback: if (pin == WINC_IRQN_Pin) wifi.interruptFromIsr();
 ```
 
@@ -246,23 +246,24 @@ static xWifi wifi(winc, cfg);         // cfg.rxBufBytes = 1400 or more: see belo
   module does DHCP, or takes a static address. RSSI is asked for every
   `rssiPollMs`. The module doesn't rejoin by itself; the driver does, every 5
   s, when the network goes away, until `leave()` or another `join()`.
-- **Sockets.** 7 TCP sockets on the module; the interface gets `sockets` (6)
-  of them. A listen takes one module socket per port, shared by every
+- **Sockets.** 7 TCP sockets on the module; the interface gets `SOCKETS`
+  (1 to 7, a template argument: at most 6 leaves one for listening) of
+  them, each with its own 1572 byte receive buffer in the driver. A listen takes one module socket per port, shared by every
   interface socket listening on it, and each accepted connection another. A
   peer arriving while nobody listens is closed; a listening socket nobody
   wants closes after 2 s. Two ports at once.
 - **Data.** One send of up to 1400 bytes in flight per socket. One receive
-  outstanding per socket: a reply (up to 1400 bytes) is copied into the
-  driver's buffer and the module released at once, then handed to the
-  reader as it has room. A reader that falls behind by more than its buffer
-  keeps the driver's buffer, and replies for other sockets wait in the
-  module until it catches up, so give sockets read slowly
-  `rxBufBytes` of 1400 or more.
+  outstanding per socket, asked for only while that socket's buffer is
+  empty: a reply is copied into it and the module released at once, then
+  handed to the reader as it has room. A reader that falls behind holds up
+  only its own socket. (With one buffer shared by every socket, a reply for
+  another socket had to wait in the module, and every later message behind
+  it: two echo servers could each wait on the other for good.)
 - **DNS and time** are the module's: `resolve()` asks it, `requestTime()`
   reads its clock (the firmware's SNTP client, its own servers; to the
   second) and asks again each second until it is set, up to 15 s.
-- **Size** (L432, `-Os`): 11.6 KB of code, 3.9 KB of RAM (a 1.5 KB message
-  buffer and a 1.4 KB receive buffer among it).
+- **Size** (L432, `-Os`): 11.6 KB of code; about 2.5 KB of RAM (a 1.5 KB
+  message buffer among it) plus 1572 bytes a socket: 7.2 KB with 3.
 - **Not here:** TLS on the module, UDP, power save, access point and
   provisioning modes, scanning, WPS, 802.1X and WEP networks, setting the
   SNTP server, the module's OTA update.
@@ -847,7 +848,9 @@ cmake --build build && ctest --test-dir build
   static addresses, DHCP renewal, RSSI, losing the network and rejoining by
   itself; TCP both ways (10 KB up, 20 KB down), a peer's close after its
   last bytes, refused and unanswered connects; a slow reader beside a fast
-  one; listening, a second listener on the same port, a peer with nobody
+  one; two, three and five echo servers streaming 16 KB each at once
+  (the shared-buffer deadlock), a reader that stops while the others carry
+  on, all six sockets busy both ways at once; listening, a second listener on the same port, a peer with nobody
   listening, the listener's linger, a third port refused; DNS (including
   a replaced lookup and an address), the time before and after the
   module's SNTP sync; failed transfers and corrupted commands mid-transfer;
@@ -855,6 +858,11 @@ cmake --build build && ctest --test-dir build
   driver's back; and data arriving through IRQN.
 - `WincRef_test` (with `-DWINC_REF_DIR`): Microchip's own driver against
   the same simulated module (see the driver's section).
+- `BringupServices_test`: the bring-up firmware's `services.cpp` on the PC
+  (CMSIS-RTOS2 from `test/stub_cmsis`), as the ATWINC1500 build runs it:
+  three echo clients at once each on its own thread, 32 KB streamed on
+  each, a fourth waiting for a free slot, the threads ending with their
+  connections, and 20 connections in a row.
 - `xNet_test`: the real FreeRTOS-layer sources on real threads, against a
   FreeRTOS simulation (`test/stub`), with both drivers. It covers blocking
   reads and their timeouts, 20 KB each way, a close waking a sleeping

@@ -480,7 +480,7 @@ int main() {
         sim.utcSeconds = 1791000000;
         WINC1500::winc_param_t p;
         p.pollMs = 100;   // IRQN relayed below: polling only a backstop
-        WINC1500::winc1500<FakeWincSpi> winc(p, sim);
+        WINC1500::winc1500<FakeWincSpi, 4> winc(p, sim);
         xWifi wifi(winc);
         sim.onIrq = [&] { wifi.interruptFromIsr(); };
         NetConfig net;

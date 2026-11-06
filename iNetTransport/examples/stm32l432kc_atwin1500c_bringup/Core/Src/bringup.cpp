@@ -324,7 +324,10 @@ void wifiStart() {
 #endif
 
 #if BRINGUP_WINC
-typedef WINC1500::winc1500<Stm32HalSpiBlockTransport> Winc;
+// Echo clients served at once, each holding one of the interface's
+// sockets and, in the driver, a 1572 byte receive buffer.
+const uint8_t kWincEchoClients = 3;
+typedef WINC1500::winc1500<Stm32HalSpiBlockTransport, kWincEchoClients> Winc;
 Winc *g_winc = nullptr;
 xWifi *g_wincIf = nullptr;
 ServiceStats g_wincStats = {};
@@ -394,13 +397,12 @@ void wincStart() {
 		WINC1500::winc_param_t p;
 		p.hardReset = [](bool asserted) { board_reset_pin(asserted ? 1 : 0); };
 		p.pollMs = 100;			// IRQN is wired: polling is a backstop
-		p.sockets = 2;
 		return p;
 	}();
 	static Winc winc(param, &hspi1, W5500_CS_GPIO_Port, W5500_CS_Pin, spiMutex);
 	xNetInterface::Config cfg;
-	cfg.maxSockets = 2;			// echo and one spare
-	cfg.rxBufBytes = 1400;		// a whole receive from the module
+	cfg.maxSockets = kWincEchoClients;	// one per echo client
+	cfg.rxBufBytes = 1400;
 	static xWifi wifi(winc, cfg);
 	g_winc = &winc;
 
@@ -443,8 +445,8 @@ void wincStart() {
 		logAddress("winc", wifi.address());
 	}
 	checkDnsAndTime(wifi, "winc");
-	services_start(wifi, "winc", g_wincStats, SERVICE_ECHO);
-	log_printf("[winc] services: echo :7");
+	services_start(wifi, "winc", g_wincStats, SERVICE_ECHO, kWincEchoClients);
+	log_printf("[winc] services: echo :7, %u clients at once", kWincEchoClients);
 }
 #endif
 

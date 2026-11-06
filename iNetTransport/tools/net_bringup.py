@@ -11,6 +11,7 @@ checks each byte that comes back, and measures what the link does:
 
   python3 net_bringup.py 192.168.1.77            # Ethernet: everything
   python3 net_bringup.py 192.168.4.20 --wifi     # ESP-AT or ATWINC1500: echo tests only
+  python3 net_bringup.py 192.168.4.20 --wifi --clients 3   # ATWINC1500: 3 echo clients at once
   python3 net_bringup.py --self-test             # the script against a local stand-in
 
 Exit status 0 when every test passed. Standard library only.
@@ -227,6 +228,70 @@ def test_concurrent(r, host, timeout, total):
         r.add("all three at once", True, f"upload, download and echo together, {dt:.2f} s")
 
 
+def test_echo_parallel(r, host, timeout, n, total):
+    """n echo connections open at once, each streaming total bytes both
+    ways at the same time (a thread sends while another reads), so every
+    connection has data in flight in both directions together."""
+    name = f"{n} echo clients at once"
+    socks = []
+    try:
+        for i in range(n):
+            s = connect(host, ECHO, timeout)
+            socks.append(s)
+            msg = f"client {i}\n".encode()
+            s.sendall(msg)   # each answered before the next connects: all n are being served
+            if recv_exact(s, len(msg)) != msg:
+                r.add(name, False, f"client {i}: wrong echo")
+                return
+    except (OSError, ConnectionError) as e:
+        for s in socks:
+            s.close()
+        r.add(name, False, f"client {len(socks)}: {e} (the board serves fewer at once? --clients)")
+        return
+
+    errors = [None] * n
+
+    def one(i, s):
+        data = os.urandom(total)
+        sent_err = []
+
+        def sender():
+            try:
+                for off in range(0, total, 1460):
+                    s.sendall(data[off:off + 1460])
+            except OSError as e:
+                sent_err.append(e)
+
+        t = threading.Thread(target=sender)
+        t.start()
+        try:
+            back = recv_exact(s, total)
+            if back != data:
+                bad = next(k for k in range(total) if back[k] != data[k])
+                errors[i] = f"client {i}: different from byte {bad}"
+        except (OSError, ConnectionError) as e:
+            errors[i] = f"client {i}: {e}"
+        t.join()
+        if sent_err and errors[i] is None:
+            errors[i] = f"client {i}: sending: {sent_err[0]}"
+
+    t0 = time.perf_counter()
+    threads = [threading.Thread(target=one, args=(i, s)) for i, s in enumerate(socks)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    dt = time.perf_counter() - t0
+    for s in socks:
+        s.close()
+    bad = [e for e in errors if e]
+    if bad:
+        r.add(name, False, "; ".join(bad))
+    else:
+        r.add(name, True, f"{total // 1024} KB each way on each, streamed both ways together, "
+                          f"{n * total * 8 / dt / 1000:.0f} kbit/s echoed in all, {dt:.2f} s")
+
+
 # --- a stand-in for the board, to check this script ------------------------
 
 def serve(port, handler, stop):
@@ -296,6 +361,8 @@ def run(args):
     test_echo_sizes(r, args.host, args.timeout)
     test_latency(r, args.host, args.timeout)
     test_churn(r, args.host, args.timeout, args.churn)
+    if args.clients > 1:
+        test_echo_parallel(r, args.host, args.timeout, args.clients, args.parallel_kb * 1024)
     if not args.wifi:
         total = args.kb * 1024
         test_upload(r, args.host, args.timeout, total)
@@ -311,6 +378,11 @@ def main():
     p.add_argument("--wifi", action="store_true", help="ESP-AT or ATWINC1500 build (echo only): echo tests only")
     p.add_argument("--kb", type=int, default=1024, help="KB for each throughput test (default 1024)")
     p.add_argument("--churn", type=int, default=50, help="connect/close cycles (default 50)")
+    p.add_argument("--clients", type=int, default=1,
+                   help="echo connections the board serves at once (default 1: test skipped; "
+                        "the ATWINC1500 build serves 3)")
+    p.add_argument("--parallel-kb", type=int, default=64,
+                   help="KB each way on each connection in the clients-at-once test (default 64)")
     p.add_argument("--timeout", type=float, default=10.0, help="seconds before a stalled step fails (default 10)")
     p.add_argument("--time-tolerance", type=float, default=2.0,
                    help="seconds the board's clock may differ from this PC's (default 2)")

@@ -429,6 +429,8 @@ static void testTcp() {
 		check(r.host.takeRx(0) == std::vector<uint8_t>({'b', 'y', 'e'}), "after its last bytes");
 		r.run(20);
 		check(r.sim.conn(0).deviceClosed && r.sim.openSockets() == 0, "and the module's socket closed");
+		check(r.chip->buffersClear(), "the connection's received bytes and the last message wiped from the driver's RAM");
+		check(r.sim.sendGapDirty == 0, "every SEND's bytes before its data are zeros (not the CONNECT's passphrase)");
 
 		check(r.chip->connect(1, IpAddress(192, 168, 4, 10), 80, 0), "connect() to a port that refuses");
 		check(r.runUntil(200, [&] { return r.host.has(1, SocketEvent::Failed); }), "Failed");
@@ -708,6 +710,15 @@ static void testMulti() {
 		r.sim.peerSend(peer[0], more.data(), more.size());
 		check(r.host.has(1, SocketEvent::Closed) && r.host.has(4, SocketEvent::Closed) && r.drain(0, more.size(), 500) == more,
 		      "one closed by its peer, one by us: the others carry on");
+		check(r.chip->buffersClear(), "the two closed sockets' buffers wiped; the open ones keep theirs");
+		r.sim.peerSend(peer[2], more.data(), more.size());
+		r.run(3);   // its reply on its way in, maybe mid-read
+		r.chip->close(2);
+		r.run(50);
+		check(r.chip->buffersClear(), "a socket closed with data arriving: its buffer wiped all the same");
+		for (int s = 0; s < 6; ++s) r.chip->close(static_cast<uint8_t>(s));
+		r.run(50);
+		check(r.chip->buffersClear() && r.sim.sendGapDirty == 0, "every socket closed: nothing left in the driver's RAM");
 		check(r.sim.misuse == 0, "no misuse");
 		r.misuseReport();
 	}

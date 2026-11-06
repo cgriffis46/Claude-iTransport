@@ -166,6 +166,11 @@ int main() {
         check(eventually([&] { return simrtos::cmsisThreads() == baseThreads; }, 3000), "no client thread left over");
     }
     check(logged("no thread") == 0, "every connection got its thread");
+    check(services_idle_buffers_clear(), "every ended client's slot buffer wiped");
+    // The stand-in reports 600 bytes never used: 424 of 1024 used.
+    check(logged("echo: stack 424 of 1024 B used") == stats.connections && stats.clientStackPeak == 424,
+          "each client thread logs its stack used as it ends; the peak kept");
+    check(stats.listenerStackPeak == 424, "the listener's peak, measured at each connection");
     check(sim.misuse == 0, "the simulated module saw no misuse");
     for (auto& m : sim.misuseWhat) std::printf("    misuse: %s\n", m.c_str());
     check(winc.stats().heldReplies == 0, "no reply waited in the module for a buffer");

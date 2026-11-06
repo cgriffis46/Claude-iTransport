@@ -10,8 +10,11 @@
  */
 
 #include <new>
+#include <string.h>
 #include "services.h"
 #include "cmsis_os2.h"
+#include "FreeRTOS.h"
+#include "task.h"
 #include "xClient.h"
 #include "log.h"
 
@@ -43,16 +46,32 @@ struct Service {
 
 // The pool every service takes its client slots from.
 const uint8_t kPoolSlots = 4;
+
+// FreeRTOSConfig.h asks heap_4 to zero what is freed (a client thread's
+// stack). Kernels before V10.5.0 ignore that (general knowledge).
+#if defined(tskKERNEL_VERSION_MAJOR) && \
+	(tskKERNEL_VERSION_MAJOR < 10 || (tskKERNEL_VERSION_MAJOR == 10 && tskKERNEL_VERSION_MINOR < 5))
+#warning "FreeRTOS before V10.5.0: configHEAP_CLEAR_MEMORY_ON_FREE is ignored, ended client threads' stacks stay in the heap"
+#endif
 Client g_pool[kPoolSlots];
 alignas(xClient) uint8_t g_sockStore[kPoolSlots][sizeof(xClient)];
 uint8_t g_poolUsed = 0;
 
-const uint32_t kClientStack = 1024;	// bytes, from the FreeRTOS heap while the connection lasts
+// Bytes of the calling thread's stack used so far, of size.
+uint32_t stackUsed(uint32_t size) {
+	const uint32_t left = osThreadGetStackSpace(osThreadGetId());
+	return left < size ? size - left : 0;
+}
 
-// One connection, on its client's thread.
-void serveOne(Service &sv, xClient &client, uint8_t *buf) {
+void raisePeak(std::atomic<uint32_t> &peak, uint32_t v) {
+	uint32_t was = peak.load();
+	while (v > was && !peak.compare_exchange_weak(was, v)) {
+	}
+}
+
+// One connection, on its client's thread. Returns the bytes moved.
+uint32_t serveOne(Service &sv, xClient &client, uint8_t *buf) {
 	uint32_t moved = 0;
-	const uint32_t t0 = osKernelGetTickCount();
 
 	switch (sv.kind) {
 	case Kind::Echo:
@@ -100,16 +119,24 @@ void serveOne(Service &sv, xClient &client, uint8_t *buf) {
 		}
 		break;
 	}
-	const uint32_t ms = osKernelGetTickCount() - t0;
-	log_printf("[%s] %s: closed, %lu bytes in %lu ms", sv.tag, sv.name,
-	           static_cast<unsigned long>(moved), static_cast<unsigned long>(ms));
+	return moved;
 }
 
 void clientThread(void *arg) {
 	Client &c = *static_cast<Client *>(arg);
 	Service &sv = *c.sv;
-	serveOne(sv, *c.sock, c.buf);
+	const uint32_t t0 = osKernelGetTickCount();
+	const uint32_t moved = serveOne(sv, *c.sock, c.buf);
 	c.sock->stop();
+	log_printf("[%s] %s: closed, %lu bytes in %lu ms", sv.tag, sv.name,
+	           static_cast<unsigned long>(moved), static_cast<unsigned long>(osKernelGetTickCount() - t0));
+	// The deepest this thread went, log_printf() included; the line below
+	// goes no deeper than the one above.
+	const uint32_t used = stackUsed(SERVICE_CLIENT_STACK);
+	raisePeak(sv.stats->clientStackPeak, used);
+	log_printf("[%s] %s: stack %lu of %lu B used", sv.tag, sv.name,
+	           static_cast<unsigned long>(used), static_cast<unsigned long>(SERVICE_CLIENT_STACK));
+	memset(c.buf, 0, sizeof c.buf);	// the client's last bytes don't wait for the next
 	sv.active--;
 	c.busy = false;
 	osSemaphoreRelease(sv.free);
@@ -142,10 +169,11 @@ void daemon(void *arg) {
 		c->busy = true;
 		const unsigned now = ++sv.active;
 		sv.stats->connections++;
+		raisePeak(sv.stats->listenerStackPeak, stackUsed(SERVICE_LISTENER_STACK));
 		log_printf("[%s] %s: connection (%u of %u)", sv.tag, sv.name, now, sv.clients);
 		osThreadAttr_t a = {};
 		a.name = sv.name;
-		a.stack_size = kClientStack;
+		a.stack_size = SERVICE_CLIENT_STACK;
 		a.priority = osPriorityNormal;
 		if (osThreadNew(clientThread, c, &a) == nullptr) {
 			log_printf("[%s] %s: no thread for it (FreeRTOS heap): closed", sv.tag, sv.name);
@@ -158,6 +186,14 @@ void daemon(void *arg) {
 }
 
 } // namespace
+
+bool services_idle_buffers_clear() {
+	for (uint8_t i = 0; i < g_poolUsed; ++i) {
+		if (g_pool[i].busy) continue;
+		for (size_t k = 0; k < sizeof g_pool[i].buf; ++k) if (g_pool[i].buf[k] != 0) return false;
+	}
+	return true;
+}
 
 uint8_t chargen_byte(uint32_t offset) {
 	const uint32_t line = offset / 74, col = offset % 74;
@@ -202,7 +238,7 @@ void services_start(xNetInterface &net, const char *tag, ServiceStats &stats, ui
 		v.free = osSemaphoreNew(n, n, nullptr);
 		osThreadAttr_t a = {};
 		a.name = v.name;
-		a.stack_size = 1024;
+		a.stack_size = SERVICE_LISTENER_STACK;
 		a.priority = osPriorityNormal;
 		osThreadNew(daemon, &v, &a);
 	}

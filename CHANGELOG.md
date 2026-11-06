@@ -7,6 +7,14 @@ pull request, newest first.
 
 ## Unreleased
 
+### 2026-11-06
+
+#### Changed
+- CLAUDE.md: block transfers over 248 bytes are no longer listed as untested
+  on the ATWINC1500: the echo to 16 KB on the module (#67, #68) read 1460
+  byte segments in one transfer each, and nothing splits a SEND either.
+  No code changes.
+
 ### 2026-11-03
 
 #### Added

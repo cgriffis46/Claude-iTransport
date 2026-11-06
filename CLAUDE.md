@@ -1652,9 +1652,10 @@ which records the commit in `SOURCE.txt`; fix bugs here, then sync.
   Microchip's driver, not the module (timing, dummy bytes and the
   firmware's behaviour are guesses where the driver doesn't pin them
   down). Arduino
-  splits block transfers into 248 byte pieces; ours are up to 1488 bytes
-  in one (the packet size is set to 8 KB, as Microchip's driver does, but
-  that size of transfer is untested on a module). No TLS on the module,
+  splits block transfers into 248 byte pieces; ours go in one (a SEND up
+  to 1488 bytes, a RECV reply's data up to 1572), and the echo to 16 KB
+  on the module carried them (1460 byte segments read whole; nothing in
+  the driver or `Stm32HalSpiBlockTransport` splits them). No TLS on the module,
   UDP, power save, AP/provisioning, scanning, WPS, 802.1X/WEP, SNTP server
   choice or OTA. Firmware 19.6.1 matches 19.5.2's driver for every message
   captured (see above); 19.7 is unknown.

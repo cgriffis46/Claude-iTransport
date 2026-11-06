@@ -5,9 +5,13 @@
 // deep power-down and wake, 3- and 4-byte addressing, SST26's global
 // unlock. Commands sent while it is busy, or programs and erases without
 // write enable, are ignored as on a real chip, and counted (`misuse`), so
-// a test can insist the driver never does that. Power can be cut after a
-// given number of programs and erases: from then on it does nothing, and
-// powerOn() brings it back with its cells as they were.
+// a test can insist the driver never does that; so are commands to a chip
+// in deep power-down (anything but ABh). With a clock, it answers nothing
+// (MISO high) for wakeMs after ABh (tRES1) and for powerUpMs after
+// powerOn() (tVSL): commands then are counted in `early`. Power can be cut
+// after a given number of programs and erases: from then on it does
+// nothing, and powerOn() brings it back with its cells as they were (and
+// awake: deep power-down doesn't survive a power cycle).
 #pragma once
 #include <cstdint>
 #include <cstring>
@@ -30,9 +34,13 @@ public:
     int      busyPollsPerProgram = 2, busyPollsPerErase = 6;
     int      busyForever = 0;   // > 0: stuck busy
     int      busy = 0;          // status reads left with BUSY set
+    uint32_t (*clock)() = nullptr;   // ms; nullptr: no wake or power-up delays
+    uint32_t wakeMs = 0, powerUpMs = 0;
 
     // ---- what happened ----
     int      misuse = 0;
+    int      early = 0;         // commands before tRES1 or tVSL had passed
+    int      powerDowns = 0, wakes = 0;
     int      programs = 0, erases = 0;
     uint8_t  lastOp = 0;
     long     cutAfter = -1;     // programs + erases before the power fails; -1: never
@@ -45,6 +53,8 @@ public:
         wel = false;
         busy = 0;
         asleep = false;
+        if (clock) upAt_ = clock() + powerUpMs;
+        readyAt_ = upAt_;
     }
 
     // One transfer: header then data, as the bus carries it.
@@ -53,7 +63,8 @@ public:
         if (dead) { if (!write && data) std::memset(data, 0xFF, len); return; }
         const uint8_t op = hl ? h[0] : (len ? data[0] : 0);
         lastOp = op;
-        if (asleep && op != 0xAB) { if (!write && data) std::memset(data, 0xFF, len); return; }
+        if (clock && (int32_t)(clock() - readyAt_) < 0) { ++early; if (!write && data) std::memset(data, 0xFF, len); return; }
+        if (asleep && op != 0xAB) { ++misuse; if (!write && data) std::memset(data, 0xFF, len); return; }
         if ((busy > 0 || busyForever) && op != 0x05) { ++misuse; if (!write && data) std::memset(data, 0xFF, len); return; }
         const bool four = mem.size() > (1u << 24);
         auto addr = [&](bool wide) -> uint32_t {
@@ -61,8 +72,12 @@ public:
             return (uint32_t(h[1]) << 16) | (uint32_t(h[2]) << 8) | h[3];
         };
         switch (op) {
-        case 0xAB: asleep = false; return;
-        case 0xB9: asleep = true; return;
+        case 0xAB:
+            if (asleep) ++wakes;
+            asleep = false;
+            if (clock) readyAt_ = clock() + wakeMs;
+            return;
+        case 0xB9: asleep = true; ++powerDowns; return;
         case 0x9F:
             for (size_t i = 0; i < len; ++i) data[i] = i < 3 ? uint8_t(jedec >> (16 - 8 * i)) : 0xFF;
             return;
@@ -129,6 +144,7 @@ private:
         return false;
     }
     std::mutex m_;
+    uint32_t upAt_ = 0, readyAt_ = 0;
 };
 
 // The chip's SPI bus: transfers land at once, or after a few polls of
@@ -140,6 +156,7 @@ public:
     int refuse = 0;          // refuse this many starts
     bool refuseForever = false;
     bool failNext = false;
+    int failAfter = -1;      // > 0: this many transfers go through, then the next one fails
     int stuckMiso = -1;      // every byte read is this (0x00 or 0xFF: no chip)
     int transfers = 0;
 
@@ -163,8 +180,9 @@ private:
         if (refuse > 0) { --refuse; return false; }
         ++transfers;
         left_ = busyPolls;
-        failed_ = failNext;
+        failed_ = failNext || failAfter == 0;
         failNext = false;
+        if (failAfter >= 0) --failAfter;
         return true;
     }
     SimSpiNor& chip_;

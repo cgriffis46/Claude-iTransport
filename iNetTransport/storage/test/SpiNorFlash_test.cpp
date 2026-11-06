@@ -241,6 +241,75 @@ int main() {
         check(!flash.begin() && flash.error() == SpiNorFlash::Error::NoChip, "MISO low: NoChip");
     }
 
+    std::printf("deep power-down and waking (W25Q32RV: tRES1 3 us, tVSL 20 us)\n");
+    {
+        SimSpiNor chip(0xEF4016, 4u << 20);    // W25Q32JV-IQ and W25Q32RV-Q: EF 40 16
+        chip.clock = [] { return g_ms; };
+        chip.wakeMs = 1;                       // the sim's clock is coarse: 1 ms stands in for tRES1
+        chip.asleep = true;
+        FakeNorBus bus(chip);
+        SpiNorFlash flash(bus, flashConfig());
+        check(!flash.powerDown() && flash.error() == SpiNorFlash::Error::NoChip, "powerDown() before begin(): NoChip");
+        check(flash.begin() && flash.size() == (4u << 20) && !flash.asleep() && chip.wakes == 1,
+              "W25Q32 woken from deep power-down: 4 MB");
+        check(chip.early == 0 && chip.misuse == 0, "nothing sent before tRES1 had passed");
+
+        const std::string data = pattern(600, 'p');
+        flash.program(1000, data.data(), data.size());
+        chip.busy = 4;                         // still finishing something
+        check(flash.powerDown() && flash.asleep() && chip.asleep && chip.powerDowns == 1 && chip.misuse == 0,
+              "powerDown(): B9h once the chip isn't busy");
+        check(flash.powerDown() && chip.powerDowns == 1, "a second powerDown() sends nothing");
+        std::string back(600, 0);
+        check(flash.read(1000, &back[0], 600) && back == data && !flash.asleep() && chip.wakes == 2,
+              "a read wakes it first (ABh) and reads right");
+        check(flash.powerDown() && flash.erase(0) && chip.wakes == 3 && chip.mem[1000] == 0xFF,
+              "an erase wakes it");
+        const uint8_t v = 0x42;
+        check(flash.powerDown() && flash.program(5, &v, 1) && chip.wakes == 4 && chip.mem[5] == 0x42,
+              "a program wakes it");
+        check(chip.early == 0 && chip.misuse == 0, "never a command to it asleep or waking");
+    }
+    {
+        // A powerDown() whose transfer fails: the chip may be asleep, so the
+        // next access still wakes it.
+        SimSpiNor chip(0xEF4016, 4u << 20);
+        FakeNorBus bus(chip);
+        SpiNorFlash flash(bus, flashConfig());
+        flash.begin();
+        bus.failAfter = 1;                     // the status read goes through, the B9h fails
+        check(!flash.powerDown() && flash.error() == SpiNorFlash::Error::Bus && flash.asleep(),
+              "powerDown() on a failing bus: Bus, and taken as asleep");
+        uint8_t b = 0;
+        check(flash.read(0, &b, 1) && chip.lastOp == 0x03 && !flash.asleep(), "the next read sends ABh first anyway");
+    }
+    {
+        // Just powered: the chip answers nothing for tVSL; the first ID read
+        // finds no chip, so begin() wakes it again and asks once more.
+        SimSpiNor chip(0xEF4016, 4u << 20);
+        chip.clock = [] { return g_ms; };
+        chip.powerUpMs = 3;
+        chip.powerOn();
+        FakeNorBus bus(chip);
+        SpiNorFlash flash(bus, flashConfig());
+        check(flash.begin() && flash.size() == (4u << 20) && chip.early > 0,
+              "a chip still powering up: found on the second ID read");
+        chip.powerUpMs = 10;
+        chip.powerOn();
+        check(!flash.begin() && flash.error() == SpiNorFlash::Error::NoChip,
+              "one that takes far longer: NoChip, not a wait for ever");
+    }
+    {
+        // Without a clock the wait is 20 yields, as before.
+        SimSpiNor chip(0xEF4016, 4u << 20);
+        chip.asleep = true;
+        FakeNorBus bus(chip);
+        SpiNorFlash flash(bus);
+        check(flash.begin() && flash.powerDown() && chip.asleep, "no clock: begin() and powerDown()");
+        uint8_t b = 0;
+        check(flash.read(0, &b, 1) && b == 0xFF && !chip.asleep && chip.misuse == 0, "and woken by a read");
+    }
+
     std::printf("LittleFS, serving and uploading\n");
     SimSpiNor chip(0xEF4016, 4u << 20);        // W25Q32: 4 MB
     FakeNorBus bus(chip);

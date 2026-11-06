@@ -75,7 +75,25 @@ pull request, newest first.
   - `net_bringup.py --clients N` (and `--parallel-kb`): N echo connections
     streaming both ways at once, for the module. ([#71](https://github.com/cgriffis46/Claude-iTransport/pull/71))
 
+- `SpiNorFlash::powerDown()` (`iNetTransport/storage`): deep power-down
+  (B9h) once the chip isn't busy, for a battery logger (the rain gauge's
+  W25Q32: 0.1 uA there against 10 uA typical, 28 maximum, in standby, from
+  Winbond's W25Q32RV Rev E datasheet). The next read, program or erase wakes
+  it (ABh) first, so LittleFS needn't know; `asleep()`. A powerDown() whose
+  transfer fails still counts as asleep, so the next access wakes it.
+  `SimSpiNor` models the wake (tRES1) and power-up (tVSL) delays on a clock,
+  counts commands sent to a sleeping chip as misuse, and `FakeNorBus` can
+  fail a chosen transfer (`failAfter`).
+
 #### Fixed
+- `SpiNorFlash::begin()`: the wait after the wake command was 20 calls of
+  `Config::yield`, which without a yield is a spin of a few microseconds,
+  about the 3 us (tRES1) the chip needs; an ID read sent early finds no
+  chip. It now waits until `Config::now` has moved twice (at least 1 ms;
+  20 yields without a clock), and reads the JEDEC ID once more, after
+  another wake, if the first read finds none (a chip still in its 20 us
+  power-up, tVSL). W25Q32JV (Rev I) and W25Q32RV (Rev E) datasheets: both
+  EF 40 16, so the RV, the JV's replacement, works unchanged.
 - `winc1500`: a SEND carried the bytes the previous message left between its
   control part and its data (offset 24 to 87 of the buffer): after a join,
   part of the Wi-Fi passphrase and SSID went to the module in every SEND

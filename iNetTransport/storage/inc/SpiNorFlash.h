@@ -27,6 +27,16 @@
 // boundaries. Each program or erase is preceded by a write enable that
 // is checked (a WP pin held low shows here), and followed by a wait on
 // the busy bit, with a timeout.
+//
+// powerDown() sends the chip to deep power-down (B9h) once it isn't busy:
+// a W25Q32RV draws 0.1 uA there against 10 uA (28 max) in standby, which
+// matters on a battery (Winbond's W25Q32RV Rev E and W25Q32JV Rev I
+// datasheets). The next read, program or erase wakes it first (ABh), so a
+// file system on top needn't know. A chip asleep or just woken answers
+// nothing until tRES1 (3 us) has passed, and one just powered until tVSL
+// (20 us): the wake waits at least 1 ms by Config::now (20 yields without
+// it), and begin() reads the JEDEC ID a second time, after another wake,
+// if the first read finds no chip.
 class SpiNorFlash {
 public:
     static constexpr uint32_t kPageBytes = 256;
@@ -60,12 +70,18 @@ public:
     bool program(uint32_t addr, const void* data, size_t len);   // only clears bits: erase first
     bool erase(uint32_t addr);                                   // the 4 KB sector holding addr
 
+    bool powerDown();                     // deep power-down, after any program or erase
+    bool asleep() const { return asleep_; }
+
 private:
     bool     transfer(bool write, const uint8_t* header, uint8_t headerLen, uint8_t* data, size_t len);
     bool     command(uint8_t op);
     bool     readStatus(uint8_t& sr);
     bool     writeEnable();
     bool     waitReady(uint32_t timeoutMs);
+    bool     wake();
+    void     waitWake();
+    bool     readId(uint8_t id[3]);
     uint8_t  header(uint8_t op3, uint8_t op4, uint32_t addr, uint8_t* h) const;
     uint32_t nowMs() const;
     void     yield() const { if (cfg_.yield) cfg_.yield(cfg_.yieldCtx); }
@@ -76,6 +92,7 @@ private:
     uint32_t         size_ = 0;
     uint32_t         jedec_ = 0;
     bool             fourByte_ = false;
+    bool             asleep_ = false;
     Error            error_ = Error::None;
     uint32_t         polls_ = 0;    // the clock when Config::now is missing
 };

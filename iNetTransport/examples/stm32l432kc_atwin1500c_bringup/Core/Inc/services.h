@@ -25,7 +25,20 @@ struct ServiceStats {
 	std::atomic<uint32_t> connections;
 	std::atomic<uint32_t> bytesIn;
 	std::atomic<uint32_t> bytesOut;
+	// Stack high-water marks, in bytes used of SERVICE_CLIENT_STACK and
+	// SERVICE_LISTENER_STACK: the most any client thread used (measured as
+	// it ends), and the most a listening thread has used so far (measured
+	// at each connection). From FreeRTOS's fill pattern
+	// (osThreadGetStackSpace), so a lower bound: a frame that skipped
+	// bytes without writing them isn't seen.
+	std::atomic<uint32_t> clientStackPeak;
+	std::atomic<uint32_t> listenerStackPeak;
 };
+
+// Each thread's stack, bytes: a client's comes from the FreeRTOS heap for
+// as long as its connection lasts, a listener's for good.
+const uint32_t SERVICE_CLIENT_STACK = 1024;
+const uint32_t SERVICE_LISTENER_STACK = 1024;
 
 enum : uint8_t { SERVICE_ECHO = 1, SERVICE_DISCARD = 2, SERVICE_CHARGEN = 4, SERVICE_TIME = 8, SERVICE_ALL = 15 };
 

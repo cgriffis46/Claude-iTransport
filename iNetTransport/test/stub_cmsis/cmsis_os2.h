@@ -43,6 +43,15 @@ inline osThreadId_t osThreadNew(osThreadFunc_t fn, void* arg, const osThreadAttr
     return &id;
 }
 #define osThreadExit() return
+inline osThreadId_t osThreadGetId() { static thread_local char me; return &me; }
+
+// Stack high-water marks can't be measured on the PC: every thread reports
+// stackSpace() bytes never used (bytes, as CMSIS-FreeRTOS reports them),
+// set by the test.
+namespace simrtos {
+inline std::atomic<uint32_t>& stackSpace() { static std::atomic<uint32_t> n{600}; return n; }
+}
+inline uint32_t osThreadGetStackSpace(osThreadId_t) { return simrtos::stackSpace(); }
 
 inline osStatus_t osDelay(uint32_t ticks) { vTaskDelay(ticks); return osOK; }
 inline uint32_t osKernelGetTickCount() { return xTaskGetTickCount(); }

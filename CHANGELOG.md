@@ -10,6 +10,14 @@ pull request, newest first.
 ### 2026-11-06
 
 #### Added
+- The bring-up's test services log each client thread's stack high-water
+  mark as it ends (`stack N of 1024 B used`), and the `[stats]` line keeps
+  the peak for client and listening threads, to size the stacks and the
+  FreeRTOS heap from on the board. `BringupServices_test` checks the figures
+  through the CMSIS-RTOS2 stand-in (`osThreadGetId`, `osThreadGetStackSpace`).
+- CLAUDE.md: what is and isn't cleared between clients (stream buffers and
+  new stacks are filled; the driver's and the services' buffers and freed
+  heap aren't).
 - Multi-connection tests for the ATWINC1500:
   - `Winc1500_test`'s `testMulti`: 2, 3 and 5 echo servers streaming 16 KB
     each at once (segments 536-1460, writes 256-1024), a reader that stops

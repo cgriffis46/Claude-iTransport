@@ -461,6 +461,13 @@ void statsLine(uint32_t upMs) {
 #if BRINGUP_WINC
 	if (now == 0 && g_wincIf) now = g_wincIf->unixTimeMs();
 #endif
+	// The services' stack high-water marks (bytes used, of their size).
+	auto stacks = [](const char *tag, const ServiceStats &st) {
+		log_printf("[stats] %s: stack used, most: client threads %lu of %lu B, listeners %lu of %lu B", tag,
+		           static_cast<unsigned long>(st.clientStackPeak.load()), static_cast<unsigned long>(SERVICE_CLIENT_STACK),
+		           static_cast<unsigned long>(st.listenerStackPeak.load()), static_cast<unsigned long>(SERVICE_LISTENER_STACK));
+	};
+	(void)stacks;
 	char when[40];
 	log_printf("[stats] up %lu s, %s, heap free %u (lowest %u)", static_cast<unsigned long>(upMs / 1000),
 	           now ? utcStr(now, when, sizeof when) : "time not set",
@@ -474,6 +481,7 @@ void statsLine(uint32_t upMs) {
 		           static_cast<unsigned long>(s.failures), static_cast<unsigned long>(s.interrupts),
 		           static_cast<unsigned long>(s.rxBytes), static_cast<unsigned long>(s.txBytes),
 		           static_cast<unsigned long>(g_ethStats.connections));
+		stacks("eth", g_ethStats);
 	}
 #endif
 #if BRINGUP_WIFI
@@ -484,6 +492,7 @@ void statsLine(uint32_t upMs) {
 		           static_cast<unsigned long>(s.failures), static_cast<unsigned long>(s.rxOverflows),
 		           static_cast<unsigned long>(s.rxBytes), static_cast<unsigned long>(s.txBytes),
 		           static_cast<unsigned long>(g_wifiStats.connections));
+		stacks("wifi", g_wifiStats);
 	}
 #endif
 #if BRINGUP_WINC
@@ -496,6 +505,7 @@ void statsLine(uint32_t upMs) {
 		           static_cast<unsigned long>(s.messagesIn), static_cast<unsigned long>(s.messagesOut),
 		           static_cast<unsigned long>(s.allocWaits), static_cast<unsigned long>(s.rxBytes),
 		           static_cast<unsigned long>(s.txBytes), static_cast<unsigned long>(g_wincStats.connections));
+		stacks("winc", g_wincStats);
 		if (s.inits == 0) wincMiso(s);	// never started: what MISO says, each time
 	}
 #endif

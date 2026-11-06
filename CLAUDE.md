@@ -1037,6 +1037,20 @@ doesn't allow the specifications to be distributed.
   builds serve one client per service, the ATWINC1500 build three echo
   clients. `BringupServices_test` runs `services.cpp` on the PC over
   `xWifi` and the simulated module (`test/stub_cmsis/cmsis_os2.h`).
+  Each client thread logs the stack it used as it ends (`stack N of 1024
+  B used`, from `osThreadGetStackSpace()`, after its last log line so
+  `log_printf()` counts), and the `[stats]` line keeps the peak for client
+  and listening threads. Not measured on a chip yet.
+- Between clients (checked in FreeRTOS V11.1.0's source; the bring-up has
+  configASSERT and the high-water mark on): `xNetInterface`'s stream
+  buffers are reset on each connect/listen, which with configASSERT fills
+  them with 0x55; a new thread's stack is filled with 0xA5
+  (tskSET_NEW_STACKS_TO_KNOWN_VALUE), its TCB zeroed. Not cleared: the
+  driver's per-socket receive buffer and the services' 256 byte slot
+  buffers (lengths reset, bytes left until overwritten), and heap_4 frees
+  without clearing (`configHEAP_CLEAR_MEMORY_ON_FREE` unset). Nothing
+  reads past a length, so no client sees another's data; the bytes rest
+  in RAM.
 - `winc1500<TTransport, SOCKETS>` (`iNetTransport/winc1500`, ATWINC1500 over SPI,
   an `iWifiDevice`): written here, non-blocking, with Microchip's host
   driver 19.5.2 (BSD-3, in Arduino's WiFi101) as the protocol reference.

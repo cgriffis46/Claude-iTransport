@@ -47,12 +47,21 @@ Client g_pool[kPoolSlots];
 alignas(xClient) uint8_t g_sockStore[kPoolSlots][sizeof(xClient)];
 uint8_t g_poolUsed = 0;
 
-const uint32_t kClientStack = 1024;	// bytes, from the FreeRTOS heap while the connection lasts
+// Bytes of the calling thread's stack used so far, of size.
+uint32_t stackUsed(uint32_t size) {
+	const uint32_t left = osThreadGetStackSpace(osThreadGetId());
+	return left < size ? size - left : 0;
+}
 
-// One connection, on its client's thread.
-void serveOne(Service &sv, xClient &client, uint8_t *buf) {
+void raisePeak(std::atomic<uint32_t> &peak, uint32_t v) {
+	uint32_t was = peak.load();
+	while (v > was && !peak.compare_exchange_weak(was, v)) {
+	}
+}
+
+// One connection, on its client's thread. Returns the bytes moved.
+uint32_t serveOne(Service &sv, xClient &client, uint8_t *buf) {
 	uint32_t moved = 0;
-	const uint32_t t0 = osKernelGetTickCount();
 
 	switch (sv.kind) {
 	case Kind::Echo:
@@ -100,16 +109,23 @@ void serveOne(Service &sv, xClient &client, uint8_t *buf) {
 		}
 		break;
 	}
-	const uint32_t ms = osKernelGetTickCount() - t0;
-	log_printf("[%s] %s: closed, %lu bytes in %lu ms", sv.tag, sv.name,
-	           static_cast<unsigned long>(moved), static_cast<unsigned long>(ms));
+	return moved;
 }
 
 void clientThread(void *arg) {
 	Client &c = *static_cast<Client *>(arg);
 	Service &sv = *c.sv;
-	serveOne(sv, *c.sock, c.buf);
+	const uint32_t t0 = osKernelGetTickCount();
+	const uint32_t moved = serveOne(sv, *c.sock, c.buf);
 	c.sock->stop();
+	log_printf("[%s] %s: closed, %lu bytes in %lu ms", sv.tag, sv.name,
+	           static_cast<unsigned long>(moved), static_cast<unsigned long>(osKernelGetTickCount() - t0));
+	// The deepest this thread went, log_printf() included; the line below
+	// goes no deeper than the one above.
+	const uint32_t used = stackUsed(SERVICE_CLIENT_STACK);
+	raisePeak(sv.stats->clientStackPeak, used);
+	log_printf("[%s] %s: stack %lu of %lu B used", sv.tag, sv.name,
+	           static_cast<unsigned long>(used), static_cast<unsigned long>(SERVICE_CLIENT_STACK));
 	sv.active--;
 	c.busy = false;
 	osSemaphoreRelease(sv.free);
@@ -142,10 +158,11 @@ void daemon(void *arg) {
 		c->busy = true;
 		const unsigned now = ++sv.active;
 		sv.stats->connections++;
+		raisePeak(sv.stats->listenerStackPeak, stackUsed(SERVICE_LISTENER_STACK));
 		log_printf("[%s] %s: connection (%u of %u)", sv.tag, sv.name, now, sv.clients);
 		osThreadAttr_t a = {};
 		a.name = sv.name;
-		a.stack_size = kClientStack;
+		a.stack_size = SERVICE_CLIENT_STACK;
 		a.priority = osPriorityNormal;
 		if (osThreadNew(clientThread, c, &a) == nullptr) {
 			log_printf("[%s] %s: no thread for it (FreeRTOS heap): closed", sv.tag, sv.name);
@@ -202,7 +219,7 @@ void services_start(xNetInterface &net, const char *tag, ServiceStats &stats, ui
 		v.free = osSemaphoreNew(n, n, nullptr);
 		osThreadAttr_t a = {};
 		a.name = v.name;
-		a.stack_size = 1024;
+		a.stack_size = SERVICE_LISTENER_STACK;
 		a.priority = osPriorityNormal;
 		osThreadNew(daemon, &v, &a);
 	}

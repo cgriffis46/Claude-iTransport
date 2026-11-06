@@ -84,6 +84,11 @@ public:
 
     // ---- what happened ----
     int misuse = 0;
+    // SENDs whose bytes between the control part and the data (offset 80)
+    // weren't all zero: what an earlier message left in the host's buffer
+    // (a CONNECT's passphrase). Not misuse: Microchip's driver never writes
+    // those bytes, so the module sees whatever its own memory held.
+    int sendGapDirty = 0;
     std::vector<std::string> misuseWhat;
     int commands = 0, crcErrors = 0, resets = 0, boots = 0, messagesIn = 0, messagesOut = 0;
     uint32_t hostVersion = 0, gp1 = 0;
@@ -694,6 +699,9 @@ private:
             const uint16_t n = WINC::le16(&b[2]);
             if (n > WINC::socket_max_send) miss("SEND over 1400 bytes");
             if (b.size() != static_cast<size_t>(WINC::send_data_offset + n)) miss("SEND data not at offset 80");
+            for (size_t i = WINC::send_cmd_bytes; i < WINC::send_data_offset && i < b.size(); ++i) {
+                if (b[i] != 0) { ++sendGapDirty; break; }
+            }
             int16_t sent = static_cast<int16_t>(n);
             Sock& k = sk_[w];
             // The session isn't checked, only echoed: the host numbers an

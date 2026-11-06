@@ -72,6 +72,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include <string.h>
 #include <atomic>
 #include <type_traits>
 #include <utility>
@@ -223,6 +224,22 @@ public:
 	MacAddress mac() const { return _mac; }
 	// The reason the last join failed (WINC::err_*), 0 if none.
 	uint8_t joinError() const { return _joinErr; }
+
+	// For tests and diagnostics: true when nothing rests in the driver's
+	// RAM that it no longer needs: the send buffer all zeros unless a
+	// message waits in it, and the receive buffer of every socket without
+	// a connection all zeros (a connection's own buffer keeps its last
+	// data until the connection ends). Call from the driver's thread.
+	bool buffersClear() const {
+		if (!_txPending) {
+			for (size_t i = 0; i < sizeof _tx; ++i) if (_tx[i] != 0) return false;
+		}
+		for (uint8_t k = 0; k < SOCKETS; ++k) {
+			if (_sock[k].mode == Sock::Established || static_cast<int8_t>(k) == _heldReadSock) continue;
+			for (size_t i = 0; i < winc_rx_bytes; ++i) if (_rx[k][i] != 0) return false;
+		}
+		return true;
+	}
 
 	winc_stats_t stats() const {
 		winc_stats_t s;
@@ -430,6 +447,16 @@ private:
 	uint8_t _rx[SOCKETS][winc_rx_bytes];
 	uint16_t _rxLen[SOCKETS], _rxPos[SOCKETS];
 	void clearRx(uint8_t s) { _rxLen[s] = _rxPos[s] = 0; }
+	// A connection's end (closed, failed, dropped, the module restarted):
+	// its received bytes wiped, so they don't rest in RAM for the next.
+	void wipeRx(uint8_t s) { memset(_rx[s], 0, sizeof _rx[s]); clearRx(s); }
+	int8_t _heldReadSock = -1;	// the buffer a held reply's data is being read into
+	// The message in _tx wiped once the module has it, or once dropped: a
+	// SEND's data, and the passphrase in a CONNECT, don't stay in RAM.
+	// Every message is built on a zeroed buffer, so the bytes between a
+	// SEND's control part and its data at offset 80 are zeros, never what
+	// an earlier message left there.
+	void wipeTx() { memset(_tx, 0, sizeof _tx); _txLen = 0; }
 
 	// Wi-Fi.
 	char _ssid[WINC::max_ssid_len + 1];

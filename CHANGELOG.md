@@ -10,6 +10,22 @@ pull request, newest first.
 ### 2026-11-06
 
 #### Added
+- Memory wiped between clients: `winc1500` zeroes a socket's receive buffer
+  when its connection ends (also data still arriving as it closes) and its
+  message buffer once the module has each message or it is dropped
+  (`buffersClear()` for tests); the bring-up's services zero a slot's buffer
+  as its client ends (`services_idle_buffers_clear()`); the bring-up's
+  `FreeRTOSConfig.h` sets `configHEAP_CLEAR_MEMORY_ON_FREE` (an ended client
+  thread's stack), and `services.cpp` warns when the kernel is older than
+  V10.5.0 and ignores it. ([#72](https://github.com/cgriffis46/Claude-iTransport/pull/72))
+- The bring-up's test services log each client thread's stack high-water
+  mark as it ends (`stack N of 1024 B used`), and the `[stats]` line keeps
+  the peak for client and listening threads, to size the stacks and the
+  FreeRTOS heap from on the board. `BringupServices_test` checks the figures
+  through the CMSIS-RTOS2 stand-in (`osThreadGetId`, `osThreadGetStackSpace`). ([#72](https://github.com/cgriffis46/Claude-iTransport/pull/72))
+- CLAUDE.md: what is and isn't cleared between clients (stream buffers and
+  new stacks are filled; the driver's and the services' buffers and freed
+  heap aren't). ([#72](https://github.com/cgriffis46/Claude-iTransport/pull/72))
 - Multi-connection tests for the ATWINC1500:
   - `Winc1500_test`'s `testMulti`: 2, 3 and 5 echo servers streaming 16 KB
     each at once (segments 536-1460, writes 256-1024), a reader that stops
@@ -21,6 +37,11 @@ pull request, newest first.
     streaming both ways at once, for the module. ([#71](https://github.com/cgriffis46/Claude-iTransport/pull/71))
 
 #### Fixed
+- `winc1500`: a SEND carried the bytes the previous message left between its
+  control part and its data (offset 24 to 87 of the buffer): after a join,
+  part of the Wi-Fi passphrase and SSID went to the module in every SEND
+  (which ignores them). Each message now starts from a zeroed buffer.
+  `SimWinc1500` counts such SENDs (`sendGapDirty`); `Winc1500_test` checks 0. ([#72](https://github.com/cgriffis46/Claude-iTransport/pull/72))
 - `winc1500`: two or more connections could deadlock for good. One receive
   buffer was shared by every socket: socket A's leftover data held it, B's
   reply waited in the module, the reply to A's SEND waited behind B's, so

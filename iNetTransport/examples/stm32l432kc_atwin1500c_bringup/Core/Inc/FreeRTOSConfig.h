@@ -29,6 +29,11 @@ void vAssertCalled(const char *file, int line);
 #define configMAX_PRIORITIES                     (56)
 #define configMINIMAL_STACK_SIZE                 ((uint16_t)128)
 #define configTOTAL_HEAP_SIZE                    ((size_t)(34 * 1024))
+/* heap_4 zeroes a block when it is freed: a client thread's stack (what
+ * the connection's data passed through) doesn't rest in RAM after it
+ * ends. Ignored by kernels before V10.5.0 (general knowledge; services.cpp
+ * warns at build time). */
+#define configHEAP_CLEAR_MEMORY_ON_FREE          1
 #define configMAX_TASK_NAME_LEN                  (16)
 #define configUSE_TRACE_FACILITY                 1
 #define configUSE_16_BIT_TICKS                   0

@@ -22,7 +22,7 @@ winc1500<TTransport, SOCKETS>::winc1500(const winc_param_t &param, TArgs&&... tr
 	memset(_pass, 0, sizeof _pass);
 	memset(_dnsName, 0, sizeof _dnsName);
 	memset(_tx, 0, sizeof _tx);
-	for (uint8_t s = 0; s < SOCKETS; ++s) clearRx(s);
+	for (uint8_t s = 0; s < SOCKETS; ++s) wipeRx(s);
 	for (uint8_t w = 0; w < tcp_sockets; ++w) { _wOwner[w] = kFreeW; _wSession[w] = 0; }
 }
 
@@ -46,9 +46,12 @@ bool winc1500<TTransport, SOCKETS>::connect(uint8_t s, const IpAddress &ip, uint
 	if (!_configured || s >= _nSocks || port == 0) return false;
 	Sock &k = _sock[s];
 	if (k.w >= 0) queueClose(k.w);	// whatever it was doing: dropped, no event
-	clearRx(s);
+	wipeRx(s);
 	if (_heldSock == static_cast<int8_t>(s)) _heldSock = -1;
-	if (_txPending && _txIdx == static_cast<int8_t>(s) && (_txFor == TxFor::connect || _txFor == TxFor::send || _txFor == TxFor::recv)) _txPending = false;
+	if (_txPending && _txIdx == static_cast<int8_t>(s) && (_txFor == TxFor::connect || _txFor == TxFor::send || _txFor == TxFor::recv)) {
+		_txPending = false;
+		wipeTx();
+	}
 	k = Sock();
 	k.req = Sock::ConnectReq;
 	k.ip = ip;
@@ -61,9 +64,12 @@ bool winc1500<TTransport, SOCKETS>::listen(uint8_t s, uint16_t port) {
 	if (!_configured || s >= _nSocks || port == 0) return false;
 	Sock &k = _sock[s];
 	if (k.w >= 0) queueClose(k.w);
-	clearRx(s);
+	wipeRx(s);
 	if (_heldSock == static_cast<int8_t>(s)) _heldSock = -1;
-	if (_txPending && _txIdx == static_cast<int8_t>(s) && (_txFor == TxFor::connect || _txFor == TxFor::send || _txFor == TxFor::recv)) _txPending = false;
+	if (_txPending && _txIdx == static_cast<int8_t>(s) && (_txFor == TxFor::connect || _txFor == TxFor::send || _txFor == TxFor::recv)) {
+		_txPending = false;
+		wipeTx();
+	}
 	k = Sock();
 	k.req = Sock::ListenReq;
 	k.port = port;
@@ -75,9 +81,12 @@ void winc1500<TTransport, SOCKETS>::close(uint8_t s) {
 	if (s >= _nSocks) return;
 	Sock &k = _sock[s];
 	if (k.w >= 0) queueClose(k.w);	// CLOSE has no reply: the socket is free once it's sent
-	clearRx(s);
+	wipeRx(s);
 	if (_heldSock == static_cast<int8_t>(s)) _heldSock = -1;
-	if (_txPending && _txIdx == static_cast<int8_t>(s) && (_txFor == TxFor::connect || _txFor == TxFor::send || _txFor == TxFor::recv)) _txPending = false;
+	if (_txPending && _txIdx == static_cast<int8_t>(s) && (_txFor == TxFor::connect || _txFor == TxFor::send || _txFor == TxFor::recv)) {
+		_txPending = false;
+		wipeTx();
+	}
 	k = Sock();
 	k.closedEvent = true;	// reported from poll()
 }
@@ -408,7 +417,9 @@ void winc1500<TTransport, SOCKETS>::resetRuntime() {
 	_heldLeft = 0;
 	_heldCounted = false;
 	_txPending = false;
-	for (uint8_t s = 0; s < SOCKETS; ++s) clearRx(s);
+	wipeTx();
+	for (uint8_t s = 0; s < SOCKETS; ++s) wipeRx(s);
+	_heldReadSock = -1;
 	_ready = false;
 	_setupStep = 0;
 	for (uint8_t i = 0; i < winc_listeners; ++i) _lst[i] = Listener();
@@ -707,9 +718,12 @@ template <typename TTransport, uint8_t SOCKETS>
 void winc1500<TTransport, SOCKETS>::socketFailed(uint8_t s, SocketEvent ev) {
 	Sock &k = _sock[s];
 	if (k.w >= 0) queueClose(k.w);
-	clearRx(s);
+	wipeRx(s);
 	if (_heldSock == static_cast<int8_t>(s)) _heldSock = -1;
-	if (_txPending && _txIdx == static_cast<int8_t>(s) && (_txFor == TxFor::connect || _txFor == TxFor::send || _txFor == TxFor::recv)) _txPending = false;
+	if (_txPending && _txIdx == static_cast<int8_t>(s) && (_txFor == TxFor::connect || _txFor == TxFor::send || _txFor == TxFor::recv)) {
+		_txPending = false;
+		wipeTx();
+	}
 	k = Sock();
 	emit(s, ev);
 }
@@ -760,7 +774,7 @@ void winc1500<TTransport, SOCKETS>::dropSockets(uint32_t now) {
 	for (uint8_t s = 0; s < _nSocks; ++s) {
 		if (_sock[s].mode != Sock::Idle) socketFailed(s, SocketEvent::Failed);
 	}
-	for (uint8_t s = 0; s < SOCKETS; ++s) clearRx(s);
+	for (uint8_t s = 0; s < SOCKETS; ++s) wipeRx(s);
 	_heldSock = -1;
 }
 
@@ -778,7 +792,7 @@ void winc1500<TTransport, SOCKETS>::deliverRx() {
 	if (_host == nullptr) return;
 	for (uint8_t s = 0; s < SOCKETS; ++s) {
 		if (_rxLen[s] == 0) continue;
-		if (_sock[s].mode != Sock::Established) { clearRx(s); continue; }	// nobody to give it to
+		if (_sock[s].mode != Sock::Established) { wipeRx(s); continue; }	// nobody to give it to
 		const size_t room = _host->rxSpace(s);
 		size_t n = static_cast<size_t>(_rxLen[s] - _rxPos[s]);
 		if (n > room) n = room;
@@ -1079,6 +1093,7 @@ bool winc1500<TTransport, SOCKETS>::prepareRequest(uint32_t now) {
 template <typename TTransport, uint8_t SOCKETS>
 void winc1500<TTransport, SOCKETS>::onSent(uint32_t now) {
 	_txPending = false;
+	wipeTx();
 	_stats.messagesOut++;
 	switch (_txFor) {
 	case TxFor::setup:
@@ -1282,6 +1297,7 @@ uint32_t winc1500<TTransport, SOCKETS>::stepHeldData(uint32_t now) {
 			return 0;
 		}
 		_heldPiece = _heldLeft < winc_rx_bytes ? _heldLeft : winc_rx_bytes;
+		_heldReadSock = _heldSock;
 		readBlock(_heldAddr, _rx[_heldSock], _heldPiece);
 		return 0;
 	}
@@ -1291,7 +1307,13 @@ uint32_t winc1500<TTransport, SOCKETS>::stepHeldData(uint32_t now) {
 	if (_heldSock >= 0) {
 		_rxLen[_heldSock] = _heldPiece;
 		_rxPos[_heldSock] = 0;
+	} else if (_heldReadSock >= 0) {
+		// Its socket closed while the data was being read: what landed
+		// in the (already wiped) buffer is wiped again. No new RECV can
+		// have been asked for meanwhile: requests wait for "RX done".
+		wipeRx(static_cast<uint8_t>(_heldReadSock));
 	}
+	_heldReadSock = -1;
 	_heldAddr += _heldPiece;
 	_heldLeft = static_cast<uint16_t>(_heldLeft - _heldPiece);
 	if (_heldLeft == 0) {

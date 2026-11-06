@@ -238,6 +238,14 @@ interface socket and one 1572 byte receive buffer in the driver each). The
 log says `echo: connection (2 of 3)`. While all are busy nobody listens: the
 ATWINC1500 holds one more peer for up to 2 s, then closes it.
 
+Each client thread says how much of its 1 KB stack it used as it ends
+(`echo: stack 512 of 1024 B used`), and the `[stats]` line keeps the most
+any client thread and any listening thread has used. That and the heap's
+`lowest` figure are what to size the stacks and the FreeRTOS heap from:
+run `net_bringup.py` with `--clients` at the most clients the build serves,
+then read them. The figure comes from FreeRTOS's stack fill pattern, so it
+is a lower bound; leave a margin (a quarter, say) above it.
+
 It runs these tests, and exits 0 only if all of them pass:
 
 - connect latency

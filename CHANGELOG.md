@@ -10,6 +10,25 @@ pull request, newest first.
 ### 2026-11-06
 
 #### Added
+- Time-of-flight rangefinders in isensor, and a `Rangefinder` interface
+  (`isensor/inc/Rangefinder.h`, m, NAN without a valid target):
+  - `vl53l1x<TTransport>` (`isensor/vl53l1x`): the VL53L1X and VL53L4CD, one
+    driver (`vl53l1x_param_t::chip`, the model ID read at start-up). Soft
+    reset and boot, ST's ULD `SensorInit()`, distance mode and timing budget,
+    inter-measurement period, ROI, offset, crosstalk and thresholds when
+    asked, results polled or on GPIO1 (`onInt()`), `reconfigure()`. 16-bit
+    registers through `writeBytes()`/`readBytes()`. `xvl53l1x` (CMSIS-RTOS2,
+    thread flag 0x00400000).
+  - `vl53l0x<TTransport>` (`isensor/vl53l0x`): the VL53L0X, Pololu's
+    vl53l0x-arduino sequence (from ST's API) as table-driven scripts, ST's
+    soft reset first, the signal limit, VCSEL periods, timing budget, back
+    to back or timed ranging, results polled or on GPIO1, ST's PAL range
+    status. `xvl53l0x` (thread flag 0x00200000).
+  - Simulated chips and host tests (`vl53l1x_test` 84 checks, `vl53l0x_test`
+    69); with `VL53L1X_REF_DIR`/`VL53L4CD_REF_DIR` ST's own ULDs
+    (stm32duino), and with `VL53L0X_REF_DIR` Pololu's library, run on the
+    same simulated chips: every register the same in 1000 random set-ups
+    each, the same readings. 30 deliberate breaks caught. ([#73](https://github.com/cgriffis46/Claude-iTransport/pull/73))
 - Memory wiped between clients: `winc1500` zeroes a socket's receive buffer
   when its connection ends (also data still arriving as it closes) and its
   message buffer once the module has each message or it is dropped

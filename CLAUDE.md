@@ -253,7 +253,7 @@ arduino, linux, rp2040, zephyr and esp32. Sources use flat `#include "Foo.h"`; e
 
 ### isensor drivers
 `aht20 bme280 bme680 bmp280 bmp390 bno085 ds1307 ds3231 DS18B20 HMC6352 htu21df lps35hw lsm303dlhc mmc56x3
-mpl3115a2 PM25 sht31 si7021 ublox_gps mtk3339 teseo xgzp6857d`, plus `nmea` (what the
+mpl3115a2 PM25 sht31 si7021 ublox_gps mtk3339 teseo vl53l0x vl53l1x xgzp6857d`, plus `nmea` (what the
 GNSS drivers share), `analog` (probes on an `iAnalogInput`), `SensorBase`/`BMP280Sensor`
 (the older style) and `SensorStateMachine`.
 
@@ -321,6 +321,65 @@ GNSS receivers on a UART (`iTransport`): `nmea/` holds what they share,
   line (flag 0x00800000). About 6 KB code, 1.9 KB RAM (Cortex-M3, -Os,
   against ST's F2 HAL headers). `teseo_test`: a module with RAM and flash
   message lists, reboots, value formats, refusals, lost replies.
+- Time-of-flight rangefinders (the owner's plan, 2026-11-06: an Ethernet
+  photoeye for conveyors, adjusted and taught over the network, perhaps a
+  camera for jams; the bench part is a VL53L0X). `Rangefinder`
+  (`isensor/inc`, m, NAN without a valid target). Both drivers: GPIO1 on
+  `onInt()` (`use_interrupt`: a backstop poll a period and a half on) or
+  data-ready polled from three quarters of a period, no result in two
+  periods + 200 ms fails and starts again from a soft reset, `reconfigure()`,
+  `late()`. Not run on a chip; compiled for Cortex-M4F against ST's L4 HAL
+  headers on `Stm32HalI2CTransport` (about 4.2 KB code each, 376/700 bytes of
+  RAM over the transport).
+- `vl53l1x<TTransport>` (VL53L1X 0xEACC and VL53L4CD 0xEBAA, I2C 0x29):
+  16-bit registers by `writeBytes()` (index, data) and `readBytes()` (a STOP
+  between, as Pololu's VL53L1X library; ST's ports use a repeated start).
+  Soft reset (0x0000 0 then 1, from ST's full API via Pololu: the ULDs don't),
+  boot (0x00E5 bit 0, NACKs not faults, 1 s), the model ID (`param.chip` any or
+  one), ST's ULD `SensorInit()` (the 91 byte default configuration in 30 byte
+  writes, a first ranging for the VHV, 0x0008 = 9, 0x000B = 0, L4CD 0x0024 =
+  0x0500), then the parameters as ST's Set...() calls write them: L1X distance
+  mode, the budget table (next value up), inter-measurement (PLL x ms x 1.075),
+  ROI (centre from 0x013E, 199 above 10); L4CD `SetRangeTiming()` (oscillator
+  0x0006, float 1.055 factor; 0x21 back to back when the period register is 0,
+  even from a PLL whose low 10 bits are 0); offset, crosstalk, signal and sigma
+  only when asked (the chip's NVM offset is kept otherwise). `io_2v8` sets
+  0x2E/0x2F bit 0 (SparkFun's L1X copy has them set; ST's stm32duino ports
+  don't). GPIO1's polarity from 0x30 bit 4 (L1X active high, L4CD low). The
+  result block 0x0089..0x0099 in one read; signal from 0x0098 (L1X) or 0x008E
+  (L4CD), rates in 32 bits (ST's 16 can wrap); status ST's map (L4CD passes
+  24..31 through, L1X 255; no SPADs 255). The L4CD drops the first result
+  after a start, as ST's `StartRanging()`. From ST's ULD ports in stm32duino
+  (VL53L1X v0.0.1, VL53L4CD v1.0.0, BSD-3), not the datasheets.
+  `vl53l1x_test` (84) on `test/SimVl53l1x.h`; `vl53l1x_ref_test`
+  (`-DVL53L1X_REF_DIR`, `-DVL53L4CD_REF_DIR`, stm32duino's clones;
+  `test/ref/` stands in for Arduino.h and Wire.h): ST's code and the driver on
+  the same simulated chip, 1000 random configurations each (oscillator, PLL,
+  optical centre too), every register the same at the start, 3000 readings
+  each the same. 14 deliberate breaks caught. No thresholds, calibration
+  routines, address change/XSHUT, one-shot or VHV update.
+- `vl53l0x<TTransport>` (VL53L0X, I2C 0x29, model ID 0xC0 = 0xEE): no register
+  map is published; Pololu's vl53l0x-arduino v1.3.1 (MIT, from ST's API) is
+  followed, its 80 tuning writes checked equal to ST's DefaultTuningSettings,
+  the soft reset (0xBF, 0xC0 polled) and the result layout and range status
+  checked against ST's API (Adafruit's and stm32duino's copies). Start-up and
+  set-up are scripts (`vl53l0x_op_t` tables in flash, one transfer a step:
+  writes, read-modify-writes, reads, polls with 500 ms timeouts, hooks), the
+  parameters' steps built at run time (`_dyn`, 48). The timing arithmetic is
+  Pololu's on a copy of the six registers (`vl53l0x_timing_t`); VCSEL changes
+  each followed by a phase calibration, as Pololu. Once a VL53L0X has
+  answered, a restart selects page 0 first (a script cut short in the SPAD
+  handshake left page 7, where 0xC0 isn't the ID: found by the test) and an ID
+  of 0 is reset again; a chip that never answered 0xEE gets no writes. Result:
+  12 bytes from 0x14 (ST's `GetRangingMeasurementData()`), status ST's PAL map
+  without its software sigma/ref-clip/ignore checks. `vl53l0x_test` (69) on
+  `test/SimVl53l0x.h` (eight register pages, reset, NVM handshake,
+  calibrations, back to back and timed); `vl53l0x_ref_test`
+  (`-DVL53L0X_REF_DIR`): Pololu's library and the driver on the same simulated
+  chip, 1000 random chips and set-ups, every register on every page the same,
+  the same budget kept and ranges. 16 deliberate breaks caught. No single
+  shot, thresholds, offset/crosstalk calibration, address change/XSHUT, or
+  ST's sigma estimate.
 - `xgzp6857d<TTransport>` (CFSensor XGZP6857D gauge pressure, I2C 0x6D;
   the hydroponics bucket's dip tube): 0xA5 read once as a check; each
   period (start to start) 0x0A to 0x30, poll until Sco (bit 3) clears (40 ms
@@ -1409,7 +1468,9 @@ cmake -S iWeather -B build -DSENSOR_FW_BUILD_TESTS=ON \
 Last known results: iWeather 5 (rain_core_test, rain_log_test,
 rain_accumulator_test, wind_test, xrain_logger_test; 6 with LITTLEFS_DIR:
 rain_log_lfs_test, not given on 2026-11-03), iTransport 16 with
-modbus_rtu_master_test, isensor 42 (2026-11-03, level 0). isensor 40 tests (its drivers, ds18b20_esp32_test,
+modbus_rtu_master_test, isensor 42 (2026-11-03, level 0). isensor 44 with
+vl53l0x_test and vl53l1x_test, 46 with VL53L1X_REF_DIR, VL53L4CD_REF_DIR and
+VL53L0X_REF_DIR (2026-11-06, levels 0 and 3). isensor 40 tests (its drivers, ds18b20_esp32_test,
 analog_probe_test, nmea_parser_test and sea_level_barometer_test, plus
 itransport's 14; 44 with BME68X_DIR and BMP3_DIR, not re-run since the new
 ones), iTransport 14 (with esp32_onewire_test and esp32_adc_test; 15 with
@@ -1661,6 +1722,9 @@ which records the commit in `SOURCE.txt`; fix bugs here, then sync.
     socket in `winc1500` (the shared one could deadlock two echo servers),
     the bring-up's test services with a thread per client, and
     `net_bringup.py --clients`.
+48. Time-of-flight rangefinders for the Ethernet photoeye: `Rangefinder`,
+    `vl53l1x` (VL53L1X and VL53L4CD, checked against ST's ULDs) and
+    `vl53l0x` (checked against Pololu's library), each on a simulated chip.
 
 ## Open items
 
@@ -1821,5 +1885,14 @@ which records the commit in `SOURCE.txt`; fix bugs here, then sync.
   exist, no helper), and an `x*` thread for master and vane. `reversed` for
   Claude-WX's vane to be checked on the bench. Which board reads the bus
   (the RAK4631 with an RS485 module, or the L432KC) isn't decided here.
+- Time-of-flight: neither `vl53l0x` nor `vl53l1x` has run on a chip (the
+  VL53L0X on the bench is first). What's unverified: the datasheets weren't
+  read; the L1X/L4CD soft reset (ST's full API, not the ULDs) on the L4CD;
+  a STOP between the index and the read on the L4CD (Pololu's L1X does it);
+  the simulators' timing, boot times and reset values (made up where the
+  references don't say); the L0X range status meanings and 8190/8191 for no
+  target (general knowledge). Not written: the photoeye application
+  (teach-in, thresholds, the web/PLC tags), several sensors on one bus
+  (XSHUT and address change), the VL53L5CX/L7CX/L8 multizone parts.
 - `iTransport/itransport/REMOVED.txt` is left over from the zip import;
   the files it names are already gone.

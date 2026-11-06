@@ -19,13 +19,13 @@ pull request, newest first.
   ranging mode, integration time, sharpener, target order, start, frames
   parsed per zone and target (reflectance and target counts included),
   stop and `reconfigure()`, optional LPn, `onInt()`. `xvl53l8cx`
-  (CMSIS-RTOS2, flag 0x00100000).
+  (CMSIS-RTOS2, flag 0x00100000). ([#74](https://github.com/cgriffis46/Claude-iTransport/pull/74))
 - `vl53l8cx_test` (70 checks) on a simulated chip, and with
   `VL53L8CX_REF_DIR` `vl53l8cx_ref_test`/`vl53l8cx_ref4_test`: ST's own ULD
   and the driver on the same simulated chip, 200 random set-ups each, the
   same registers, commands and data, 600 frames the same value for value.
   19 deliberate breaks caught. Compiled for the STM32F207 on
-  `Stm32HalSpiBlockTransport` against ST's F2 headers.
+  `Stm32HalSpiBlockTransport` against ST's F2 headers. ([#74](https://github.com/cgriffis46/Claude-iTransport/pull/74))
 
 ### 2026-11-06
 

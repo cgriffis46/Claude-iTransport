@@ -7,6 +7,26 @@ pull request, newest first.
 
 ## Unreleased
 
+### 2026-11-07
+
+#### Added
+- `vl53l8cx<TTransport, N>` (`isensor/vl53l8cx`): ST's VL53L8CX multizone
+  time-of-flight sensor (4x4 or 8x8 zones, 1..4 targets a zone) on SPI
+  (`iBlockTransport`), for the Ethernet photoeye's zone grid. ST's ULD 1.3.0
+  step for step: firmware download (ST's 86 KB firmware vendored unchanged
+  in `third_party/st`, compiled once as C), NVM offset, offset and
+  crosstalk for the resolution, ST's configuration, resolution, frequency,
+  ranging mode, integration time, sharpener, target order, start, frames
+  parsed per zone and target (reflectance and target counts included),
+  stop and `reconfigure()`, optional LPn, `onInt()`. `xvl53l8cx`
+  (CMSIS-RTOS2, flag 0x00100000).
+- `vl53l8cx_test` (70 checks) on a simulated chip, and with
+  `VL53L8CX_REF_DIR` `vl53l8cx_ref_test`/`vl53l8cx_ref4_test`: ST's own ULD
+  and the driver on the same simulated chip, 200 random set-ups each, the
+  same registers, commands and data, 600 frames the same value for value.
+  19 deliberate breaks caught. Compiled for the STM32F207 on
+  `Stm32HalSpiBlockTransport` against ST's F2 headers.
+
 ### 2026-11-06
 
 #### Added

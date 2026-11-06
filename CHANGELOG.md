@@ -83,7 +83,7 @@ pull request, newest first.
   transfer fails still counts as asleep, so the next access wakes it.
   `SimSpiNor` models the wake (tRES1) and power-up (tVSL) delays on a clock,
   counts commands sent to a sleeping chip as misuse, and `FakeNorBus` can
-  fail a chosen transfer (`failAfter`).
+  fail a chosen transfer (`failAfter`). ([#75](https://github.com/cgriffis46/Claude-iTransport/pull/75))
 
 #### Fixed
 - `SpiNorFlash::begin()`: the wait after the wake command was 20 calls of
@@ -93,7 +93,7 @@ pull request, newest first.
   20 yields without a clock), and reads the JEDEC ID once more, after
   another wake, if the first read finds none (a chip still in its 20 us
   power-up, tVSL). W25Q32JV (Rev I) and W25Q32RV (Rev E) datasheets: both
-  EF 40 16, so the RV, the JV's replacement, works unchanged.
+  EF 40 16, so the RV, the JV's replacement, works unchanged. ([#75](https://github.com/cgriffis46/Claude-iTransport/pull/75))
 - `winc1500`: a SEND carried the bytes the previous message left between its
   control part and its data (offset 24 to 87 of the buffer): after a join,
   part of the Wi-Fi passphrase and SSID went to the module in every SEND

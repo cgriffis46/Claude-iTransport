@@ -166,6 +166,7 @@ int main() {
         check(eventually([&] { return simrtos::cmsisThreads() == baseThreads; }, 3000), "no client thread left over");
     }
     check(logged("no thread") == 0, "every connection got its thread");
+    check(services_idle_buffers_clear(), "every ended client's slot buffer wiped");
     // The stand-in reports 600 bytes never used: 424 of 1024 used.
     check(logged("echo: stack 424 of 1024 B used") == stats.connections && stats.clientStackPeak == 424,
           "each client thread logs its stack used as it ends; the peak kept");

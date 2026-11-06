@@ -49,6 +49,10 @@ enum : uint8_t { SERVICE_ECHO = 1, SERVICE_DISCARD = 2, SERVICE_CHARGEN = 4, SER
 // (kPoolSlots in services.cpp), shared by every service started.
 void services_start(xNetInterface &net, const char *tag, ServiceStats &stats, uint8_t mask, uint8_t clients = 1);
 
+// True when no idle client slot's buffer holds a past client's bytes
+// (each is wiped as its client ends). For tests and diagnostics.
+bool services_idle_buffers_clear();
+
 // The chargen stream: line k (0-based) is 72 printable characters
 // starting at ' ' + (k % 95), wrapping within ' '..'~', then "\r\n".
 // The script regenerates it to check every byte.

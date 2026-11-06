@@ -1041,16 +1041,23 @@ doesn't allow the specifications to be distributed.
   B used`, from `osThreadGetStackSpace()`, after its last log line so
   `log_printf()` counts), and the `[stats]` line keeps the peak for client
   and listening threads. Not measured on a chip yet.
-- Between clients (checked in FreeRTOS V11.1.0's source; the bring-up has
-  configASSERT and the high-water mark on): `xNetInterface`'s stream
-  buffers are reset on each connect/listen, which with configASSERT fills
-  them with 0x55; a new thread's stack is filled with 0xA5
-  (tskSET_NEW_STACKS_TO_KNOWN_VALUE), its TCB zeroed. Not cleared: the
-  driver's per-socket receive buffer and the services' 256 byte slot
-  buffers (lengths reset, bytes left until overwritten), and heap_4 frees
-  without clearing (`configHEAP_CLEAR_MEMORY_ON_FREE` unset). Nothing
-  reads past a length, so no client sees another's data; the bytes rest
-  in RAM.
+- Between clients, nothing a connection carried rests in RAM after it:
+  `winc1500` wipes a socket's receive buffer when its connection ends
+  (closed, failed, dropped, the module restarted; also data still being
+  read when the socket closed) and its send buffer once the module has
+  each message or it is dropped (`buffersClear()` for tests); the
+  services wipe a slot's 256 byte buffer as its client ends
+  (`services_idle_buffers_clear()`); the bring-up sets
+  `configHEAP_CLEAR_MEMORY_ON_FREE` so heap_4 zeroes a freed block (an
+  ended client thread's stack; V10.5.0 or later, general knowledge, and
+  `services.cpp` warns on an older kernel). From FreeRTOS V11.1.0's source:
+  `xNetInterface`'s stream buffers are filled with 0x55 by each reset
+  (connect/listen) only because configASSERT is defined; a new stack is
+  filled with 0xA5 (the high-water mark is on). Within a connection a
+  buffer keeps its last data. Before the send buffer was wiped, a SEND
+  carried bytes 16..79 of the message before it between its control part
+  and its data (after a join, part of the CONNECT's passphrase and SSID)
+  to the module; the simulator counts that (`sendGapDirty`).
 - `winc1500<TTransport, SOCKETS>` (`iNetTransport/winc1500`, ATWINC1500 over SPI,
   an `iWifiDevice`): written here, non-blocking, with Microchip's host
   driver 19.5.2 (BSD-3, in Arduino's WiFi101) as the protocol reference.

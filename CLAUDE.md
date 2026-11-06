@@ -1017,7 +1017,14 @@ GNSS receivers on a UART (`iTransport`): `nmea/` holds what they share,
   RTC (DS3231), SPI NOR + LittleFS, an SX1262 on MeshCore; the gateway an
   ESP32 (Arduino Nano ESP32 in the receiver panel's Nano socket) uploading to
   Weather Underground; the gateway sends the time. The Davis receiver is
-  shelved (no working transmitters).
+  shelved (no working transmitters). Updated 2026-11-06 (the owner's): the
+  node is the L432KC for its low power, send-only on a battery (the radio
+  asleep between reports, so no time sync from the gateway: the DS3231 keeps
+  time, a Chronodot breakout with SQW for the alarm wake), an RFM95 breakout
+  (not the SX1262), a W25Q32 on a SOIC-8 board (JV now, RV when it ships) or
+  a FRAM; a RAK4631 as the test gateway; the owner has a real 8" gauge on
+  the bench. MeshCore's `Node` keeps RX continuous, so a send-only node
+  needs a transmit-only mode there (not designed yet).
 - `TipCounter`: 100 ms lockout from the last tip (bounces counted); a total
   that never goes back (seed it at start-up), last and shortest interval;
   32-bit atomics, interrupt writes. `rateNow()`: 3,600,000 / interval ms in
@@ -1279,7 +1286,12 @@ doesn't allow the specifications to be distributed.
   `PlcWebSecure_test --serve 120` plus its `web/test/ui_test.cjs` drives
   the built-in page in headless Chromium.
 - The UI's files: `storage/` has `SpiNorFlash` (blocking, on an
-  `iBlockTransport`), `LittleFsNor` (LittleFS v2.9, `-DLITTLEFS_DIR`,
+  `iBlockTransport`; `powerDown()` puts the chip in deep power-down and the
+  next access wakes it, waiting at least 1 ms by `Config::now` for tRES1;
+  `begin()` reads the ID again after a second wake if the first finds no
+  chip, for tVSL. Numbers from Winbond's W25Q32JV Rev I and W25Q32RV Rev E
+  datasheets, the owner's: the RV replaces the JV, same ID EF 40 16, QE
+  fixed at 1 on every RV part, so /WP and /HOLD are IO2/IO3), `LittleFsNor` (LittleFS v2.9, `-DLITTLEFS_DIR`,
   `LFS_NO_MALLOC`), and `HttpLittleFsFiles`/`HttpFatFsFiles` (FatFs comes
   from the CubeMX project; `-DFATFS_DIR` only builds the host test,
   `git clone https://github.com/STMicroelectronics/stm32_mw_fatfs`).

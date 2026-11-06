@@ -253,7 +253,7 @@ arduino, linux, rp2040, zephyr and esp32. Sources use flat `#include "Foo.h"`; e
 
 ### isensor drivers
 `aht20 bme280 bme680 bmp280 bmp390 bno085 ds1307 ds3231 DS18B20 HMC6352 htu21df lps35hw lsm303dlhc mmc56x3
-mpl3115a2 PM25 sht31 si7021 ublox_gps mtk3339 teseo vl53l0x vl53l1x xgzp6857d`, plus `nmea` (what the
+mpl3115a2 PM25 sht31 si7021 ublox_gps mtk3339 teseo vl53l0x vl53l1x vl53l8cx xgzp6857d`, plus `nmea` (what the
 GNSS drivers share), `analog` (probes on an `iAnalogInput`), `SensorBase`/`BMP280Sensor`
 (the older style) and `SensorStateMachine`.
 
@@ -380,6 +380,51 @@ GNSS receivers on a UART (`iTransport`): `nmea/` holds what they share,
   the same budget kept and ranges. 16 deliberate breaks caught. No single
   shot, thresholds, offset/crosstalk calibration, address change/XSHUT, or
   ST's sigma estimate.
+- `vl53l8cx<TTransport, N>` (ST VL53L8CX, 4x4 or 8x8 zones, N = 1..4
+  targets a zone, ST's compile-time VL53L8CX_NB_TARGET_PER_ZONE; the
+  photoeye's zone grid, on SPI by the owner's choice of 2026-11-06): an
+  `iBlockTransport` (2-byte address, bit 15 set to write, as ST's SPI
+  platform; SPI mode 3). Follows ST's ULD 1.3.0 (stm32duino's VL53L8CX 2.1.0,
+  BSD-3) step for step: optional LPn cycle (`iVl53l8cxPins`), ST's reboot,
+  boot polled, the 86016 byte firmware to pages 9-11 in 4096 byte transfers,
+  MCU reset and boot, checksum 0x0C0B6C9E, the NVM offset data, offset and
+  crosstalk (4x4 averaged from 8x8 as ST does), ST's default configuration
+  (byte 107 set for N), pipe control, target count, single range; then
+  set_resolution, frequency (held to 1..60 / 1..15, general knowledge of
+  ST's documentation), ranging mode, integration time (autonomous),
+  sharpener, target order, start_ranging (every output but the motion
+  indicator; the firmware's frame size and laser flag checked). DCI
+  commands (ST's dci_read/write/replace) and polls are script steps
+  (`vl53l8cx_op_t`; the init in flash, the rest built at run time);
+  ST's poll timeouts (2 s, 500 ms boot, 5 s stop), its 10 ms pause only
+  while not answered. Frames polled from 3/4 of a period or on `onInt()`,
+  parsed as ST's get_ranging_data() (block headers, ST's scaling, status 255
+  with no target, header/footer IDs: a mismatch is dropped and counted); a
+  GO2 error or no frame in 2 periods + 500 ms fails and restarts (LPn
+  cycled). `reconfigure()`: ST's stop_ranging(), set-up, start. Results
+  per zone and target (`vl53l8cx_results_t<N>`, reflectance and number of
+  targets included: the photoeye's reflective-surface check needs them);
+  `getRange()` the nearest valid target (status 5 or 9, ST's comment).
+  ST's buffers (firmware, default configuration and crosstalk, NVM command)
+  are vendored unchanged in `third_party/st` (with its licence and a
+  stand-in platform header), compiled once as C (`vl53l8cx_buffers`, 87.8
+  KB of flash). Each command to the firmware ends at 0x2FFF (all of ST's
+  do) and goes in one transfer. `xvl53l8cx` (CMSIS-RTOS2, flag
+  0x00100000). `vl53l8cx_test` (70) on `test/SimVl53l8cx.h` (pages, the
+  boot and firmware checks, the command area, a DCI store with made-up
+  starting values, frames built from the output list; byte by byte, over a
+  bare transport and the real SpiBlockTransport); `vl53l8cx_ref_test` and
+  `vl53l8cx_ref4_test` (`-DVL53L8CX_REF_DIR`): ST's C ULD and the driver on
+  the same simulated chip, 200 random chips (NVM) and set-ups each, pages 0
+  and 1, the command area, every DCI value and data block the same, 600
+  random frames value for value, and again after a stop and reconfigure. 19
+  deliberate breaks caught. Found on the way: a firmware page's last byte
+  lands on 0x7FFF, so the page register must only take a transfer that
+  starts there (the simulator assumed otherwise; ST's code implies it).
+  Cortex-M3 (F207) on `Stm32HalSpiBlockTransport` against ST's F2 headers,
+  gnu++14 -Os, N = 2: about 8.4 KB code, 5.5 KB RAM. Not run on a chip; ST's
+  datasheet not read. No crosstalk calibration, thresholds or motion
+  indicator (ST's plugins), power modes, I2C, address change or sync pin.
 - `xgzp6857d<TTransport>` (CFSensor XGZP6857D gauge pressure, I2C 0x6D;
   the hydroponics bucket's dip tube): 0xA5 read once as a check; each
   period (start to start) 0x0A to 0x30, poll until Sco (bit 3) clears (40 ms
@@ -1470,7 +1515,8 @@ rain_accumulator_test, wind_test, xrain_logger_test; 6 with LITTLEFS_DIR:
 rain_log_lfs_test, not given on 2026-11-03), iTransport 16 with
 modbus_rtu_master_test, isensor 42 (2026-11-03, level 0). isensor 44 with
 vl53l0x_test and vl53l1x_test, 46 with VL53L1X_REF_DIR, VL53L4CD_REF_DIR and
-VL53L0X_REF_DIR (2026-11-06, levels 0 and 3). isensor 40 tests (its drivers, ds18b20_esp32_test,
+VL53L0X_REF_DIR (2026-11-06, levels 0 and 3); 45 with vl53l8cx_test, 49 with
+VL53L8CX_REF_DIR too (vl53l8cx_ref_test, vl53l8cx_ref4_test). isensor 40 tests (its drivers, ds18b20_esp32_test,
 analog_probe_test, nmea_parser_test and sea_level_barometer_test, plus
 itransport's 14; 44 with BME68X_DIR and BMP3_DIR, not re-run since the new
 ones), iTransport 14 (with esp32_onewire_test and esp32_adc_test; 15 with
@@ -1725,6 +1771,8 @@ which records the commit in `SOURCE.txt`; fix bugs here, then sync.
 48. Time-of-flight rangefinders for the Ethernet photoeye: `Rangefinder`,
     `vl53l1x` (VL53L1X and VL53L4CD, checked against ST's ULDs) and
     `vl53l0x` (checked against Pololu's library), each on a simulated chip.
+49. The VL53L8CX multizone sensor on SPI (`vl53l8cx`), for the photoeye's
+    zone grid, checked against ST's ULD run on the same simulated chip.
 
 ## Open items
 
@@ -1885,8 +1933,12 @@ which records the commit in `SOURCE.txt`; fix bugs here, then sync.
   exist, no helper), and an `x*` thread for master and vane. `reversed` for
   Claude-WX's vane to be checked on the bench. Which board reads the bus
   (the RAK4631 with an RS485 module, or the L432KC) isn't decided here.
-- Time-of-flight: neither `vl53l0x` nor `vl53l1x` has run on a chip (the
-  VL53L0X on the bench is first). What's unverified: the datasheets weren't
+- Time-of-flight: none of `vl53l0x`, `vl53l1x` or `vl53l8cx` has run on a
+  chip (the VL53L0X on the bench is first). `vl53l8cx`: the simulator's
+  firmware protocol is what ST's ULD expects, not the chip (timing, DCI
+  starting values, what the firmware does with a bad command, how a
+  multi-byte write over 0x7FFF behaves are guesses); SPI speed and DMA from
+  flash on the F207 untested (ST's Arduino library defaults to 5 MHz). What's unverified: the datasheets weren't
   read; the L1X/L4CD soft reset (ST's full API, not the ULDs) on the L4CD;
   a STOP between the index and the read on the L4CD (Pololu's L1X does it);
   the simulators' timing, boot times and reset values (made up where the

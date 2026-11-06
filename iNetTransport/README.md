@@ -262,6 +262,10 @@ static xWifi wifi(winc, cfg);         // cfg.maxSockets = 3
 - **DNS and time** are the module's: `resolve()` asks it, `requestTime()`
   reads its clock (the firmware's SNTP client, its own servers; to the
   second) and asks again each second until it is set, up to 15 s.
+- **Wiped.** A socket's receive buffer when its connection ends, and the
+  message buffer once the module has each message, so a connection's data
+  (and the passphrase of a join) doesn't rest in RAM. `buffersClear()`
+  says so, for tests.
 - **Size** (L432, `-Os`): 11.6 KB of code; about 2.5 KB of RAM (a 1.5 KB
   message buffer among it) plus 1572 bytes a socket: 7.2 KB with 3.
 - **Not here:** TLS on the module, UDP, power save, access point and

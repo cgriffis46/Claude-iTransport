@@ -10,8 +10,11 @@
  */
 
 #include <new>
+#include <string.h>
 #include "services.h"
 #include "cmsis_os2.h"
+#include "FreeRTOS.h"
+#include "task.h"
 #include "xClient.h"
 #include "log.h"
 
@@ -43,6 +46,13 @@ struct Service {
 
 // The pool every service takes its client slots from.
 const uint8_t kPoolSlots = 4;
+
+// FreeRTOSConfig.h asks heap_4 to zero what is freed (a client thread's
+// stack). Kernels before V10.5.0 ignore that (general knowledge).
+#if defined(tskKERNEL_VERSION_MAJOR) && \
+	(tskKERNEL_VERSION_MAJOR < 10 || (tskKERNEL_VERSION_MAJOR == 10 && tskKERNEL_VERSION_MINOR < 5))
+#warning "FreeRTOS before V10.5.0: configHEAP_CLEAR_MEMORY_ON_FREE is ignored, ended client threads' stacks stay in the heap"
+#endif
 Client g_pool[kPoolSlots];
 alignas(xClient) uint8_t g_sockStore[kPoolSlots][sizeof(xClient)];
 uint8_t g_poolUsed = 0;
@@ -126,6 +136,7 @@ void clientThread(void *arg) {
 	raisePeak(sv.stats->clientStackPeak, used);
 	log_printf("[%s] %s: stack %lu of %lu B used", sv.tag, sv.name,
 	           static_cast<unsigned long>(used), static_cast<unsigned long>(SERVICE_CLIENT_STACK));
+	memset(c.buf, 0, sizeof c.buf);	// the client's last bytes don't wait for the next
 	sv.active--;
 	c.busy = false;
 	osSemaphoreRelease(sv.free);
@@ -175,6 +186,14 @@ void daemon(void *arg) {
 }
 
 } // namespace
+
+bool services_idle_buffers_clear() {
+	for (uint8_t i = 0; i < g_poolUsed; ++i) {
+		if (g_pool[i].busy) continue;
+		for (size_t k = 0; k < sizeof g_pool[i].buf; ++k) if (g_pool[i].buf[k] != 0) return false;
+	}
+	return true;
+}
 
 uint8_t chargen_byte(uint32_t offset) {
 	const uint32_t line = offset / 74, col = offset % 74;

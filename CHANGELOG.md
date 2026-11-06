@@ -13,7 +13,7 @@ pull request, newest first.
 - CLAUDE.md: block transfers over 248 bytes are no longer listed as untested
   on the ATWINC1500: the echo to 16 KB on the module (#67, #68) read 1460
   byte segments in one transfer each, and nothing splits a SEND either.
-  No code changes.
+  No code changes. ([#70](https://github.com/cgriffis46/Claude-iTransport/pull/70))
 
 ### 2026-11-03
 

@@ -28,7 +28,7 @@ pull request, newest first.
     69); with `VL53L1X_REF_DIR`/`VL53L4CD_REF_DIR` ST's own ULDs
     (stm32duino), and with `VL53L0X_REF_DIR` Pololu's library, run on the
     same simulated chips: every register the same in 1000 random set-ups
-    each, the same readings. 30 deliberate breaks caught.
+    each, the same readings. 30 deliberate breaks caught. ([#73](https://github.com/cgriffis46/Claude-iTransport/pull/73))
 - Memory wiped between clients: `winc1500` zeroes a socket's receive buffer
   when its connection ends (also data still arriving as it closes) and its
   message buffer once the module has each message or it is dropped

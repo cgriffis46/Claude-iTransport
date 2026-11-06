@@ -1,7 +1,7 @@
 /*
  * Winc1500_test.cpp
  *
- * Host test for winc1500<TTransport>, the state machine on its own: one
+ * Host test for winc1500<TTransport, SOCKETS>, the state machine on its own: one
  * thread, a simulated clock, a simulated module (test/sim/SimWinc1500.h,
  * byte by byte on the SPI) and a plain host standing in for xWifi. No
  * hardware, HAL or RTOS.
@@ -76,7 +76,7 @@ struct Host : iNetDeviceHost {
 	void send(int s, const std::vector<uint8_t> &v) { tx[s].insert(tx[s].end(), v.begin(), v.end()); }
 };
 
-typedef winc1500<FakeWincSpi> Winc;
+typedef winc1500<FakeWincSpi, 6> Winc;
 
 static SimWinc1500 *g_resetSim = nullptr;
 static int g_resetPulses = 0;
@@ -464,7 +464,7 @@ static void testTcp() {
 			gotB.insert(gotB.end(), w.begin(), w.end());
 		}
 		check(gotA == a && gotB == b && !r.host.overrun, "a reader 300 bytes every 20 ms and a fast one: both whole");
-		check(r.chip->stats().heldReplies > 0, "replies waited in the module while the slow reader caught up");
+		check(r.chip->stats().heldReplies == 0, "no reply waited in the module: each socket has its own buffer");
 		r.host.rxCap[0] = 0;   // a reader that stops
 		r.sim.peerSend(0, a.data(), 100);
 		r.run(100);
@@ -559,6 +559,155 @@ static void testFlood() {
 		check(r.runUntil(500, [&] { return r.sim.fromDevice(c).size() == 40; }), what);
 		r.host.rxCap[0] = 4096;
 		check(r.drain(0, seg, 500) == in && !r.host.overrun, "and the reader gets all of it, in order, once it reads");
+		check(r.sim.misuse == 0, "no misuse");
+		r.misuseReport();
+	}
+}
+
+// Several connections at once, each served by an echo like the bring-up
+// firmware's: it reads at most 256 bytes at a time, and only while its
+// writes have room (txCap). With one receive buffer shared by every
+// socket this deadlocked: socket A's reply sat in the buffer behind A's
+// full reader, socket B's reply waited in the module for the buffer,
+// the reply to A's SEND waited behind B's, so A's writes never finished
+// and A never read. Each socket has its own buffer now.
+static void echoStep(Rig &r, int s, size_t txCap) {
+	while (!r.host.rx[s].empty() && r.host.tx[s].size() < txCap) {
+		size_t n = r.host.rx[s].size();
+		if (n > 256) n = 256;
+		if (n > txCap - r.host.tx[s].size()) n = txCap - r.host.tx[s].size();
+		for (size_t i = 0; i < n; ++i) { r.host.tx[s].push_back(r.host.rx[s].front()); r.host.rx[s].pop_front(); }
+	}
+}
+
+// n echo servers listening on port 7, a peer each, every peer sending
+// total bytes at once. True if every byte came back, in order.
+static bool echoAtOnce(int n, size_t total, uint16_t seg, size_t txCap, unsigned long *held) {
+	Rig r;
+	r.up();
+	r.sim.recvMax = seg;
+	for (int s = 0; s < n; ++s) {
+		r.chip->listen(static_cast<uint8_t>(s), 7);
+		r.host.rxCap[s] = 1400;   // the bring-up's rxBufBytes
+	}
+	r.runUntil(300, [&] { for (int s = 0; s < n; ++s) if (!r.host.has(s, SocketEvent::Listening)) return false; return true; });
+	std::vector<int> c(n);
+	std::vector<std::vector<uint8_t>> in(n);
+	for (int s = 0; s < n; ++s) {
+		c[s] = r.sim.peerConnect(7);
+		if (c[s] < 0 || !r.runUntil(200, [&] { return r.host.has(s, SocketEvent::Connected); })) return false;
+		in[s] = pattern(total, static_cast<uint8_t>(s * 11 + 1));
+	}
+	for (int s = 0; s < n; ++s) r.sim.peerSend(c[s], in[s].data(), in[s].size());
+	for (int t = 0; t < 20000; ++t) {
+		r.run(1);
+		bool done = true;
+		for (int s = 0; s < n; ++s) {
+			echoStep(r, s, txCap);
+			if (r.sim.fromDevice(c[s]).size() < total) done = false;
+		}
+		if (done) break;
+	}
+	bool ok = r.sim.misuse == 0 && !r.host.overrun;
+	for (int s = 0; s < n; ++s) ok = ok && r.sim.fromDevice(c[s]) == in[s];
+	*held += r.chip->stats().heldReplies;
+	r.misuseReport();
+	return ok;
+}
+
+static void testMulti() {
+	std::printf("several connections at once\n");
+	for (int n : {2, 3, 5}) {
+		bool all = true;
+		unsigned long held = 0;
+		for (uint16_t seg : {uint16_t(536), uint16_t(1400), uint16_t(1460)})
+			for (size_t tx : {size_t(256), size_t(512), size_t(1024)}) all = echoAtOnce(n, 16384, seg, tx, &held) && all;
+		char what[120];
+		std::snprintf(what, sizeof what,
+		              "%d echo servers on port 7, 16 KB each way at once (segments 536-1460, writes of 256-1024): all whole", n);
+		check(all, what);
+		check(held == 0, "  no reply ever waited in the module for a buffer");
+	}
+	{
+		// One reader stops for good, its buffer full and its writes stuck
+		// (the peer isn't reading them... here: the application just stops).
+		// The other connections carry on.
+		Rig r;
+		r.up();
+		r.sim.recvMax = 1460;
+		for (int s = 0; s < 3; ++s) { r.chip->listen(static_cast<uint8_t>(s), 7); r.host.rxCap[s] = 1400; }
+		r.runUntil(300, [&] { return r.host.has(2, SocketEvent::Listening); });
+		int c[3];
+		for (int s = 0; s < 3; ++s) {
+			c[s] = r.sim.peerConnect(7);
+			r.runUntil(200, [&] { return r.host.has(s, SocketEvent::Connected); });
+		}
+		const auto stuck = pattern(8000, 5), a = pattern(16384, 6), b = pattern(16384, 7);
+		r.sim.peerSend(c[0], stuck.data(), stuck.size());
+		r.run(200);
+		check(r.host.rx[0].size() == 1400, "a reader that has stopped: its ring full (1400)");
+		r.sim.peerSend(c[1], a.data(), a.size());
+		r.sim.peerSend(c[2], b.data(), b.size());
+		for (int t = 0; t < 10000 && (r.sim.fromDevice(c[1]).size() < a.size() || r.sim.fromDevice(c[2]).size() < b.size()); ++t) {
+			r.run(1);
+			echoStep(r, 1, 512);
+			echoStep(r, 2, 512);
+		}
+		check(r.sim.fromDevice(c[1]) == a && r.sim.fromDevice(c[2]) == b, "the other two echo 16 KB each, whole");
+		r.host.send(0, std::vector<uint8_t>(10, 'z'));
+		check(r.runUntil(200, [&] { return r.sim.fromDevice(c[0]).size() == 10; }), "and the stopped one's writes still go out");
+		r.host.rxCap[0] = 4096;
+		check(r.drain(0, stuck.size(), 2000) == stuck, "once it reads again: all 8000 bytes, in order");
+		check(r.sim.misuse == 0 && r.chip->stats().heldReplies == 0, "no misuse, no reply held");
+	}
+	{
+		// Every socket in use: three accepted on one port, three connected
+		// out, all moving data both ways.
+		Rig r;
+		r.sim.servers["192.168.4.10:1883"] = SimWinc1500::Policy::Accept;
+		r.up();
+		int peer[6];
+		for (int s = 3; s < 6; ++s) {	// one at a time, so the simulator's connection numbers are known
+			peer[s] = static_cast<int>(r.sim.conns.size());
+			r.chip->connect(static_cast<uint8_t>(s), IpAddress(192, 168, 4, 10), 1883, 0);
+			r.runUntil(300, [&] { return r.host.has(s, SocketEvent::Connected); });
+		}
+		for (int s = 0; s < 3; ++s) r.chip->listen(static_cast<uint8_t>(s), 80);
+		r.runUntil(300, [&] { return r.host.has(2, SocketEvent::Listening); });
+		for (int s = 0; s < 3; ++s) {
+			peer[s] = r.sim.peerConnect(80);
+			r.runUntil(200, [&] { return r.host.has(s, SocketEvent::Connected); });
+		}
+		bool connected = true;
+		for (int s = 0; s < 6; ++s) connected = connected && r.host.has(s, SocketEvent::Connected);
+		check(connected && r.sim.openSockets() == 7, "six connections and the listening socket: all 7 of the module's");
+		std::vector<std::vector<uint8_t>> up(6), down(6), got(6);
+		for (int s = 0; s < 6; ++s) {
+			up[s] = pattern(12000, static_cast<uint8_t>(20 + s));
+			down[s] = pattern(12000, static_cast<uint8_t>(40 + s));
+			r.host.send(s, up[s]);
+			r.sim.peerSend(peer[s], down[s].data(), down[s].size());
+		}
+		for (int t = 0; t < 10000; ++t) {
+			r.run(1);
+			bool done = true;
+			for (int s = 0; s < 6; ++s) {
+				auto v = r.host.takeRx(s);
+				got[s].insert(got[s].end(), v.begin(), v.end());
+				if (got[s].size() < down[s].size() || r.sim.fromDevice(peer[s]).size() < up[s].size()) done = false;
+			}
+			if (done) break;
+		}
+		bool whole = true;
+		for (int s = 0; s < 6; ++s) whole = whole && got[s] == down[s] && r.sim.fromDevice(peer[s]) == up[s];
+		check(whole, "12 KB each way on all six at once: whole, in order, none mixed up");
+		r.sim.peerClose(peer[1]);
+		r.chip->close(4);
+		r.runUntil(200, [&] { return r.host.has(1, SocketEvent::Closed) && r.host.has(4, SocketEvent::Closed); });
+		const auto more = pattern(3000, 99);
+		r.sim.peerSend(peer[0], more.data(), more.size());
+		check(r.host.has(1, SocketEvent::Closed) && r.host.has(4, SocketEvent::Closed) && r.drain(0, more.size(), 500) == more,
+		      "one closed by its peer, one by us: the others carry on");
 		check(r.sim.misuse == 0, "no misuse");
 		r.misuseReport();
 	}
@@ -696,6 +845,7 @@ int main() {
 	testTcp();
 	testListen();
 	testFlood();
+	testMulti();
 	testDnsTime();
 	testLinkLoss();
 	testFaults();

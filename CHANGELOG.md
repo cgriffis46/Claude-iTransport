@@ -9,7 +9,32 @@ pull request, newest first.
 
 ### 2026-11-06
 
+#### Added
+- Multi-connection tests for the ATWINC1500:
+  - `Winc1500_test`'s `testMulti`: 2, 3 and 5 echo servers streaming 16 KB
+    each at once (segments 536-1460, writes 256-1024), a reader that stops
+    while the others carry on, and all six sockets busy both ways at once.
+  - `BringupServices_test`: the bring-up's `services.cpp` on the PC over
+    `xWifi` and the simulated module, with a CMSIS-RTOS2 stand-in
+    (`test/stub_cmsis/cmsis_os2.h`).
+  - `net_bringup.py --clients N` (and `--parallel-kb`): N echo connections
+    streaming both ways at once, for the module. ([#71](https://github.com/cgriffis46/Claude-iTransport/pull/71))
+
+#### Fixed
+- `winc1500`: two or more connections could deadlock for good. One receive
+  buffer was shared by every socket: socket A's leftover data held it, B's
+  reply waited in the module, the reply to A's SEND waited behind B's, so
+  A's writes and then its reads stopped. Each socket now has its own
+  buffer, and `heldReplies` stays 0. The new tests fail on the old driver. ([#71](https://github.com/cgriffis46/Claude-iTransport/pull/71))
+
 #### Changed
+- `winc1500<TTransport>` is now `winc1500<TTransport, SOCKETS>`: the socket
+  count (1-7) is a template argument, replacing `winc_param_t::sockets`, and
+  sizes the buffers (about 2.5 KB plus 1572 bytes a socket).
+- The bring-up's test services: a thread per client, as `xHttpServer` does,
+  instead of one connection at a time per service. The ATWINC1500 build
+  serves three echo clients at once (48.8 KB RAM, was 45.6). The service
+  counters are atomic, as several threads now add to them. ([#71](https://github.com/cgriffis46/Claude-iTransport/pull/71))
 - CLAUDE.md: block transfers over 248 bytes are no longer listed as untested
   on the ATWINC1500: the echo to 16 KB on the module (#67, #68) read 1460
   byte segments in one transfer each, and nothing splits a SEND either.

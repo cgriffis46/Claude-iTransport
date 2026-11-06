@@ -7,10 +7,11 @@
  *  WincProtocol.h); it doesn't use that driver.
  *
  *  The bus is chosen by the template argument, as for the other
- *  drivers. winc1500<TTransport> inherits from TTransport, which must be
- *  an iBlockTransport (itransport/inc/iBlockTransport.h):
+ *  drivers. winc1500<TTransport, SOCKETS> inherits from TTransport, which
+ *  must be an iBlockTransport (itransport/inc/iBlockTransport.h); SOCKETS
+ *  is how many sockets the interface gets (below):
  *
- *      WINC1500::winc1500<Stm32HalSpiBlockTransport> winc(param, &hspi1, WINC_CS_GPIO_Port, WINC_CS_Pin, spi1Mutex);
+ *      WINC1500::winc1500<Stm32HalSpiBlockTransport, 3> winc(param, &hspi1, WINC_CS_GPIO_Port, WINC_CS_Pin, spi1Mutex);
  *      xWifi wifi(winc);
  *
  *  It is an iWifiDevice (iNetTransport/inc/iNetDevice.h): hand it to an
@@ -30,14 +31,13 @@
  *     (falling edge) says one is there: relay it with
  *     xNetInterface::interruptFromIsr(). Without it, set pollMs short;
  *   - received data: one receive request at a time per socket. A reply
- *     (up to 1400 bytes) is copied into the driver's buffer, the module
+ *     is copied into that socket's buffer in the driver, the module
  *     released at once, and the bytes handed to the reader as it has
  *     room; the next receive on that socket is asked for only once they
- *     have all gone. A reader that has fallen behind by more than its
- *     buffer keeps the driver's buffer: a reply for another socket then
- *     waits in the module (and the module's other messages with it)
- *     until that reader catches up. Give sockets that may be read slowly
- *     an rx buffer of 1400 bytes or more (xNetInterface::Config::rxBufBytes);
+ *     have all gone. A reader that falls behind holds up only its own
+ *     socket: every socket has its own buffer, so the module's messages
+ *     never wait behind one (with a single shared buffer, two echo
+ *     servers could each end up waiting on the other for good);
  *   - sending: one send in flight per socket, up to 1400 bytes, the
  *     next one after the module's reply.
  *
@@ -46,9 +46,9 @@
  *  with Microchip's or Arduino's WiFi101 firmware updater. The driver
  *  reports itself as 19.5.2.
  *
- *  Sockets: the module has 7 TCP sockets. The interface gets
- *  winc_param_t::sockets of them (6 by default), leaving one for a
- *  listening socket: the module accepts a connection on a socket of its
+ *  Sockets: the module has 7 TCP sockets. The interface gets SOCKETS of
+ *  them (at most 6 leaves one for a listening socket), each with a
+ *  winc_rx_bytes buffer in the driver (about 1.6 KB of RAM a socket): the module accepts a connection on a socket of its
  *  own and keeps the listening one, so a listen() here holds a module
  *  socket per port (shared by every interface socket listening on that
  *  port) and each accepted connection another. A listening socket nobody
@@ -104,7 +104,7 @@ const uint32_t winc_rejoin_ms			= 5000;		// joining again after the network was 
 const uint8_t  winc_alloc_fails_max		= 25;		// requests in a row with no buffer (about 5 s): restart the module
 
 // Received data: the most taken from the module at a time. RAM: the
-// driver keeps one buffer this size, and one of
+// driver keeps a buffer this size for each socket, and one of
 // winc_tx_bytes for the messages it sends. Big enough for the data of any
 // RECV reply (no HIF message is over hif_max_bytes, and the data comes
 // after the header and at least the reply itself), so a reply is always
@@ -132,9 +132,6 @@ typedef struct winc_param_t {
 	uint32_t pollMs = 5;
 	// While joined: how often to ask for the signal strength (rssi()).
 	uint32_t rssiPollMs = 10000;
-	// Interface sockets, 1..7. Each listening port takes one more of the
-	// module's 7 TCP sockets.
-	uint8_t sockets = 6;
 } winc_param_t;
 
 // Counters, for bring-up and field diagnostics. stats() may be called
@@ -148,7 +145,7 @@ typedef struct winc_stats_t {
 	uint32_t messagesIn;	// HIF messages from the module
 	uint32_t messagesOut;	// HIF messages to the module
 	uint32_t allocWaits;	// requests put off: the module had no buffer
-	uint32_t heldReplies;	// received data left waiting in the module: the buffer was in use
+	uint32_t heldReplies;	// received data left waiting in the module for its socket's buffer (stays 0: a reply fits)
 	uint32_t rxBytes;		// TCP payload, module -> host
 	uint32_t txBytes;		// TCP payload, host -> module
 	// What came back on MISO, since power-up, while waiting for a command's
@@ -189,10 +186,13 @@ enum class winc_state_t : uint8_t {
 	error
 };
 
-template <typename TTransport>
+// SOCKETS: the interface's sockets, 1..7, each with a receive buffer of
+// winc_rx_bytes (1572) in the driver.
+template <typename TTransport, uint8_t SOCKETS>
 class winc1500 : protected TTransport, public iWifiDevice {
 	static_assert(std::is_base_of<iBlockTransport, TTransport>::value,
-		"winc1500<TTransport> needs an iBlockTransport (SPI: Stm32HalSpiBlockTransport, ...)");
+		"winc1500<TTransport, SOCKETS> needs an iBlockTransport (SPI: Stm32HalSpiBlockTransport, ...)");
+	static_assert(SOCKETS >= 1 && SOCKETS <= WINC::tcp_sockets, "winc1500: SOCKETS is 1..7 (the module's TCP sockets)");
 
 public:
 	template <typename... TArgs>
@@ -359,7 +359,7 @@ private:
 
 	winc_param_t _param;
 	iNetDeviceHost *_host = nullptr;
-	uint8_t _nSocks;
+	static const uint8_t _nSocks = SOCKETS;
 
 	winc_state_t _state = winc_state_t::unconfigured;
 	winc_error_t _error = winc_error_t::none;
@@ -412,7 +412,6 @@ private:
 	int8_t _heldSock = -1;		// the interface socket it's for (-1: drop it)
 	uint32_t _heldAddr = 0;
 	uint16_t _heldLeft = 0;
-	bool _heldWaitsBuffer = false;
 	bool _heldCounted = false;
 	uint16_t _heldPiece = 0;
 
@@ -427,10 +426,10 @@ private:
 	TxFor _txFor = TxFor::none;
 	int8_t _txIdx = -1;
 
-	// Received data on its way to a reader.
-	uint8_t _rx[winc_rx_bytes];
-	uint16_t _rxLen = 0, _rxPos = 0;
-	int8_t _rxOwner = -1;
+	// Received data on its way to each socket's reader.
+	uint8_t _rx[SOCKETS][winc_rx_bytes];
+	uint16_t _rxLen[SOCKETS], _rxPos[SOCKETS];
+	void clearRx(uint8_t s) { _rxLen[s] = _rxPos[s] = 0; }
 
 	// Wi-Fi.
 	char _ssid[WINC::max_ssid_len + 1];

@@ -1027,10 +1027,17 @@ doesn't allow the specifications to be distributed.
   `maxClients = 1` on an L432).
 - RAM: 64 KB. The bring-up firmware with one interface takes about 48.5 KB
   (34 KB of it the FreeRTOS heap); with both it was 54 KB. With the
-  ATWINC1500: 47.6 KB RAM, 56 KB flash (built here against ST's
+  ATWINC1500: 48.8 KB RAM (three echo clients), 53.5 KB flash (built here against ST's
   stm32l4xx_hal_driver, cmsis_device_l4, CMSIS_5, FreeRTOS-Kernel and
   CMSIS-FreeRTOS laid out as the STM32CubeL4 package).
-- `winc1500<TTransport>` (`iNetTransport/winc1500`, ATWINC1500 over SPI,
+- The bring-up's test services (`Core/Src/services.cpp`): a thread per
+  service listens; each connection gets a thread of its own (1 KB of
+  stack from the FreeRTOS heap), as `xHttpServer` does, up to the
+  service's clients at once (four slots in all). The W5500 and ESP-AT
+  builds serve one client per service, the ATWINC1500 build three echo
+  clients. `BringupServices_test` runs `services.cpp` on the PC over
+  `xWifi` and the simulated module (`test/stub_cmsis/cmsis_os2.h`).
+- `winc1500<TTransport, SOCKETS>` (`iNetTransport/winc1500`, ATWINC1500 over SPI,
   an `iWifiDevice`): written here, non-blocking, with Microchip's host
   driver 19.5.2 (BSD-3, in Arduino's WiFi101) as the protocol reference.
   Every number in `WincProtocol.h` was printed from Microchip's headers
@@ -1040,18 +1047,22 @@ doesn't allow the specifications to be distributed.
   header polled a byte at a time (Microchip's "old SPI" path, which
   Arduino uses), each transfer one state; 10 tries with an SPI reset
   between. CRC turned off at start-up. The host says it is 19.5.2;
-  firmware before 19.5.0 is refused. One RECV outstanding per socket;
-  replies copied to a 1400 byte buffer and RX done at once; a reader that
-  falls behind holds that buffer (other replies then wait in the module).
-  One SEND in flight per socket. Listening: a module socket per port,
+  firmware before 19.5.0 is refused. One RECV outstanding per socket,
+  asked for only while that socket's buffer is empty; replies copied to it
+  and RX done at once. Every socket has its own receive buffer (SOCKETS,
+  1..7, a template argument), so a reader that falls behind holds up only
+  its own socket: with one shared buffer, two echo servers deadlocked
+  (A's leftover data in the buffer, B's reply waiting in the module for
+  it, A's SEND reply behind B's, A's writes and so its reads stuck;
+  `Winc1500_test`'s `testMulti`). One SEND in flight per socket. Listening: a module socket per port,
   accepted connections numbered by the module; 2 ports; a connection the
   module accepts while nobody listens on the port is kept (one per port)
-  for the next listen() and closed after 2 s. The receive buffer
+  for the next listen() and closed after 2 s. Each receive buffer
   (`winc_rx_bytes`, 1572) holds the data of any RECV reply, so a reply is
   read whole and released at once: one left half-read in the module keeps
   every later message back, a SEND's reply too. The module
   doesn't rejoin: the driver does, every 5 s, silently. 11.6 KB code,
-  3.9 KB RAM (L432, -Os). `test/sim/SimWinc1500.h` answers the SPI byte
+  about 2.5 KB RAM plus 1572 bytes a socket (7.2 KB with 3; L432, -Os). `test/sim/SimWinc1500.h` answers the SPI byte
   by byte as Microchip's driver expects; `WincRef_test`
   (`-DWINC_REF_DIR=<WiFi101>`) runs Microchip's driver against it with
   their socket functions renamed (`-Dclose=winc_close`...), their
@@ -1381,9 +1392,8 @@ modbus_rtu_master_test, isensor 42 (2026-11-03, level 0). isensor 40 tests (its 
 analog_probe_test, nmea_parser_test and sea_level_barometer_test, plus
 itransport's 14; 44 with BME68X_DIR and BMP3_DIR, not re-run since the new
 ones), iTransport 14 (with esp32_onewire_test and esp32_adc_test; 15 with
-FREERTOS_KERNEL_DIR: esp32_cmsis_os2_test), iNetTransport 40 with MBEDTLS_DIR (ESP-IDF's mbedTLS 3.6.2) and LWIP_DIR
-(2026-10-27, with the captive portal's tests; LITTLEFS_DIR, FATFS_DIR and
-WINC_REF_DIR not given that time),
+FREERTOS_KERNEL_DIR: esp32_cmsis_os2_test), iNetTransport 48 with MBEDTLS_DIR, LWIP_DIR, LITTLEFS_DIR, FATFS_DIR and
+WINC_REF_DIR (2026-11-06, with BringupServices_test; at ITRANSPORT_DEBUG 0 and 3),
 iDisplay 25 (ssd1306_test,
 hd44780_test, gui_test, hmi_test, hmi_gen_test, hmi_render_test, cell_test,
 terminal_test, shell_test, tag_json_test, tag_json_page_test and
@@ -1626,6 +1636,10 @@ which records the commit in `SOURCE.txt`; fix bugs here, then sync.
 46. `iWeather/wind` and itransport's `ModbusRtuMaster`: Claude-WX's wind vane
     (an RS485 AS5600 board) and the averaged wind, moved from a claude.ai
     session's `isensor_wind` onto `iTransport` and `iAnalogInput`.
+47. Several connections at once on the ATWINC1500: a receive buffer per
+    socket in `winc1500` (the shared one could deadlock two echo servers),
+    the bring-up's test services with a thread per client, and
+    `net_bringup.py --clients`.
 
 ## Open items
 
@@ -1644,11 +1658,9 @@ which records the commit in `SOURCE.txt`; fix bugs here, then sync.
 - ATWINC1500: run on one module through start-up, join, DHCP, DNS, time,
   accepts, echo up to 16 KB, 50 connections in a row and rejoining after
   a lost network (see above); not yet throughput, or more than one
-  connection at once. With
-  several connections, one socket's RECV reply can still wait in the
-  module while another socket's reader holds the receive buffer; a
-  reader that stops reading while it waits on a write could then stall
-  the other (only one buffer; not seen, not yet handled). The simulator follows
+  connection at once (the bring-up now serves three echo clients, each on
+  its own thread: `net_bringup.py --wifi --clients 3`, run only on the PC
+  so far, in `BringupServices_test` and the script's self-test). The simulator follows
   Microchip's driver, not the module (timing, dummy bytes and the
   firmware's behaviour are guesses where the driver doesn't pin them
   down). Arduino

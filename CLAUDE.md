@@ -254,7 +254,7 @@ arduino, linux, rp2040, zephyr and esp32. Sources use flat `#include "Foo.h"`; e
 ### isensor drivers
 `aht20 bme280 bme680 bmp280 bmp390 bno085 ds1307 ds3231 DS18B20 HMC6352 htu21df lps35hw lsm303dlhc mmc56x3
 mpl3115a2 PM25 sht31 si7021 ublox_gps mtk3339 teseo vl53l0x vl53l1x vl53l8cx xgzp6857d`, plus `nmea` (what the
-GNSS drivers share), `analog` (probes on an `iAnalogInput`), `SensorBase`/`BMP280Sensor`
+GNSS drivers share), `analog` (probes and the MiCS-5524 gas sensor on an `iAnalogInput`), `SensorBase`/`BMP280Sensor`
 (the older style) and `SensorStateMachine`.
 
 GNSS receivers on a UART (`iTransport`): `nmea/` holds what they share,
@@ -439,6 +439,22 @@ GNSS receivers on a UART (`iTransport`): `nmea/` holds what they share,
   factor 0.5 or 0.7) over an `iAnalogInput`; NAN when uncalibrated, stale
   (2 s), invalid or out of range. General knowledge, not a probe maker's
   datasheet. `analog_probe_test`.
+- `analog::Mics5524` (`analog/inc/Mics5524.h`; SGX MiCS-5524 MOS gas sensor,
+  Adafruit's breakout 3199): analog only, so no transport: an `iAnalogInput`
+  and an optional `iGasHeater` (the breakout's EN: high is off). Polled
+  `main(nowMs)`, status Off (boot) / WarmingUp / Ok / NoInput / Stale / Open /
+  Shorted / BadConfig; `enable(nowMs)` turns the heater on and starts
+  `warmUpMs` (60 s, a guess; latched so the tick's wrap can't restart it),
+  `disable()` is immediate. Rs = Rload (supply - Vout) / Vout, Vout = pin mV x
+  `inputScale` (a divider to a 3.3 V ADC; give `loadOhms` as Rload parallel
+  the divider). `loadOhms` has no default (the breakout's value isn't
+  verified). R0: `calibrateCleanAir()`/`setR0()`, kept by the application;
+  `ratio()` Rs/R0; `ppm(GasCurve)` a log-log line from two points read off the
+  datasheet's graph, NAN outside them, no presets. From search excerpts of
+  SGX's datasheet (R0 100 k..1.5 M, 82 ohm heater resistor on 5 V, Rload at
+  least 820 ohm) and Adafruit's guide; the datasheet itself not read. Not a
+  safety device. `mics5524_test` (91). Not run on a sensor; no `x*` thread,
+  no humidity/temperature compensation.
 - `mpl3115a2<TTransport>` (NXP MPL3115A2, I2C 0x60): one-shot measurements
   every 5 s, start to start, in barometer, altimeter or both modes (both:
   pressure, then altitude, ALT written alone in standby before OST).
@@ -1522,7 +1538,8 @@ cmake -S iWeather -B build -DSENSOR_FW_BUILD_TESTS=ON \
       [-DLITTLEFS_DIR=<littlefs v2.9.3>]                          # rain and wind tests (wind uses itransport's headers)
 ```
 
-Last known results: iWeather 5 (rain_core_test, rain_log_test,
+Last known results: isensor 46 with mics5524_test (2026-11-12, level 0, no
+reference directories given). iWeather 5 (rain_core_test, rain_log_test,
 rain_accumulator_test, wind_test, xrain_logger_test; 6 with LITTLEFS_DIR:
 rain_log_lfs_test, not given on 2026-11-03), iTransport 16 with
 modbus_rtu_master_test, isensor 42 (2026-11-03, level 0). isensor 44 with
@@ -1958,5 +1975,9 @@ which records the commit in `SOURCE.txt`; fix bugs here, then sync.
   target (general knowledge). Not written: the photoeye application
   (teach-in, thresholds, the web/PLC tags), several sensors on one bus
   (XSHUT and address change), the VL53L5CX/L7CX/L8 multizone parts.
+- `Mics5524`: not run on a sensor; SGX's datasheet not read (excerpts only),
+  so the breakout's load resistor, the warm-up time and the gas curves are
+  the owner's to supply. No STM32 ADC behind `iAnalogInput` yet (an L432KC
+  needs one; only `EspIdfAdcScanner` exists). Not compiled for ARM.
 - `iTransport/itransport/REMOVED.txt` is left over from the zip import;
   the files it names are already gone.

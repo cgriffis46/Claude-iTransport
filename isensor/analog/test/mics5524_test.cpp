@@ -2,7 +2,8 @@
 // off at boot, the heater switched on real changes only, the warm-up (and
 // the tick's wrap during and after it), Rs from the divider (with an input
 // divider and a measured supply), R0 and the ratio, a two-point gas curve
-// that never extrapolates, and NAN for every state that isn't Ok (no input,
+// that never extrapolates, the CO and breath ethanol lines measured from
+// SGX's graphs, and NAN for every state that isn't Ok (no input,
 // stale, open, shorted, bad parameters, disabled).
 //
 // g++ -std=gnu++14 -fno-exceptions -fno-rtti -Wall -Wextra -Ianalog/inc -I../iTransport/itransport/inc analog/test/mics5524_test.cpp -o mics5524_test
@@ -163,7 +164,8 @@ static void testCircuit() {
     // Bad parameters: never a reading, and the heater still follows enable().
     FakeHeater h;
     const float bad[][3] = { {0, 5000, 1}, {-1, 5000, 1}, {NAN, 5000, 1}, {10000, 0, 1},
-                             {10000, NAN, 1}, {10000, 5000, 0}, {10000, 5000, NAN}, {10000, 8, 1} };
+                             {10000, NAN, 1}, {10000, 5000, 0}, {10000, 5000, NAN}, {10000, 8, 1},
+                             {819, 5000, 1} };   // under the datasheet's 820 ohm
     for (const auto& b : bad) {
         mics5524_param_t q(b[0]);
         q.supplyMv = b[1]; q.inputScale = b[2]; q.warmUpMs = 0; q.heater = &h;
@@ -193,6 +195,18 @@ static void testCurve() {
     CHECK(!GasCurve::fromTwoPoints(0.8f, -10, 0.1f, 1000, c));
     CHECK(!GasCurve::fromTwoPoints(NAN, 10, 0.1f, 1000, c));
     CHECK(!GasCurve::fromTwoPoints(0.8f, 10, INFINITY, 1000, c));
+
+    // The datasheet's CO line at the points measured from its graph, and
+    // its ends; AN4's ethanol line at its table's 0.35 -> 130 ppm.
+    const GasCurve co = mics5524::coCurve();
+    CHECK(co.valid && near(co.ppm(3.2977f), 1.06f, 0.02f) && near(co.ppm(0.5475f), 8.96f, 0.15f));
+    CHECK(near(co.ppm(0.0914f), 75.4f, 1.5f) && near(co.ppm(0.0153f), 634.8f, 12.0f));
+    CHECK(near(co.ppm(1.0f), 4.39f, 0.05f) && near(co.ppm(0.112f), 59.3f, 1.0f));
+    CHECK(near(co.ppm(3.463f), 1.0f, 0.01f) && near(co.ppm(0.010444f), 1000.0f, 2.0f));
+    CHECK(isnan(co.ppm(3.6f)) && isnan(co.ppm(0.0100f)));
+    const GasCurve et = mics5524::ethanolBreathCurve();
+    CHECK(et.valid && near(et.ppm(0.350f), 130.0f, 6.0f) && near(et.ppm(0.368f), 100.0f, 5.0f));
+    CHECK(isnan(et.ppm(0.60f)) && isnan(et.ppm(0.22f)));
 
     // Through the driver: R0 from clean air, then gas pulls Rs down.
     GasCurve::fromTwoPoints(0.8f, 10.0f, 0.1f, 1000.0f, c);

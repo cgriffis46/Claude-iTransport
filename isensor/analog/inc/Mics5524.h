@@ -26,7 +26,7 @@ namespace analog {
 //   if (gas.status() == analog::Mics5524Status::Ok) { float rs = gas.rsOhms(); }
 //   gas.calibrateCleanAir();                     // R0 = Rs now (keep r0() in storage, setR0() at start)
 //   float ratio = gas.ratio();                   // Rs/R0: 1 in clean air, lower in gas
-//   float ppm = gas.ppm(coCurve);                // a curve you fit from the datasheet's graph
+//   float ppm = gas.ppm(analog::mics5524::coCurve());   // indicative only: see coCurve()
 //
 // NOT A SAFETY DEVICE. A MOS sensor can't tell its gases apart, drifts with
 // humidity, temperature and age, and R0 varies 15:1 between parts. Use it to
@@ -37,18 +37,23 @@ namespace analog {
 // either rail (Open: no sensor, no supply or a cold heater; Shorted), without
 // an R0 (ratio) and outside a curve's range (ppm: never extrapolated).
 //
-// What is from where (the datasheet couldn't be downloaded here):
-//  - Search-result excerpts of SGX's datasheet: R0 in air 100 k..1.5 M ohm,
-//    Rs(air)/Rs(60 ppm CO) 1.2..50, CO 1..1000 ppm, a 82 ohm series resistor
-//    for the heater on 5 V (about 2.4 V on the heater), Rload at least
-//    820 ohm or the sensing layer is damaged.
-//  - Adafruit's guide (excerpts): 5 V supply, 25..35 mA, EN pulled high turns
-//    the heater off.
-//  - General knowledge, not verified: the divider circuit above being the
-//    breakout's, its load resistor's value (so loadOhms has no default), the
-//    warm-up time (the default 60 s is a guess; a sensor unpowered for days
-//    needs far longer to settle), and that a log-log straight line fits the
-//    datasheet's Rs/R0 curves.
+// What is from where:
+//  - SGX's datasheet 1084 rev 6 (the owner's copy): the circuit above (+5 V,
+//    Rs, RLOAD to ground); RLOAD at least 820 ohm or the sensing layer is
+//    damaged (it may dissipate 8 mW at most; a smaller loadOhms is BadConfig);
+//    R0 in air 100 k..1.5 M ohm; Rs(air)/Rs(60 ppm CO) anywhere in 1.2..50
+//    ("indicative values only"); the heater on 5 V (4.9..5.1) through 82 ohm,
+//    2.4 V and 32 mA typical; the Rs/R0 graph ("continuous power on, 25 C,
+//    50 % RH") that mics5524::coCurve() is measured from.
+//  - SGX/e2v Application Note 4 (breathalysers): wait at least 5 s after
+//    power-on for a stable reading (under 10 % change of Rs in a second),
+//    t90 under 2 s; Rs/Rair 0.35 at 130 ppm ethanol in breath (35 C, 95 % RH),
+//    and the graph mics5524::ethanolBreathCurve() is measured from.
+//  - Adafruit's guide (search excerpts): 5 V, 25..35 mA, EN high turns the
+//    heater off.
+//  - Not verified: the breakout's load resistor (so loadOhms has no default;
+//    its schematic will say) and how long a sensor that sat unpowered needs
+//    to settle. warmUpMs defaults to 60 s, a cautious choice over AN4's 5 s.
 //  - Not run on a sensor.
 
 // The heater's switch, if the board has one. On Adafruit's breakout EN high
@@ -60,8 +65,8 @@ public:
 };
 
 // ppm = a * (Rs/R0)^b between minRatio and maxRatio: a straight line on the
-// datasheet's log-log graph for one gas. No presets: read two points off the
-// graph for the gas you mean and call fromTwoPoints().
+// maker's log-log graph for one gas: fromTwoPoints(), or the two measured
+// here (mics5524::coCurve(), mics5524::ethanolBreathCurve(), below).
 struct GasCurve {
     float a = 0;
     float b = 0;
@@ -91,12 +96,45 @@ struct GasCurve {
     }
 };
 
+namespace mics5524 {
+
+// RLOAD's minimum (datasheet 1084 rev 6).
+constexpr float kMinLoadOhms = 820.0f;
+
+// CO, from the datasheet's Rs/R0 graph (1084 rev 6, page 1; continuous power,
+// 25 C, 50 % RH). The line is straight on the log-log axes: measured from the
+// PDF's pixels at 1.06, 8.96, 75.4 and 635 ppm (3.30, 0.548, 0.0914, 0.0153),
+// which fit Rs/R0 = 3.463 ppm^-0.8402 within 1 %. Its ends: 1 and 1000 ppm.
+//
+// Indicative only, by the datasheet's own figures: this line has Rs/R0 = 0.11
+// at 60 ppm, and the datasheet allows a part anything from 0.83 to 0.02 there.
+// The line also passes Rs/R0 = 1 at 4.4 ppm, so a sensor in clean air with R0
+// from calibrateCleanAir() reads about 4 ppm, not 0. Never an alarm.
+inline GasCurve coCurve() {
+    GasCurve c;
+    GasCurve::fromTwoPoints(3.463f, 1.0f, 0.010444f, 1000.0f, c);
+    return c;
+}
+
+// Ethanol in breath, from Application Note 4's figure 1 (35 C, 95 % RH,
+// 20 l/min; Rs over Rs in ethanol-free breath, not room air). Measured from
+// the PDF's pixels: 0.586 at 10 ppm, 0.368 at 100, 0.350 at 130 (the note's
+// table says 0.35), 0.230 at 1000; a straight line within 1 %. The slope is
+// shallow: 1 % of Rs is 5 % of ppm.
+inline GasCurve ethanolBreathCurve() {
+    GasCurve c;
+    GasCurve::fromTwoPoints(0.586f, 10.0f, 0.2296f, 1000.0f, c);
+    return c;
+}
+
+} // namespace mics5524
+
 struct mics5524_param_t {
-    float    loadOhms;             // Rload: required, no default (see above)
+    float    loadOhms;             // Rload: required, no default (see above); at least 820
     float    supplyMv = 5000.0f;   // across Rs + Rload
     float    inputScale = 1.0f;    // Vout = ADC pin mV * inputScale (a divider: (Rtop + Rbottom) / Rbottom).
                                    // A divider also loads Vout: give loadOhms as Rload parallel (Rtop + Rbottom).
-    uint32_t warmUpMs = 60000;     // after enable(), before a reading counts
+    uint32_t warmUpMs = 60000;     // after enable(), before a reading counts (AN4: at least 5 s)
     uint32_t maxAgeMs = 2000;      // an older sample is Stale
     float    openMv = 5.0f;        // Vout at or under this: Open
     float    shortMv = 5.0f;       // Vout within this of the supply: Shorted
@@ -113,14 +151,14 @@ enum class Mics5524Status : uint8_t {
     Stale,        // its sample is older than maxAgeMs
     Open,         // Vout at ground: no sensor, no supply, heater cold
     Shorted,      // Vout at the supply
-    BadConfig,    // a parameter isn't finite and positive
+    BadConfig,    // a parameter isn't finite and positive, or loadOhms is under 820
 };
 
 class Mics5524 {
 public:
     Mics5524(const iAnalogInput& input, const mics5524_param_t& param)
         : input_(input), p_(param) {
-        configOk_ = isfinite(p_.loadOhms) && p_.loadOhms > 0 && isfinite(p_.supplyMv) && p_.supplyMv > 0
+        configOk_ = isfinite(p_.loadOhms) && p_.loadOhms >= mics5524::kMinLoadOhms && isfinite(p_.supplyMv) && p_.supplyMv > 0
                  && isfinite(p_.inputScale) && p_.inputScale > 0
                  && isfinite(p_.openMv) && isfinite(p_.shortMv) && p_.openMv >= 0 && p_.shortMv >= 0
                  && p_.openMv < p_.supplyMv - p_.shortMv;

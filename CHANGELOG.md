@@ -18,10 +18,15 @@ pull request, newest first.
   resistor divider (input divider scale, measured supply), R0 from clean air
   (`calibrateCleanAir()`, `setR0()`), Rs/R0, and ppm through a two-point
   `GasCurve` that never extrapolates. NAN while off, warming up, with no or
-  a stale input, or with the output at a rail (Open, Shorted). The load
-  resistor has no default, and there are no gas curve presets: the datasheet
-  couldn't be downloaded. `mics5524_test` (91 checks, 9 deliberate breaks
-  caught). Not run on a sensor; not a safety device.
+  a stale input, or with the output at a rail (Open, Shorted). Checked
+  against SGX's datasheet 1084 rev 6 and Application Note 4 (the owner's
+  copies): the divider circuit, a load under 820 ohm refused, and two curves
+  measured from their graphs, `mics5524::coCurve()` (1..1000 ppm) and
+  `mics5524::ethanolBreathCurve()` (10..1000 ppm in breath), indicative only
+  (the datasheet lets Rs/R0 at 60 ppm CO be anything from 0.83 to 0.02). The
+  load resistor has no default until the breakout's schematic is read.
+  `mics5524_test` (101 checks, 9 deliberate breaks caught). Not run on a
+  sensor; not a safety device.
 
 ### 2026-11-07
 

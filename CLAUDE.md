@@ -449,12 +449,19 @@ GNSS receivers on a UART (`iTransport`): `nmea/` holds what they share,
   `inputScale` (a divider to a 3.3 V ADC; give `loadOhms` as Rload parallel
   the divider). `loadOhms` has no default (the breakout's value isn't
   verified). R0: `calibrateCleanAir()`/`setR0()`, kept by the application;
-  `ratio()` Rs/R0; `ppm(GasCurve)` a log-log line from two points read off the
-  datasheet's graph, NAN outside them, no presets. From search excerpts of
-  SGX's datasheet (R0 100 k..1.5 M, 82 ohm heater resistor on 5 V, Rload at
-  least 820 ohm) and Adafruit's guide; the datasheet itself not read. Not a
-  safety device. `mics5524_test` (91). Not run on a sensor; no `x*` thread,
-  no humidity/temperature compensation.
+  `ratio()` Rs/R0; `ppm(GasCurve)` a log-log line between two points, NAN
+  outside them. Checked against SGX's datasheet 1084 rev 6 and AN4 (the
+  owner's copies): the circuit (+5 V, Rs, RLOAD, ground), RLOAD at least 820
+  ohm (less is BadConfig), R0 100 k..1.5 M, heater 82 ohm in series on 5 V
+  (2.4 V, 32 mA), AN4's 5 s minimum after power-on. Curves measured from the
+  PDFs' pixels, both straight within 1 %: `mics5524::coCurve()` (Rs/R0 = 3.463
+  ppm^-0.8402, 1..1000 ppm; it passes 1.0 at 4.4 ppm, so clean air reads
+  about 4 ppm) and `mics5524::ethanolBreathCurve()` (AN4 figure 1, breath at
+  35 C and 95 % RH: 0.586 at 10 ppm, 0.230 at 1000). Indicative only: the
+  datasheet lets Rs(air)/Rs(60 ppm CO) be 1.2..50. The other gases' lines on
+  the graph overlap and weren't read. Adafruit's EN polarity is from its
+  guide. Not a safety device. `mics5524_test` (101). Not run on a sensor; no
+  `x*` thread, no humidity/temperature compensation.
 - `mpl3115a2<TTransport>` (NXP MPL3115A2, I2C 0x60): one-shot measurements
   every 5 s, start to start, in barometer, altimeter or both modes (both:
   pressure, then altitude, ALT written alone in standby before OST).
@@ -1975,9 +1982,10 @@ which records the commit in `SOURCE.txt`; fix bugs here, then sync.
   target (general knowledge). Not written: the photoeye application
   (teach-in, thresholds, the web/PLC tags), several sensors on one bus
   (XSHUT and address change), the VL53L5CX/L7CX/L8 multizone parts.
-- `Mics5524`: not run on a sensor; SGX's datasheet not read (excerpts only),
-  so the breakout's load resistor, the warm-up time and the gas curves are
-  the owner's to supply. No STM32 ADC behind `iAnalogInput` yet (an L432KC
+- `Mics5524`: not run on a sensor; the breakout's load resistor and EN
+  circuit wait for Adafruit's schematic; the 60 s warm-up is a choice (AN4
+  says at least 5 s; nothing read on a sensor left unpowered for days). No
+  curves for hydrogen, ammonia or methane. No STM32 ADC behind `iAnalogInput` yet (an L432KC
   needs one; only `EspIdfAdcScanner` exists). Not compiled for ARM.
 - `iTransport/itransport/REMOVED.txt` is left over from the zip import;
   the files it names are already gone.

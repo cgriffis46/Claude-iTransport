@@ -7,6 +7,22 @@ pull request, newest first.
 
 ## Unreleased
 
+### 2026-11-12
+
+#### Added
+- `analog::Mics5524` (`isensor/analog/inc/Mics5524.h`, header only): the
+  MiCS-5524 MOS gas sensor (CO, ethanol, hydrogen, ammonia, methane; e.g.
+  Adafruit's breakout) on an `iAnalogInput`, no transport. Polled
+  `main(nowMs)`: heater off at boot, `enable()`/`disable()` through an
+  optional `iGasHeater`, a warm-up before a reading counts, Rs from the load
+  resistor divider (input divider scale, measured supply), R0 from clean air
+  (`calibrateCleanAir()`, `setR0()`), Rs/R0, and ppm through a two-point
+  `GasCurve` that never extrapolates. NAN while off, warming up, with no or
+  a stale input, or with the output at a rail (Open, Shorted). The load
+  resistor has no default, and there are no gas curve presets: the datasheet
+  couldn't be downloaded. `mics5524_test` (91 checks, 9 deliberate breaks
+  caught). Not run on a sensor; not a safety device.
+
 ### 2026-11-07
 
 #### Added

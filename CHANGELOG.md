@@ -20,7 +20,7 @@ pull request, newest first.
   so the driver's one bus call is `readBytes()` and it never calls
   `checkDevice()`. `xiaqcore` (CMSIS-RTOS2). `iaqcore_test` (60 checks) on a
   simulated module that counts every write-bit address (none); 12 deliberate
-  breaks caught. Not run against a module.
+  breaks caught. Not run against a module. ([#76](https://github.com/cgriffis46/Claude-iTransport/pull/76))
 
 ### 2026-11-07
 

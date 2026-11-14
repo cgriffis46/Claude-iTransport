@@ -7,6 +7,21 @@ pull request, newest first.
 
 ## Unreleased
 
+### 2026-11-14
+
+#### Added
+- `iaqcore<TTransport>` (`isensor/iaqcore`): the ams iAQ-Core indoor air
+  quality module (iAQ-Core C continuous, 1 s; iAQ-Core P pulsed, 11 s), from
+  its datasheet (v1-00, 2015-Apr-30). Reads the module's 9 bytes each period:
+  CO2 equivalent (ppm), TVOC equivalent (ppb), sensor resistance (Ohm) and
+  the status byte (OK a reading; RUNIN warming up; BUSY read again, 5 times
+  10 ms apart; ERROR counted by `errorStreak()`). Read only: the datasheet
+  says addressing the module with the write bit can leave it uncontactable,
+  so the driver's one bus call is `readBytes()` and it never calls
+  `checkDevice()`. `xiaqcore` (CMSIS-RTOS2). `iaqcore_test` (60 checks) on a
+  simulated module that counts every write-bit address (none); 12 deliberate
+  breaks caught. Not run against a module. ([#76](https://github.com/cgriffis46/Claude-iTransport/pull/76))
+
 ### 2026-11-07
 
 #### Added

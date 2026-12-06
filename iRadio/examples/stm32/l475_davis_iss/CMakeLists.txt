@@ -8,6 +8,7 @@
 #
 # Options:
 #   -DISS_TX_ID=1..8          the transmitter ID the console listens for (default 1)
+#   -DISS_FIXED_WEATHER=ON    fixed values (50.0 F, 30 % RH, 10 mph from 90 degrees), to check a console
 #   -DSTM32CUBE_L4_DIR=...    the STM32Cube_FW_L4_V1.x.y folder (default: the newest in
 #                             ~/STM32Cube/Repository), or its parts one by one:
 #   -DSTM32_HAL_DIR=...       stm32l4xx_hal_driver (Inc/, Src/)
@@ -24,6 +25,7 @@ endif()
 project(l475_davis_iss C CXX ASM)
 
 set(ISS_TX_ID 1 CACHE STRING "Davis transmitter ID, 1..8")
+option(ISS_FIXED_WEATHER "Send fixed weather (50.0 F, 30 % RH, 10 mph from 90 degrees)" OFF)
 
 # --- ST's package ---------------------------------------------------------------
 set(STM32CUBE_L4_DIR "" CACHE PATH "STM32CubeL4 firmware package (STM32Cube_FW_L4_V1.x.y)")
@@ -68,7 +70,7 @@ set(IT "${REPO}/iTransport/itransport")
 set(IR "${REPO}/iRadio")
 
 set(CPU_FLAGS -mcpu=cortex-m4 -mthumb -mfpu=fpv4-sp-d16 -mfloat-abi=hard)
-set(DEFS USE_HAL_DRIVER STM32L475xx ITRANSPORT_DEBUG=0 ISS_TX_ID=${ISS_TX_ID})
+set(DEFS USE_HAL_DRIVER STM32L475xx ITRANSPORT_DEBUG=0 ISS_TX_ID=${ISS_TX_ID} ISS_FIXED_WEATHER=$<BOOL:${ISS_FIXED_WEATHER}>)
 set(INCS
     "${CMAKE_CURRENT_SOURCE_DIR}/Core/Inc"
     "${STM32_HAL_DIR}/Inc"

@@ -931,7 +931,10 @@ GNSS receivers on a UART (`iTransport`): `nmea/` holds what they share,
   (with a 50 MHz crystal through the reference divider and back, so
   `actualHz()` can be a 64 Hz step off); TX_DATA_SENT wins over
   TX_FIFO_ERROR (the board's chip raised both at each packet's end,
-  2026-12-06; counted in `txFifoErrors`); a fault records its state, op,
+  2026-12-06; counted in `txFifoErrors`), and TX_FIFO_ERROR alone is not a
+  fault: it waits for TX_DATA_SENT until the air time's timeout (twice in
+  260 packets the read on nIRQ's edge caught it alone, the chip already
+  READY); a fault records its state, op,
   MC_STATE0 and IRQ_STATUS0 in `stats()`; the first TX gets
   SpiritManagementWaCmdStrobeTx(). `load()` (frequency, FIFO) leaves READY
   with the packet in; `fire()` is the TX strobe; IRQ status polled every

@@ -9,6 +9,17 @@ pull request, newest first.
 
 ### 2026-12-06
 
+#### Fixed
+- `spirit1`: TX_FIFO_ERROR without TX_DATA_SENT no longer fails the radio
+  at once. On the B-L475E-IOT01A it failed twice in 260 packets (state
+  `tx_check`, IRQ_STATUS0 0x20, MC_STATE READY): nIRQ falls on the first
+  flag of a packet's end, and the status read landed before TX_DATA_SENT was
+  latched. The driver now keeps waiting for TX_DATA_SENT and fails only at
+  the air time's timeout (air time + 50 ms), so a real underrun is caught
+  about 50 ms later than before. `SimSpirit1::fifoErrorLeadUs` raises the
+  flag first (a guess at the board's order) and `spirit1_test` (373 checks)
+  covers it: the old driver fails 12 of them. Not run on the board yet.
+
 #### Added
 - `hts221<TTransport>` (`isensor/hts221`), with `xhts221`: ST's HTS221
   humidity and temperature sensor on I2C (0x5F), a `Thermometer` and

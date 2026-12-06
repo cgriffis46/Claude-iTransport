@@ -244,6 +244,7 @@ private:
 	uint8_t  _pcktLen[2];
 
 	uint32_t _firedMs = 0;
+	bool     _fifoErrSeen = false;   // TX_FIFO_ERROR read in this TX, TX_DATA_SENT not yet
 	uint32_t _lastPollMs = 0;
 	bool     _sent = false;
 	uint32_t _sentMs = 0;

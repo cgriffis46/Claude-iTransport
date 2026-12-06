@@ -134,7 +134,9 @@ void decode(const uint8_t raw[kPacketLen], bool vue, DavisReading& r) {
 	const uint16_t hi10 = (uint16_t)(((raw[3] << 8) | raw[4]) >> 6);	// a 10 bit value in bytes 3-4
 	switch (r.type) {
 	case DAVIS_MSG_TEMP:
-		if (raw[3] != 0xFF) r.value = (float)(int16_t)((raw[3] << 8) | raw[4]) / 160.0f;
+		// 12 bits signed, tenths of a degree F; byte 4's low nibble is flags
+		// (bit 3: a digital sensor; an analog one's ADC count isn't converted)
+		if (raw[3] != 0xFF) r.value = (float)((int16_t)((raw[3] << 8) | (raw[4] & 0xF0)) / 16) / 10.0f;
 		break;
 	case DAVIS_MSG_HUMIDITY: {
 		const uint16_t h = (uint16_t)(((raw[4] >> 4) << 8) | raw[3]);

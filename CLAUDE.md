@@ -443,7 +443,10 @@ GNSS receivers on a UART (`iTransport`): `nmea/` holds what they share,
   `test/SimHts221.h`; `hts221_ref_test` (`-DHTS221_REF_DIR=<stm32-hts221>`, ST's
   header included by full path since ours has its name): ST's driver and this
   one on the same simulated chip, 3000 random chips, readings bit for bit,
-  registers 0x00..0x3F the same. 10 deliberate breaks caught. Not run on a chip.
+  registers 0x00..0x3F the same. 10 deliberate breaks caught. Run on the
+  B-L475E-IOT01A (2026-12-06, in `l475_davis_iss`): 28.6 C / 24.8 % beside a
+  Vue console's indoor 81 F / 27 %. The same dew point, so the 2.5 F is the
+  board's own heat.
 - `xgzp6857d<TTransport>` (CFSensor XGZP6857D gauge pressure, I2C 0x6D;
   the hydroponics bucket's dip tube): 0xA5 read once as a check; each
   period (start to start) 0x0A to 0x30, poll until Sco (bit 3) clears (40 ms
@@ -970,7 +973,8 @@ GNSS receivers on a UART (`iTransport`): `nmea/` holds what they share,
   I2C2 PB10/PB11 AF4, timing 0x00702681 from an 80 MHz PCLK1, ST's BSP),
   "no sensor" until a reading and after a failure; wind, rain, UV and solar
   made up (`ISS_FIXED_WEATHER`/`ISS_SWEEP` make all of it up). 37 KB flash,
-  no warnings; the HTS221 part not run on the board yet.
+  no warnings. On the board (2026-12-06) the Vue showed 83 F / 25 % outside
+  for 83.5 F / 24.8 % sent.
 - `test/sim/SimAir.h`: the air and a `Radio` base any simulated chip
   derives from (frequency within BW/8, SF, BW, LDRO, two-byte sync word
   and I/Q must match). `test/sim/SimSX126x.h`: an SX1262 as an SPI slave

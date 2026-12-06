@@ -37,8 +37,9 @@ public:
 	virtual uint32_t esReadyRises() const = 0;
 
 	// The module's reset line: asserted holds it in reset (RSTN low). The
-	// implementation also drives WAKEUP high whenever it isn't asserted,
-	// as Zephyr does.
+	// implementation also drives WAKEUP to its running level whenever it
+	// isn't asserted (ST drives it low on the B-L475E-IOT01A, Zephyr high:
+	// Stm32EsWifiSpiBus's wakeHigh).
 	virtual void esReset(bool asserted) = 0;
 
 	// One chip-select window: len bytes (even) clocked out.

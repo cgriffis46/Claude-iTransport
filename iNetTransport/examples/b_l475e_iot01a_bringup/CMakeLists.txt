@@ -1,0 +1,181 @@
+# b_l475e_iot01a_bringup: the B-L475E-IOT01A's Wi-Fi (the Inventek ISM43362
+# on SPI3) brought up on FreeRTOS with iNetTransport's eswifi::Ism43362 and
+# xWifi: join, DHCP, DNS, the echo service for tools/net_bringup.py. See
+# README.md.
+#
+#   cmake -S . -B build -G "Unix Makefiles"     (or -G Ninja; not Visual Studio)
+#   cmake --build build
+#   -> build/b_l475e_iot01a_bringup.bin (drag it onto the board's DIS_L4IOT drive), .elf, .hex, .map
+#
+# Options:
+#   -DWIFI_SSID=... -DWIFI_PASS=...  the network (or Core/Inc/wifi_secrets.h)
+#   -DWIFI_SPI_PRESCALER=SPI_BAUDRATEPRESCALER_32   SPI3 slower (default /8, 10 MHz)
+#   -DWIFI_WAKE_HIGH=ON              WAKEUP (PB13) high, as Zephyr drives it (default low, ST's)
+#   -DSTM32CUBE_L4_DIR=...           the STM32Cube_FW_L4_V1.x.y folder (default: the newest in
+#                                    ~/STM32Cube/Repository), or its parts one by one:
+#   -DSTM32_HAL_DIR=...              stm32l4xx_hal_driver (Inc/, Src/)
+#   -DSTM32_CMSIS_DIR=...            CMSIS (Include/ with core_cm4.h; RTOS2/Include with cmsis_os2.h)
+#   -DSTM32_DEVICE_DIR=...           cmsis_device_l4 (Include/, Source/Templates/)
+#   -DFREERTOS_DIR=...               FreeRTOS's Source/ (the package's Middlewares/Third_Party/FreeRTOS/Source,
+#                                    or ST's stm32_mw_freertos), with CMSIS_RTOS_V2/
+#   -DCMSIS_RTOS2_INCLUDE_DIR=...    where cmsis_os2.h is, if neither in CMSIS_RTOS_V2/ nor under
+#                                    STM32_CMSIS_DIR (a newer stm32_mw_freertos wants CMSIS 6's)
+#
+# The GNU Arm toolchain (arm-none-eabi-gcc) must be on PATH.
+cmake_minimum_required(VERSION 3.20)
+
+if(NOT CMAKE_TOOLCHAIN_FILE)
+    set(CMAKE_TOOLCHAIN_FILE "${CMAKE_CURRENT_SOURCE_DIR}/cmake/arm-none-eabi.cmake")
+endif()
+
+project(b_l475e_iot01a_bringup C CXX ASM)
+
+set(WIFI_SSID "" CACHE STRING "Wi-Fi network to join (or Core/Inc/wifi_secrets.h)")
+set(WIFI_PASS "" CACHE STRING "Its passphrase")
+set(WIFI_SPI_PRESCALER "" CACHE STRING "SPI3 prescaler, e.g. SPI_BAUDRATEPRESCALER_32 (empty: config.h's /8, 10 MHz)")
+option(WIFI_WAKE_HIGH "WAKEUP (PB13) high while running, as Zephyr (default low, as ST)" OFF)
+
+# --- ST's package ---------------------------------------------------------------
+set(STM32CUBE_L4_DIR "" CACHE PATH "STM32CubeL4 firmware package (STM32Cube_FW_L4_V1.x.y)")
+set(_l4 "${STM32CUBE_L4_DIR}")
+if(_l4 STREQUAL "")
+    set(_found "")
+    foreach(_home "$ENV{HOME}" "$ENV{USERPROFILE}")
+        if(NOT _home STREQUAL "")
+            file(TO_CMAKE_PATH "${_home}" _home)
+            file(GLOB _pkgs LIST_DIRECTORIES true "${_home}/STM32Cube/Repository/STM32Cube_FW_L4_V*")
+            foreach(_p ${_pkgs})
+                if(IS_DIRECTORY "${_p}" AND EXISTS "${_p}/Drivers/STM32L4xx_HAL_Driver/Inc/stm32l4xx_hal.h")
+                    list(APPEND _found "${_p}")
+                endif()
+            endforeach()
+        endif()
+    endforeach()
+    if(_found)
+        list(SORT _found COMPARE NATURAL ORDER DESCENDING)
+        list(GET _found 0 _l4)
+    endif()
+endif()
+foreach(_v STM32_HAL_DIR STM32_CMSIS_DIR STM32_DEVICE_DIR FREERTOS_DIR CMSIS_RTOS2_INCLUDE_DIR)
+    set(${_v} "${${_v}}" CACHE PATH "")
+endforeach()
+if(STM32_HAL_DIR STREQUAL "")
+    set(STM32_HAL_DIR "${_l4}/Drivers/STM32L4xx_HAL_Driver")
+endif()
+if(STM32_CMSIS_DIR STREQUAL "")
+    set(STM32_CMSIS_DIR "${_l4}/Drivers/CMSIS")
+endif()
+if(STM32_DEVICE_DIR STREQUAL "")
+    set(STM32_DEVICE_DIR "${STM32_CMSIS_DIR}/Device/ST/STM32L4xx")
+endif()
+if(FREERTOS_DIR STREQUAL "")
+    set(FREERTOS_DIR "${_l4}/Middlewares/Third_Party/FreeRTOS/Source")
+endif()
+if(CMSIS_RTOS2_INCLUDE_DIR STREQUAL "")
+    # ST's FreeRTOS middleware carries its own cmsis_os2.h next to cmsis_os2.c
+    # (V10.3.1, the STM32CubeL4 package's); newer ones expect CMSIS's.
+    if(EXISTS "${FREERTOS_DIR}/CMSIS_RTOS_V2/cmsis_os2.h")
+        set(CMSIS_RTOS2_INCLUDE_DIR "${FREERTOS_DIR}/CMSIS_RTOS_V2")
+    else()
+        set(CMSIS_RTOS2_INCLUDE_DIR "${STM32_CMSIS_DIR}/RTOS2/Include")
+    endif()
+endif()
+if(NOT EXISTS "${STM32_HAL_DIR}/Inc/stm32l4xx_hal.h")
+    message(FATAL_ERROR "STM32L4 HAL not found at \"${STM32_HAL_DIR}\": install the STM32Cube MCU Package "
+        "for STM32L4 (CubeMX or CubeIDE) or give -DSTM32CUBE_L4_DIR=<path>/STM32Cube_FW_L4_V1.18.x")
+endif()
+if(NOT EXISTS "${FREERTOS_DIR}/tasks.c" OR NOT EXISTS "${FREERTOS_DIR}/CMSIS_RTOS_V2/cmsis_os2.c")
+    message(FATAL_ERROR "FreeRTOS (with CMSIS_RTOS_V2/) not found at \"${FREERTOS_DIR}\" (the package's "
+        "Middlewares/Third_Party/FreeRTOS/Source): give -DFREERTOS_DIR")
+endif()
+if(NOT EXISTS "${CMSIS_RTOS2_INCLUDE_DIR}/cmsis_os2.h")
+    message(FATAL_ERROR "cmsis_os2.h not found in \"${CMSIS_RTOS2_INCLUDE_DIR}\": give -DCMSIS_RTOS2_INCLUDE_DIR "
+        "(CMSIS's RTOS2/Include)")
+endif()
+message(STATUS "STM32L4 HAL: ${STM32_HAL_DIR}")
+message(STATUS "FreeRTOS: ${FREERTOS_DIR}")
+
+set(REPO "${CMAKE_CURRENT_SOURCE_DIR}/../../..")
+set(IT "${REPO}/iTransport/itransport")
+set(INET "${REPO}/iNetTransport")
+# services.cpp/.h (the echo service and its client threads) are the L432
+# bring-up's, used as they are. Its Core/Inc comes after this project's, so
+# the main.h, config.h, log.h and FreeRTOSConfig.h found are these.
+set(L432 "${INET}/examples/stm32l432kc_atwin1500c_bringup")
+
+set(CPU_FLAGS -mcpu=cortex-m4 -mthumb -mfpu=fpv4-sp-d16 -mfloat-abi=hard)
+set(DEFS USE_HAL_DRIVER STM32L475xx ITRANSPORT_DEBUG=0 WIFI_WAKE_HIGH=$<BOOL:${WIFI_WAKE_HIGH}>)
+if(NOT WIFI_SSID STREQUAL "")
+    list(APPEND DEFS "WIFI_SSID=\"${WIFI_SSID}\"" "WIFI_PASS=\"${WIFI_PASS}\"")
+endif()
+if(NOT WIFI_SPI_PRESCALER STREQUAL "")
+    list(APPEND DEFS WIFI_SPI_PRESCALER=${WIFI_SPI_PRESCALER})
+endif()
+set(INCS
+    "${CMAKE_CURRENT_SOURCE_DIR}/Core/Inc"
+    "${STM32_HAL_DIR}/Inc"
+    "${STM32_DEVICE_DIR}/Include"
+    "${STM32_CMSIS_DIR}/Include"
+    "${CMSIS_RTOS2_INCLUDE_DIR}"
+    "${FREERTOS_DIR}/include"
+    "${FREERTOS_DIR}/portable/GCC/ARM_CM4F"
+    "${FREERTOS_DIR}/CMSIS_RTOS_V2")
+
+# --- ST's HAL, CMSIS and FreeRTOS, built as they come --------------------------------
+set(HAL_MODULES hal hal_cortex hal_dma hal_dma_ex hal_exti hal_flash hal_flash_ex hal_flash_ramfunc
+                hal_gpio hal_pwr hal_pwr_ex hal_rcc hal_rcc_ex hal_spi hal_spi_ex hal_uart hal_uart_ex)
+set(VENDOR_SOURCES
+    "${STM32_DEVICE_DIR}/Source/Templates/system_stm32l4xx.c"
+    "${STM32_DEVICE_DIR}/Source/Templates/gcc/startup_stm32l475xx.s"
+    "${FREERTOS_DIR}/tasks.c"
+    "${FREERTOS_DIR}/queue.c"
+    "${FREERTOS_DIR}/list.c"
+    "${FREERTOS_DIR}/timers.c"
+    "${FREERTOS_DIR}/event_groups.c"
+    "${FREERTOS_DIR}/stream_buffer.c"
+    "${FREERTOS_DIR}/portable/GCC/ARM_CM4F/port.c"
+    "${FREERTOS_DIR}/portable/MemMang/heap_4.c"
+    "${FREERTOS_DIR}/CMSIS_RTOS_V2/cmsis_os2.c")
+foreach(_m ${HAL_MODULES})
+    list(APPEND VENDOR_SOURCES "${STM32_HAL_DIR}/Src/stm32l4xx_${_m}.c")
+endforeach()
+add_library(bringup_vendor OBJECT ${VENDOR_SOURCES})
+target_include_directories(bringup_vendor PRIVATE ${INCS})
+target_compile_definitions(bringup_vendor PRIVATE ${DEFS})
+target_compile_options(bringup_vendor PRIVATE ${CPU_FLAGS} -Os -g -ffunction-sections -fdata-sections -w
+    $<$<COMPILE_LANGUAGE:ASM>:-x assembler-with-cpp>)
+
+# --- this repository and the firmware: C++14 as STM32CubeIDE builds it, warnings on ----
+add_executable(b_l475e_iot01a_bringup
+    Core/Src/main.cpp
+    Core/Src/board.cpp
+    Core/Src/it.cpp
+    Core/Src/log.cpp
+    Core/Src/bringup.cpp
+    Core/Src/syscalls.c
+    Core/Src/sysmem.c
+    "${L432}/Core/Src/services.cpp"
+    "${IT}/src/BusTransport.cpp"
+    "${IT}/hw/stm32/src/Stm32SpiItCallbacks.cpp"   # the HAL's weak SPI callbacks: compiled here, never archived
+    "${INET}/hw/stm32/src/Stm32EsWifiSpiBus.cpp"
+    "${INET}/ism43362/src/Ism43362.cpp"
+    "${INET}/hw/freertos/src/xNetInterface.cpp"
+    "${INET}/hw/freertos/src/xClient.cpp"
+    "${INET}/hw/freertos/src/xWifi.cpp"
+    $<TARGET_OBJECTS:bringup_vendor>)
+set_target_properties(b_l475e_iot01a_bringup PROPERTIES SUFFIX ".elf" CXX_STANDARD 14 CXX_EXTENSIONS ON)
+target_include_directories(b_l475e_iot01a_bringup PRIVATE ${INCS}
+    "${IT}/inc" "${IT}/hw/stm32/inc"
+    "${INET}/inc" "${INET}/hw/freertos/inc" "${INET}/hw/stm32/inc" "${INET}/ism43362/inc"
+    "${L432}/Core/Inc")
+target_compile_definitions(b_l475e_iot01a_bringup PRIVATE ${DEFS})
+target_compile_options(b_l475e_iot01a_bringup PRIVATE ${CPU_FLAGS} -Os -g -ffunction-sections -fdata-sections
+    -Wall -Wextra $<$<COMPILE_LANGUAGE:CXX>:-fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit>)
+target_link_options(b_l475e_iot01a_bringup PRIVATE ${CPU_FLAGS} -T "${CMAKE_CURRENT_SOURCE_DIR}/STM32L475VGTX_FLASH.ld"
+    --specs=nano.specs --specs=nosys.specs -Wl,--gc-sections -Wl,-Map=b_l475e_iot01a_bringup.map
+    -Wl,--print-memory-usage)
+
+add_custom_command(TARGET b_l475e_iot01a_bringup POST_BUILD
+    COMMAND ${CMAKE_OBJCOPY} -O binary b_l475e_iot01a_bringup.elf b_l475e_iot01a_bringup.bin
+    COMMAND ${CMAKE_OBJCOPY} -O ihex b_l475e_iot01a_bringup.elf b_l475e_iot01a_bringup.hex
+    COMMAND ${CMAKE_SIZE} b_l475e_iot01a_bringup.elf)

@@ -20,6 +20,13 @@ spirit1<TTransport>::spirit1(const spirit1_param_t& param, TArgs&&... transportA
 template <typename TTransport>
 void spirit1<TTransport>::onFail() {
 	++_st.faults;
+	_st.failState = (uint8_t)this->_state;
+	const bool inOps = this->_state == spirit1_ops || this->_state == spirit1_wait_ops;
+	_st.failOp = inOps ? _opPos : 0xFF;
+	_st.failOpKind = inOps ? (uint8_t)_ops[_opPos].kind : 0xFF;
+	_st.failAddr = inOps ? _ops[_opPos].addr : 0;
+	_st.failMc = _mc[1];
+	_st.failIrq0 = _irq[3];
 	_loadReq = false;
 	_fireReq = false;
 	_unloadReq = false;
@@ -453,15 +460,19 @@ void spirit1<TTransport>::main(uint32_t nowMs) {
 	}
 
 	case spirit1_tx_check:
-		if (_irq[3] & kIrq0TxFifoError) {
-			DBG_FAULT("spirit1", "tx-fifo");
-			this->fail(nowMs);
-		} else if (_irq[3] & kIrq0TxDataSent) {
+		// TX_DATA_SENT first: a SPIRIT1 on the B-L475E-IOT01A raised
+		// TX_FIFO_ERROR as each packet ended (2026-12-06; the packets were
+		// heard whole by a Davis console). ST's example doesn't enable it.
+		if (_irq[3] & kIrq0TxDataSent) {
+			if (_irq[3] & kIrq0TxFifoError) ++_st.txFifoErrors;
 			++_st.sent;
 			_sent = true;
 			_sentMs = _firedMs;
 			waitState(kStateReady);   // back in READY by itself (fails otherwise)
 			runOps(spirit1_idle, nowMs);
+		} else if (_irq[3] & kIrq0TxFifoError) {   // and not sent: the FIFO ran short
+			DBG_FAULT("spirit1", "tx-fifo");
+			this->fail(nowMs);
 		} else {
 			// enter() resets the state's time: keep the TX's start in _firedMs
 			this->enter(spirit1_tx_wait, nowMs);

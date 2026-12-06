@@ -903,7 +903,10 @@ GNSS receivers on a UART (`iTransport`): `nmea/` holds what they share,
   PktBasicInit (fixed length, no CRC/whitening/FEC), GPIO3 nIRQ, mask
   TX_DATA_SENT|TX_FIFO_ERROR. ST's VCO workaround on every frequency change
   (with a 50 MHz crystal through the reference divider and back, so
-  `actualHz()` can be a 64 Hz step off); the first TX gets
+  `actualHz()` can be a 64 Hz step off); TX_DATA_SENT wins over
+  TX_FIFO_ERROR (the board's chip raised both at each packet's end,
+  2026-12-06; counted in `txFifoErrors`); a fault records its state, op,
+  MC_STATE0 and IRQ_STATUS0 in `stats()`; the first TX gets
   SpiritManagementWaCmdStrobeTx(). `load()` (frequency, FIFO) leaves READY
   with the packet in; `fire()` is the TX strobe; IRQ status polled every
   `pollMs` or on `onIrq()`, air time + 50 ms timeout. `Spirit1Regs.h`:
@@ -912,7 +915,7 @@ GNSS receivers on a UART (`iTransport`): `nmea/` holds what they share,
   in ST's code not copied: SearchChannelBwME reads past its 90 entry table;
   SearchDatarateME's mantissa wraps (256 stored as 0, halving the rate; or
   254 at an exponent's bottom where 0 is exact): spirit1 takes the nearer.
-  `spirit1_test` (340) on `test/sim/SimSpirit1.h` (registers with made-up
+  `spirit1_test` (352) on `test/sim/SimSpirit1.h` (registers with made-up
   reset values, states settling after reads, VCO calibration words, the
   FIFO, packets with frequency, rate, deviation and sync; faults);
   `spirit1_ref_test` (`-DSPIRIT1_REF_DIR=<SubGhz/Common>`, `test/ref/spirit1`

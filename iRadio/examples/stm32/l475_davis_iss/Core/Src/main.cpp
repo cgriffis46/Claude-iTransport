@@ -100,7 +100,7 @@ static uint32_t g_dropped = 0;
 static char g_txbuf[256];
 
 static void logLine(const char* fmt, ...) {
-	char line[160];
+	char line[256];   // the stats line is about 200
 	va_list ap;
 	va_start(ap, fmt);
 	int n = vsnprintf(line, sizeof line, fmt, ap);

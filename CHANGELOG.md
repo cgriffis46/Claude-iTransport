@@ -9,6 +9,26 @@ pull request, newest first.
 
 ### 2026-12-06
 
+#### Added
+- `hts221<TTransport>` (`isensor/hts221`), with `xhts221`: ST's HTS221
+  humidity and temperature sensor on I2C (0x5F), a `Thermometer` and
+  `Hygrometer`. It checks WHO_AM_I (0xBC), reads the calibration, and writes
+  CTRL_REG1 as 0 then PD|BDU|ODR (1, 7 or 12.5 Hz). It reads both outputs
+  when STATUS has both, start to start. When a look finds nothing, it follows
+  the chip's own clock. Nothing new for three periods + 500 ms (a power cut)
+  restarts it. ST's interpolation is kept expression for expression, and
+  humidity is clamped to 0..100. Taken from ST's hts221-pid and stm32-hts221
+  (BSD-3); the datasheet was not read. `hts221_test` (48 checks on a
+  simulated chip, over a bare transport and the real I2CTransport) and, with
+  `-DHTS221_REF_DIR`, `hts221_ref_test`, which runs ST's driver against the
+  same simulated chip: 3000 random chips, readings bit for bit and every
+  register the same. 10 deliberate breaks were caught. Not run on a chip.
+- `l475_davis_iss` sends the board's own HTS221 (I2C2, PB10/PB11, ST's BSP
+  settings) as the ISS temperature and humidity. With no reading, or after a
+  failure, it sends "no sensor". The log gives the reading every minute.
+  Wind, rain, UV and solar are still made up. Built with no warnings (37 KB
+  flash); not run on the board yet.
+
 #### Fixed
 - `DavisIss`: temperature and humidity packets now set byte 4 bit 3, "digital
   sensor" (the value in tenths). Without it a Vantage Vue console read them

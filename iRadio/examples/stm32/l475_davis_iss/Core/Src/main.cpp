@@ -14,14 +14,19 @@
  * (20 ppm), not the MSI's. A packet goes out at most about a millisecond
  * after its time (the SysTick).
  *
- * The station: transmitter ID ISS_TX_ID (1..8, default 1), US band. Its
- * sensors are made up (synthetic()): a temperature and humidity that
- * drift, wind turning, a rain tip every 3 minutes, UV, solar.
+ * The station: transmitter ID ISS_TX_ID (1..8, default 1), US band.
+ * Temperature and humidity are the board's own HTS221 (I2C2, hts221<>
+ * from isensor), read once a second; until it has a reading, or while it
+ * has failed, they go out as "no sensor" (the console shows dashes). The
+ * rest is made up (synthetic()): wind turning, a rain tip every 3
+ * minutes, UV, solar. ISS_FIXED_WEATHER and ISS_SWEEP send made-up
+ * temperature and humidity too.
  *
  * The log (115200 8N1 on the ST-LINK's virtual COM port): the radio's
  * part number at start, a line per packet, stats every minute.
  *
- * Not run on the board yet; built here with GCC 14 (xPack) against
+ * Run on the board with a Vantage Vue console (2026-12-06), before the
+ * HTS221 was added (that part not run yet); built here with GCC 14 (xPack) against
  * STM32CubeL4's HAL and CMSIS. The pins are ST's SubGhz example's and
  * BSP's (main.h).
  */
@@ -32,6 +37,8 @@
 #include <string.h>
 
 #include "DavisIss.h"
+#include "I2CTransport.h"
+#include "hts221.h"
 #include "DavisIssSender.h"
 #include "SpiBlockTransport.h"
 #include "Stm32RtcClock.h"
@@ -53,6 +60,7 @@
 using namespace DAVIS;
 
 static SPI_HandleTypeDef hspi3;
+static I2C_HandleTypeDef hi2c2;
 static UART_HandleTypeDef huart1;
 static RTC_HandleTypeDef hrtc;
 static IWDG_HandleTypeDef hiwdg;
@@ -85,6 +93,35 @@ protected:
 
 private:
 	SPI_HandleTypeDef* spi() const { return static_cast<SPI_HandleTypeDef*>(busHandle_); }
+};
+
+// itransport's I2CTransport with the HAL's interrupt calls and no RTOS (as
+// Stm32HalI2CTransport, without FreeRtosTransport): completion through
+// Stm32I2CItCallbacks.cpp. checkDevice()'s HAL_I2C_IsDeviceReady() blocks
+// for 2 tries of at most 10 ms, at start-up and after a failure.
+class L475I2CTransport : public I2CTransport {
+public:
+	L475I2CTransport(I2C_HandleTypeDef* hi2c, uint8_t addr7) : I2CTransport(hi2c, addr7, nullptr) {}
+
+protected:
+	bool halMemWrite(uint8_t reg, uint8_t* p, uint16_t n) override {
+		return HAL_I2C_Mem_Write_IT(i2c(), devAddr8bit_, reg, I2C_MEMADD_SIZE_8BIT, p, n) == HAL_OK;
+	}
+	bool halMemRead(uint8_t reg, uint8_t* p, uint16_t n) override {
+		return HAL_I2C_Mem_Read_IT(i2c(), devAddr8bit_, reg, I2C_MEMADD_SIZE_8BIT, p, n) == HAL_OK;
+	}
+	bool halMasterTransmit(uint8_t* p, uint16_t n) override {
+		return HAL_I2C_Master_Transmit_IT(i2c(), devAddr8bit_, p, n) == HAL_OK;
+	}
+	bool halMasterReceive(uint8_t* p, uint16_t n) override {
+		return HAL_I2C_Master_Receive_IT(i2c(), devAddr8bit_, p, n) == HAL_OK;
+	}
+	bool halIsDeviceReady(uint32_t trials, uint32_t timeout) override {
+		return HAL_I2C_IsDeviceReady(i2c(), devAddr8bit_, trials, timeout) == HAL_OK;
+	}
+
+private:
+	I2C_HandleTypeDef* i2c() const { return static_cast<I2C_HandleTypeDef*>(busHandle_); }
 };
 
 struct L475RadioPins : spirit::iPins {
@@ -128,13 +165,26 @@ static int32_t triangle(uint32_t t, uint32_t period, int32_t lo, int32_t hi) {  
 }
 static constexpr uint32_t kSweepSteps = 4, kSweepSecs = 300;
 static inline uint32_t sweepStep(uint32_t s) { return (s / kSweepSecs) % kSweepSteps; }
+// "-12.3" (rounded to tenths), or "--" for NAN: newlib-nano's printf has no %f.
+static const char* tenths(char* buf, float v) {
+	if (isnan(v)) return "--";
+	int32_t t = (int32_t)(v * 10.0f + (v < 0 ? -0.5f : 0.5f));
+	const char* sign = t < 0 ? "-" : "";
+	if (t < 0) t = -t;
+	snprintf(buf, 16, "%s%ld.%ld", sign, (long)(t / 10), (long)(t % 10));
+	return buf;
+}
+
+// The board's HTS221, or NAN ("no sensor") without a reading.
+static float g_boardC = NAN, g_boardRh = NAN;
+
 static IssSensors synthetic(uint32_t s) {
 	IssSensors x = issNoSensors();
 	x.anemometer = true;
 	x.windMph = (uint8_t)triangle(s, 600, 2, 18);
 	x.windDirDeg = (float)((s / 10u) % 360u);
-	x.tempF = (float)triangle(s, 3600, 600, 760) / 10.0f;          // 60.0..76.0 F an hour
-	x.humidityPct = (float)triangle(s + 1800, 3600, 400, 700) / 10.0f;
+	x.tempF = isnan(g_boardC) ? NAN : g_boardC * 9.0f / 5.0f + 32.0f;
+	x.humidityPct = g_boardRh;
 	x.rainGauge = true;
 	x.rainTips = (uint8_t)((s / 180u) & 0x7F);                    // a tip every 3 minutes
 	x.rainSecs = 180.0f;
@@ -165,6 +215,7 @@ static IssSensors synthetic(uint32_t s) {
 static void SystemClock_Config();
 static void MX_GPIO_Init();
 static void MX_SPI3_Init();
+static void MX_I2C2_Init();
 static void MX_USART1_Init();
 static void MX_RTC_Init();
 static void MX_IWDG_Init();
@@ -195,6 +246,7 @@ int main() {
 	MX_GPIO_Init();
 	MX_USART1_Init();
 	MX_SPI3_Init();
+	MX_I2C2_Init();
 	MX_RTC_Init();
 	MX_IWDG_Init();
 
@@ -204,17 +256,43 @@ int main() {
 	static IssTransmitter tx;
 	tx.begin((uint8_t)(ISS_TX_ID - 1), davis_band_us);
 	static IssSender<spirit1<L475SpiBlockTransport>> sender(radio, tx, clock.ticksPerSecond());
+	HTS221::hts221_param_t rhParam = {};
+	rhParam.odr = HTS221::hts221_odr_1hz;
+	rhParam.period_ms = 1000;
+	static HTS221::hts221<L475I2CTransport> rh(rhParam, &hi2c2, (uint8_t)HTS221_I2C_ADDR);
 
 	logLine("\r\nl475_davis_iss: Davis VP2 ISS, transmitter ID %d, US band,%s %lu ticks/s from the %s\r\n",
 		ISS_TX_ID, ISS_SWEEP ? " sweep (4 steps of 5 minutes)," : ISS_FIXED_WEATHER ? " fixed weather (50.0 F, 30 % RH, 10 mph from 90)," : "", (unsigned long)clock.ticksPerSecond(), g_lse ? "LSE crystal" : "LSI (NO LSE: timing is off by up to a few %)");
 
-	bool started = false, wasFailed = false;
+	bool started = false, wasFailed = false, rhWasFailed = false, rhSeen = false;
 	uint32_t lastStats = 0, lastSent = 0;
 	for (;;) {
 		const uint32_t ms = HAL_GetTick();
 		HAL_IWDG_Refresh(&hiwdg);   // the loop is never blocked: every wait in it has a timeout
 
 		radio.main(ms);
+		rh.main(ms);
+		if (rh.newData()) {
+			g_boardC = rh.getTemperature();
+			g_boardRh = rh.getHumidity();
+			if (!rhSeen) {
+				rhSeen = true;
+				char t[16], h[16];
+				logLine("%lu HTS221: first reading %s C, %s %% RH (the stats line shows the latest)\r\n", (unsigned long)ms,
+					tenths(t, g_boardC), tenths(h, g_boardRh));
+			}
+		}
+		if (rh.failed() != rhWasFailed) {
+			rhWasFailed = rh.failed();
+			if (rhWasFailed) {
+				g_boardC = NAN;
+				g_boardRh = NAN;
+				logLine("%lu HTS221: FAILED (no answer, wrong ID or no new data; stale restarts %lu): sending no temperature or humidity\r\n",
+					(unsigned long)ms, (unsigned long)rh.staleRestarts());
+			} else {
+				logLine("%lu HTS221: back\r\n", (unsigned long)ms);
+			}
+		}
 		if (!started && radio.ready()) {
 			const spirit1_stats_t& st = radio.stats();
 			logLine("%lu radio: SPIRIT1 part 0x%02X version 0x%02X, at %lu Hz\r\n", (unsigned long)ms,
@@ -259,6 +337,10 @@ int main() {
 		if (started && (int32_t)(ms - lastStats) >= 60000) {
 			lastStats = ms;
 			const auto& s = sender.stats();
+			char tc[16], tf[16], th[16];
+			logLine("%lu HTS221: %s C = %s F, %s %% RH sent (readings %lu, stale restarts %lu)\r\n", (unsigned long)ms,
+				tenths(tc, g_boardC), tenths(tf, isnan(g_boardC) ? NAN : g_boardC * 9.0f / 5.0f + 32.0f), tenths(th, g_boardRh),
+				(unsigned long)rh.readings(), (unsigned long)rh.staleRestarts());
 			logLine("%lu stats: sent %lu (%lu in the last minute), skipped %lu, load fails %lu, latest %lu ticks late,"
 				" radio faults %lu, VCO lock fails %lu, TX FIFO flags %lu, log lines dropped %lu\r\n",
 				(unsigned long)ms, (unsigned long)s.sent, (unsigned long)(s.sent - lastSent), (unsigned long)s.skipped,
@@ -280,6 +362,8 @@ int main() {
 extern "C" {
 void SysTick_Handler(void) { HAL_IncTick(); }
 void SPI3_IRQHandler(void) { HAL_SPI_IRQHandler(&hspi3); }
+void I2C2_EV_IRQHandler(void) { HAL_I2C_EV_IRQHandler(&hi2c2); }
+void I2C2_ER_IRQHandler(void) { HAL_I2C_ER_IRQHandler(&hi2c2); }
 void USART1_IRQHandler(void) { HAL_UART_IRQHandler(&huart1); }
 void EXTI9_5_IRQHandler(void) { HAL_GPIO_EXTI_IRQHandler(RADIO_IRQ_PIN); }
 void HAL_GPIO_EXTI_Callback(uint16_t pin) {
@@ -340,7 +424,8 @@ static void SystemClock_Config() {
 	if (g_lse) HAL_RCCEx_EnableMSIPLLMode();
 
 	RCC_PeriphCLKInitTypeDef pc = {};
-	pc.PeriphClockSelection = RCC_PERIPHCLK_RTC | RCC_PERIPHCLK_USART1;
+	pc.PeriphClockSelection = RCC_PERIPHCLK_RTC | RCC_PERIPHCLK_USART1 | RCC_PERIPHCLK_I2C2;
+	pc.I2c2ClockSelection = RCC_I2C2CLKSOURCE_PCLK1;   // 80 MHz: what ST's BSP timing is for
 	pc.RTCClockSelection = g_lse ? RCC_RTCCLKSOURCE_LSE : RCC_RTCCLKSOURCE_LSI;
 	pc.Usart1ClockSelection = RCC_USART1CLKSOURCE_PCLK2;
 	if (HAL_RCCEx_PeriphCLKConfig(&pc) != HAL_OK) Error_Handler();
@@ -397,6 +482,37 @@ static void MX_SPI3_Init() {
 	if (HAL_SPI_Init(&hspi3) != HAL_OK) Error_Handler();
 	HAL_NVIC_SetPriority(SPI3_IRQn, 1, 0);
 	HAL_NVIC_EnableIRQ(SPI3_IRQn);
+}
+
+// I2C2 as ST's BSP (stm32l475e_iot01.c): PB10 SCL, PB11 SDA, AF4, open drain
+// with the internal pull-ups, timing 0x00702681 (100 kHz from 80 MHz),
+// analog filter on. The HTS221 shares it with the board's other sensors.
+static void MX_I2C2_Init() {
+	__HAL_RCC_GPIOB_CLK_ENABLE();
+	__HAL_RCC_I2C2_CLK_ENABLE();
+	GPIO_InitTypeDef g = {};
+	g.Pin = I2C2_SCL_PIN | I2C2_SDA_PIN;
+	g.Mode = GPIO_MODE_AF_OD;
+	g.Pull = GPIO_PULLUP;
+	g.Speed = GPIO_SPEED_FREQ_VERY_HIGH;
+	g.Alternate = GPIO_AF4_I2C2;
+	HAL_GPIO_Init(I2C2_PORT, &g);
+
+	hi2c2.Instance = I2C2;
+	hi2c2.Init.Timing = 0x00702681;
+	hi2c2.Init.OwnAddress1 = 0;
+	hi2c2.Init.AddressingMode = I2C_ADDRESSINGMODE_7BIT;
+	hi2c2.Init.DualAddressMode = I2C_DUALADDRESS_DISABLE;
+	hi2c2.Init.OwnAddress2 = 0;
+	hi2c2.Init.OwnAddress2Masks = I2C_OA2_NOMASK;
+	hi2c2.Init.GeneralCallMode = I2C_GENERALCALL_DISABLE;
+	hi2c2.Init.NoStretchMode = I2C_NOSTRETCH_DISABLE;
+	if (HAL_I2C_Init(&hi2c2) != HAL_OK) Error_Handler();
+	HAL_I2CEx_ConfigAnalogFilter(&hi2c2, I2C_ANALOGFILTER_ENABLE);
+	HAL_NVIC_SetPriority(I2C2_EV_IRQn, 3, 0);
+	HAL_NVIC_EnableIRQ(I2C2_EV_IRQn);
+	HAL_NVIC_SetPriority(I2C2_ER_IRQn, 3, 0);
+	HAL_NVIC_EnableIRQ(I2C2_ER_IRQn);
 }
 
 static void MX_USART1_Init() {

@@ -7,6 +7,89 @@ pull request, newest first.
 
 ## Unreleased
 
+### 2026-12-06
+
+#### Added
+- `hts221<TTransport>` (`isensor/hts221`), with `xhts221`: ST's HTS221
+  humidity and temperature sensor on I2C (0x5F), a `Thermometer` and
+  `Hygrometer`. It checks WHO_AM_I (0xBC), reads the calibration, and writes
+  CTRL_REG1 as 0 then PD|BDU|ODR (1, 7 or 12.5 Hz). It reads both outputs
+  when STATUS has both, start to start. When a look finds nothing, it follows
+  the chip's own clock. Nothing new for three periods + 500 ms (a power cut)
+  restarts it. ST's interpolation is kept expression for expression, and
+  humidity is clamped to 0..100. Taken from ST's hts221-pid and stm32-hts221
+  (BSD-3); the datasheet was not read. `hts221_test` (48 checks on a
+  simulated chip, over a bare transport and the real I2CTransport) and, with
+  `-DHTS221_REF_DIR`, `hts221_ref_test`, which runs ST's driver against the
+  same simulated chip: 3000 random chips, readings bit for bit and every
+  register the same. 10 deliberate breaks were caught. Run on the
+  B-L475E-IOT01A (see below). ([#77](https://github.com/cgriffis46/Claude-iTransport/pull/77))
+- `l475_davis_iss` sends the board's own HTS221 (I2C2, PB10/PB11, ST's BSP
+  settings) as the ISS temperature and humidity. With no reading, or after a
+  failure, it sends "no sensor". The log gives the reading every minute.
+  Wind, rain, UV and solar are still made up. Built with no warnings (37 KB
+  flash). On the board, the Vue console showed 83 F / 25 % outside for
+  83.5 F / 24.8 % sent. The console's indoor sensor read 81 F / 27 %. That is
+  the same dew point: the sensor reads the board's warmth. ([#77](https://github.com/cgriffis46/Claude-iTransport/pull/77))
+
+#### Fixed
+- `DavisIss`: temperature and humidity packets now set byte 4 bit 3, "digital
+  sensor" (the value in tenths). Without it a Vantage Vue console read them
+  as an analog sensor's counts: 164/134/116 F for 30/50/70 F sent, 96/89/83 %
+  for 20/40/60 %. The bit's meaning is weewx-meteostick's decoding, from
+  memory (not read here). `DavisProtocol::decode()` reads temperature from
+  the top 12 bits only (the low nibble is flags). Seen on the Vue console:
+  30 F and 20 % shown for 30 F and 20 % sent. ([#77](https://github.com/cgriffis46/Claude-iTransport/pull/77))
+- `spirit1`: on the B-L475E-IOT01A, each packet ended with TX_FIFO_ERROR
+  beside TX_DATA_SENT, and the driver faulted and restarted after every
+  packet (the board's log: a fault 11 ms after each TX strobe; the packets
+  were heard). TX_DATA_SENT now wins. A FIFO error with it is counted
+  (`stats().txFifoErrors`); one without it is still a fault. Each fault
+  records its state, op, MC_STATE0 and IRQ_STATUS0, and `l475_davis_iss`
+  logs them. `spirit1_test` 352 (the simulator's `fifoErrorAtEnd`). Run on
+  the board after the fix: no faults in a minute, 24 packets, 24 FIFO flags. ([#77](https://github.com/cgriffis46/Claude-iTransport/pull/77))
+- `l475_davis_iss`: the stats line was cut at 160 characters (line buffer
+  now 256). ([#77](https://github.com/cgriffis46/Claude-iTransport/pull/77))
+
+#### Added
+- A simulated Davis ISS: `DavisIss` (`iRadio/davis`) builds what a Vantage
+  Pro2 ISS sends: the 20-packet VP2 sequence, the "no sensor" values, the
+  gust packet, the CRC, the hop order and the on-air frame. The facts come
+  from DeKay's notes and VPTools' AnemometerTX; no code was taken.
+  `DavisIssSender<TRadio>` sends those packets at the station's interval
+  from a free-running clock. It loads each packet ahead and fires it on
+  time. One missed by half an interval is skipped, and the station hops on.
+  Tested by `davis_iss_test`. ([#77](https://github.com/cgriffis46/Claude-iTransport/pull/77))
+- `spirit1<TTransport>` (`iRadio/spirit1`): ST's SPIRIT1 (the SPSGRF
+  module) as a packet transmitter over an `iBlockTransport`. It starts up,
+  sets the radio and packet format, and runs ST's VCO calibration on each
+  frequency change. `load()` does the slow work ahead, and `fire()` is one
+  TX strobe. It reads the TX IRQs on GPIO3 or polls them, with timeouts
+  and restarts. `Spirit1Regs.h` holds ST's register arithmetic.
+  - `spirit1_test` (340 checks) runs it on a simulated chip
+    (`test/sim/SimSpirit1.h`).
+  - With `SPIRIT1_REF_DIR`, `spirit1_ref_test` runs ST's own `spsgrf.c`
+    (STM32CubeL4's B-L475E-IOT01A SubGhz example) on the same simulated
+    chip. In 1000 random set-ups, the registers are the same as ST's.
+    Every calculation matches ST's on 200000 inputs, except where ST's
+    data-rate mantissa wraps (`spirit1` picks the nearer rate). ([#77](https://github.com/cgriffis46/Claude-iTransport/pull/77))
+- `davis_iss_e2e_test` (55): `DavisIssSender` and `spirit1` on a simulated
+  SPIRIT1, through a simulated air, to `davis_rfm69` on a simulated RFM69.
+  Stations 1 and 6 are found and every packet is heard over 10 minutes,
+  with the right weather. It recovers after a radio fault and refuses a
+  25 kHz deviation. ([#77](https://github.com/cgriffis46/Claude-iTransport/pull/77))
+- `iRadio/examples/stm32/l475_davis_iss`: bare-metal firmware for the
+  B-L475E-IOT01A that sends as a Davis ISS, timed by the RTC on the LSE,
+  with made-up weather and a log on the ST-LINK's COM port. Built with
+  GCC 14 against STM32CubeL4 (28 KB). Not run on the board. ([#77](https://github.com/cgriffis46/Claude-iTransport/pull/77))
+- `l475_davis_iss`: `-DISS_FIXED_WEATHER=ON` sends fixed values (50.0 F,
+  30 % RH, 10 mph from 90 degrees) to read a console's scaling. A Davis
+  console has heard the board; it showed 124 F and 80 % RH for values that
+  were meant to be 60-76 F and 40-70 %, and 134 F and 92 % for the fixed
+  50.0 F and 30 % (wind right at 10 mph): its readings fall as ours rise.
+  Not yet explained. `-DISS_SWEEP=ON` steps through 30/50/70/90 F, 20/40/60/80
+  % RH and 5/10/15/20 mph, 5 minutes each, to map it. ([#77](https://github.com/cgriffis46/Claude-iTransport/pull/77))
+
 ### 2026-11-07
 
 #### Added

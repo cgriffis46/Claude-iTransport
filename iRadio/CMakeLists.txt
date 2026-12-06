@@ -4,7 +4,8 @@
 #   davis/              davis_protocol: the Davis ISS protocol (hop tables,
 #                       CRC, packet decode), DavisSchedule (which channel
 #                       when) and DavisWeather (a station's latest readings),
-#                       pure logic
+#                       pure logic; DavisIss, the transmitting side (a
+#                       simulated VP2 ISS: packets, sequence, gust, frame)
 #                       davis_rfm69: the receiver, a class template over its
 #                       transport (header only, inc/davis_rfm69.h)
 #                       davis_sx1276: the same receiver on an RFM95W / SX1276
@@ -17,6 +18,10 @@
 #                       a class template over its transport (header only),
 #                       xrfm95 (CMSIS-RTOS2), SX1276Regs.h and LoRaPhy.h;
 #                       SX1276FskRegs.h (FSK mode, for davis_sx1276)
+#   spirit1/            spirit1: the ST SPIRIT1 (the SPSGRF module) as a packet
+#                       transmitter over an iBlockTransport (header only),
+#                       Spirit1Regs.h; with davis/inc/DavisIssSender.h, a
+#                       simulated Davis ISS on air
 #   sx126x/             sx126x: the Semtech SX1262 / SX1268 LoRa radio over an
 #                       iBlockTransport (header only), xsx126x (CMSIS-RTOS2),
 #                       SX126xCmds.h
@@ -78,7 +83,9 @@ add_library(davis_protocol STATIC
     davis/inc/DavisProtocol.h
     davis/inc/DavisSchedule.h
     davis/inc/DavisWeather.h
+    davis/inc/DavisIss.h
     davis/src/DavisProtocol.cpp
+    davis/src/DavisIss.cpp
     davis/src/DavisSchedule.cpp
     davis/src/DavisWeather.cpp
 )
@@ -112,6 +119,16 @@ target_link_libraries(xdavis_sx1276 INTERFACE xdavis_rfm69 davis_sx1276)
 add_library(rfm95 INTERFACE)
 target_include_directories(rfm95 INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/rfm95/inc)
 target_link_libraries(rfm95 INTERFACE sensor_transport sensor_state_machine)
+
+# --- spirit1 (header only) ------------------------------------------------------
+add_library(spirit1 INTERFACE)
+target_include_directories(spirit1 INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/spirit1/inc)
+target_link_libraries(spirit1 INTERFACE sensor_transport sensor_state_machine)
+
+# ST's SPIRIT1 library (spsgrf.c from STM32CubeL4's B-L475E-IOT01A SubGhz
+# example, Projects/B-L475E-IOT01A/Applications/SubGhz/Common) for
+# spirit1_ref_test, which runs it and spirit1 on the same simulated chip.
+set(SPIRIT1_REF_DIR "" CACHE PATH "ST's SubGhz/Common folder (spsgrf.c), for spirit1_ref_test")
 
 # --- sx126x (header only) -------------------------------------------------------
 add_library(sx126x INTERFACE)
@@ -168,6 +185,32 @@ if(SENSOR_FW_BUILD_TESTS)
     add_executable(davis_test test/davis_test.cpp)
     target_link_libraries(davis_test PRIVATE davis_protocol)
     add_test(NAME davis_test COMMAND davis_test)
+
+    add_executable(davis_iss_test test/davis_iss_test.cpp)
+    target_link_libraries(davis_iss_test PRIVATE davis_protocol)
+    add_test(NAME davis_iss_test COMMAND davis_iss_test)
+
+    add_executable(spirit1_test test/spirit1_test.cpp)
+    target_include_directories(spirit1_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/test/sim)
+    target_link_libraries(spirit1_test PRIVATE spirit1)
+    add_test(NAME spirit1_test COMMAND spirit1_test)
+
+    # a simulated ISS (IssSender, spirit1) heard by davis_rfm69 through a simulated air
+    add_executable(davis_iss_e2e_test test/davis_iss_e2e_test.cpp)
+    target_include_directories(davis_iss_e2e_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/test/sim)
+    target_link_libraries(davis_iss_e2e_test PRIVATE davis_rfm69 spirit1)
+    add_test(NAME davis_iss_e2e_test COMMAND davis_iss_e2e_test)
+
+    if(SPIRIT1_REF_DIR)
+        add_library(spirit1_st_ref STATIC ${SPIRIT1_REF_DIR}/spsgrf.c)
+        target_include_directories(spirit1_st_ref PUBLIC ${SPIRIT1_REF_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/test/ref/spirit1)
+        set_target_properties(spirit1_st_ref PROPERTIES C_STANDARD 11)
+        target_compile_options(spirit1_st_ref PRIVATE -w)
+        add_executable(spirit1_ref_test test/spirit1_ref_test.cpp)
+        target_include_directories(spirit1_ref_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/test/sim)
+        target_link_libraries(spirit1_ref_test PRIVATE spirit1 spirit1_st_ref m)
+        add_test(NAME spirit1_ref_test COMMAND spirit1_ref_test)
+    endif()
 
     add_executable(davis_rfm69_test test/davis_rfm69_test.cpp)
     target_include_directories(davis_rfm69_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/test/sim)

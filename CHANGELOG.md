@@ -21,6 +21,30 @@ pull request, newest first.
   covers it: the old driver fails 12 of them. Not run on the board yet. ([#79](https://github.com/cgriffis46/Claude-iTransport/pull/79))
 
 #### Added
+- The B-L475E-IOT01A Wi-Fi bring-up (`iNetTransport/examples/b_l475e_iot01a_bringup`,
+  CMake, FreeRTOS, `README.md`): the ISM43362 through `xWifi` and
+  `eswifi::Ism43362`. It starts the module (firmware, MAC), joins, logs the
+  module's DHCP address, resolves a name and serves echo on port 7 to 3
+  clients for `net_bringup.py --wifi`, with what to look at when a step
+  fails and a statistics line every 10 s. The L432 bring-up's `services.cpp`
+  is used as it is. Built with xPack GCC 14 against ST's L4 HAL and FreeRTOS
+  10.3.1 (the STM32CubeL4 package's; only services.cpp's own warning that it
+  can't clear freed stacks) and 10.6.2 (none): 38 KB flash, 58.8 KB RAM (48
+  KB heap). Not run on the board. ([#80](https://github.com/cgriffis46/Claude-iTransport/pull/80))
+- `Stm32EsWifiSpiBus` (`iNetTransport/hw/stm32`): `iEsWifiBus` on an STM32
+  HAL SPI in 16-bit mode, as ST's es_wifi_io.c drives the module (CS, RSTN,
+  WAKEUP, READY on EXTI). It is a `BusTransport`, so itransport's
+  `Stm32SpiItCallbacks.cpp` completes its transfers. A write is one
+  `HAL_SPI_Transmit_IT`; a read takes a word at a time from the interrupt
+  while READY stays high (0x0000 sent), drops what doesn't fit and fails
+  after 2048 more words. It waits 15 us after chip-select as ST does (DWT,
+  bounded), never waits for a transfer, and aborts a stuck one on reset.
+  WAKEUP's level is a choice (`wakeHigh`; ST drives it low, Zephyr high).
+  `Stm32EsWifiSpiBus_test` (77 checks, 9 deliberate breaks caught) runs the
+  real source with itransport's callbacks over a stand-in HAL and a wire to
+  `SimIsm43362`, with `eswifi::Ism43362` on top: start, join, DNS, a 3000
+  byte echo, an accept, a module that never drops READY and a lost
+  interrupt. Not run on a board. ([#80](https://github.com/cgriffis46/Claude-iTransport/pull/80))
 - `eswifi::Ism43362` (`iNetTransport/ism43362`): the Inventek ISM43362
   (eS-WiFi) in SPI mode, the B-L475E-IOT01A's Wi-Fi, as an `iWifiDevice` for
   `xWifi`. It is a non-blocking state machine over `iEsWifiBus`, a new

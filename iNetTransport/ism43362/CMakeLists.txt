@@ -3,6 +3,8 @@
 #   inc/iEsWifiBus.h   the bus it needs (READY, reset, chip-select windows)
 #   inc/Ism43362.h     the driver, a plain class over an iEsWifiBus
 #   src/Ism43362.cpp   its state machine
+#   ../hw/stm32/       Stm32EsWifiSpiBus, the bus on an STM32 HAL SPI (compiled
+#                      by the application; tested here)
 #
 # Added by iNetTransport/CMakeLists.txt. Needs inet_core (iNetDevice).
 #
@@ -29,6 +31,22 @@ if(SENSOR_FW_BUILD_TESTS)
     target_include_directories(Ism43362_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../test/sim)
     target_link_libraries(Ism43362_test PRIVATE ism43362_driver)
     add_test(NAME Ism43362_test COMMAND Ism43362_test)
+
+    # hw/stm32's Stm32EsWifiSpiBus (the board's SPI3 side), with itransport's
+    # BusTransport and HAL SPI callbacks, over a stand-in HAL (test/stub_hal)
+    # and a wire to the simulated module.
+    add_executable(Stm32EsWifiSpiBus_test
+        test/Stm32EsWifiSpiBus_test.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/../hw/stm32/src/Stm32EsWifiSpiBus.cpp
+        ${ITRANSPORT_DIR}/hw/stm32/src/Stm32SpiItCallbacks.cpp
+    )
+    target_include_directories(Stm32EsWifiSpiBus_test PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/test/stub_hal
+        ${CMAKE_CURRENT_SOURCE_DIR}/../hw/stm32/inc
+        ${CMAKE_CURRENT_SOURCE_DIR}/../test/sim
+    )
+    target_link_libraries(Stm32EsWifiSpiBus_test PRIVATE ism43362_driver sensor_transport)
+    add_test(NAME Stm32EsWifiSpiBus_test COMMAND Stm32EsWifiSpiBus_test)
 
     if(NOT ISM43362_REF_DIR STREQUAL "")
         enable_language(C)

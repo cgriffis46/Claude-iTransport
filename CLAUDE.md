@@ -1506,11 +1506,11 @@ the AP back only by a gesture at the box).
 The owner's plan (2026-12-06): the B-L475E-IOT01A on FreeRTOS with its
 Wi-Fi, then its QSPI flash (MX25R6435F) with LittleFS, the web HMI and
 datalogging, merged with the simulated ISS; Bluetooth later. Driver first,
-then a bring-up firmware (not written yet).
+then a bring-up firmware (written, not run on the board yet: below).
 - `ism43362/inc/iEsWifiBus.h`: the bus the module needs, implemented by
-  the platform (an `Stm32EsWifiSpiBus` on SPI3 is still to be written: CS
-  PE0, RST PE8, WAKEUP PB13, DRDY PE1/EXTI1, from ST's es_wifi_io.c; SPI3 is
-  shared with the SPIRIT1). READY's level and a count of its rising edges
+  the platform (`Stm32EsWifiSpiBus` on SPI3, below: CS PE0, RST PE8, WAKEUP
+  PB13, DRDY PE1/EXTI1, from ST's es_wifi_io.c; SPI3 is shared with the
+  SPIRIT1 and the SPBTLE-RF). READY's level and a count of its rising edges
   (a command's answer is the rise after the command's window, as ST waits
   for it), reset, `esBeginWrite`/`esBeginRead` (one chip-select window each;
   a read takes 16-bit words while READY is high, the rest past `max`
@@ -1569,6 +1569,42 @@ then a bring-up firmware (not written yet).
   fails, every timing, whether R1/R2/S2 are per socket, what P9 and PK do,
   whether a P5=1 server takes a second client after the first leaves. Not
   run on a module.
+- `hw/stm32/Stm32EsWifiSpiBus` (iNetTransport's `hw/stm32/{inc,src}`,
+  compiled by the application): `iEsWifiBus` on a HAL SPI set to 16-bit
+  words, and a `BusTransport` (privately), so itransport's
+  `Stm32SpiItCallbacks.cpp` ends its transfers. A write: chip-select low, 15
+  us (ST's delay, on the DWT counter, also bounded by a loop count), one
+  `HAL_SPI_Transmit_IT`. A read: a `HAL_SPI_TransmitReceive_IT` of one word
+  (0x0000 out), the next started from `ContinueTransfer()` in the interrupt
+  while READY is high; past `max` words are dropped (truncated), past
+  `kDrainWords` (2048) more the read fails; READY low when the window opens
+  is an empty read. `WaitForTransfer()` only looks (`esBusy()` never waits).
+  `esReset(true)` aborts a transfer still in flight (`HAL_SPI_Abort`) and
+  lands it failed. `onReadyRiseFromIsr()` from the application's
+  `HAL_GPIO_EXTI_Callback`. `wakeHigh`: ST drives WAKEUP low, Zephyr high.
+  No bus mutex and no data size switch, so SPI3 can't yet be shared with the
+  SPIRIT1 (8-bit). `Stm32EsWifiSpiBus_test` (77 checks; 9 deliberate breaks
+  caught): the real source and callbacks over a stand-in HAL
+  (`ism43362/test/stub_hal/main.h`, the L4 HAL's signatures; the completion
+  callback may start the next transfer, as ST's SPI_CloseRxTx_ISR sets the
+  state READY first) and a wire that carries the words to `SimIsm43362`,
+  with `eswifi::Ism43362` on top.
+- `examples/b_l475e_iot01a_bringup` (CMake, FreeRTOS + CMSIS-RTOS2,
+  `README.md`): 80 MHz MSI+PLL trimmed by the LSE, HAL tick on TIM6, log on
+  USART1 (PB6/PB7, the ST-LINK VCP), SPI3 at /8 (10 MHz, ST's; Zephyr uses
+  2 MHz) or `-DWIFI_SPI_PRESCALER`, EXTI1 for READY, the SPIRIT1 shut down
+  and the SPBTLE-RF held in reset, both deselected. `xWifi` over
+  `eswifi::Ism43362` (`ntpIntervalMs` 0: the module gives no time), the
+  L432 bring-up's `services.cpp` by path (its `Core/Inc` after this one's,
+  so this project's main.h, config.h, log.h and FreeRTOSConfig.h win), echo
+  on port 7 to 3 clients. The STM32CubeL4 package's FreeRTOS is 10.3.1, whose
+  `cmsis_os2.h` sits in `CMSIS_RTOS_V2/`; ST's newer stm32_mw_freertos
+  (10.6.2) wants CMSIS's (`-DCMSIS_RTOS2_INCLUDE_DIR`; itransport's
+  `hw/esp32/inc` copy, V2.1.3, works); 11.3.1 wants CMSIS 6's (its cmsis_os2.c
+  uses `osThreadPrivileged`). Built with xPack GCC 14 against ST's
+  stm32l4xx_hal_driver, cmsis_device_l4 and 10.3.1 or 10.6.2: 38 KB flash,
+  58.8 KB RAM (48 KB heap), no warnings but services.cpp's on 10.3.1.
+  Not run on the board.
 
 ## Debugging on hardware
 
@@ -1690,8 +1726,9 @@ cmake -S iWeather -B build -DSENSOR_FW_BUILD_TESTS=ON \
       [-DLITTLEFS_DIR=<littlefs v2.9.3>]                          # rain and wind tests (wind uses itransport's headers)
 ```
 
-Last known results: iNetTransport 42 with ISM43362_REF_DIR and no other
-dirs (2026-12-06, Ism43362_test and Ism43362Ref_test new). isensor 47 with HTS221_REF_DIR (2026-12-06, hts221_test and
+Last known results: iNetTransport 43 with ISM43362_REF_DIR and no other
+dirs (2026-12-06, Stm32EsWifiSpiBus_test new; Ism43362_test and
+Ism43362Ref_test new before it). isensor 47 with HTS221_REF_DIR (2026-12-06, hts221_test and
 hts221_ref_test new; hts221's at levels 0 and 3). iRadio 34 (2026-12-06, levels 0 and 3, with
 SPIRIT1_REF_DIR: spirit1_ref_test; davis_iss_test, spirit1_test and
 davis_iss_e2e_test new, itransport's tests now 16 of them). iWeather 5 (rain_core_test, rain_log_test,
@@ -1967,6 +2004,8 @@ which records the commit in `SOURCE.txt`; fix bugs here, then sync.
 52. The ISM43362 Wi-Fi driver (`iNetTransport/ism43362`) for the
     B-L475E-IOT01A, on a simulated module that ST's own es_wifi.c also runs
     against.
+53. The B-L475E-IOT01A Wi-Fi bring-up: `Stm32EsWifiSpiBus` (the module's
+    SPI3 side) and FreeRTOS firmware that joins and serves echo.
 
 ## Open items
 
@@ -2150,8 +2189,10 @@ which records the commit in `SOURCE.txt`; fix bugs here, then sync.
   target (general knowledge). Not written: the photoeye application
   (teach-in, thresholds, the web/PLC tags), several sensors on one bus
   (XSHUT and address change), the VL53L5CX/L7CX/L8 multizone parts.
-- ISM43362: not run on a module; no bring-up firmware or STM32 bus yet;
-  no UDP, TLS (the module's own), AP mode, scanning, static addresses or
+- ISM43362: not run on a module; the bring-up firmware and
+  `Stm32EsWifiSpiBus` are written and built, not run (WAKEUP's level and
+  how fast READY falls after the last word are unknown); SPI3 not shared
+  with the SPIRIT1 yet; no UDP, TLS (the module's own), AP mode, scanning, static addresses or
   SNTP. See its section for what's unverified.
 - `iTransport/itransport/REMOVED.txt` is left over from the zip import;
   the files it names are already gone.

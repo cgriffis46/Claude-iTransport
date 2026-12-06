@@ -1,0 +1,55 @@
+/*
+ * main.h — pins and handles of the B-L475E-IOT01A Wi-Fi bring-up. The
+ * transports include "main.h" for the HAL, as in a CubeMX project.
+ *
+ * Pins from ST's es_wifi_io.c and BSP (STM32CubeL4, B-L475E-IOT01A), and
+ * Zephyr's disco_l475_iot1 devicetree; not checked against the board's
+ * schematic:
+ *
+ *   ISM43362 Wi-Fi (SPI3, AF6)          also on SPI3, held quiet here
+ *     SCK   PC10   MISO PC11 (pull-up)    SPSGRF (SPIRIT1)  CS PB5 high, SDN PB15 high (shut down)
+ *     MOSI  PC12                          SPBTLE-RF         CS PD13 high, RESET PA8 low (held in reset)
+ *     CS    PE0    (low to talk)
+ *     RSTN  PE8    (low: reset)         Log: USART1 PB6 TX / PB7 RX, the ST-LINK
+ *     WAKEUP PB13                            virtual COM port, 115200 8N1
+ *     READY PE1    (CMD/DATA READY,     LED2: PB14
+ *                   EXTI1 rising)
+ */
+#ifndef MAIN_H
+#define MAIN_H
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#include "stm32l4xx_hal.h"
+
+#define WIFI_CS_Pin          GPIO_PIN_0
+#define WIFI_CS_GPIO_Port    GPIOE
+#define WIFI_RST_Pin         GPIO_PIN_8
+#define WIFI_RST_GPIO_Port   GPIOE
+#define WIFI_WAKE_Pin        GPIO_PIN_13
+#define WIFI_WAKE_GPIO_Port  GPIOB
+#define WIFI_READY_Pin       GPIO_PIN_1
+#define WIFI_READY_GPIO_Port GPIOE
+#define SPIRIT_CS_Pin        GPIO_PIN_5
+#define SPIRIT_CS_GPIO_Port  GPIOB
+#define SPIRIT_SDN_Pin       GPIO_PIN_15
+#define SPIRIT_SDN_GPIO_Port GPIOB
+#define BLE_CS_Pin           GPIO_PIN_13
+#define BLE_CS_GPIO_Port     GPIOD
+#define BLE_RST_Pin          GPIO_PIN_8
+#define BLE_RST_GPIO_Port    GPIOA
+#define LED_Pin              GPIO_PIN_14
+#define LED_GPIO_Port        GPIOB
+
+extern SPI_HandleTypeDef  hspi3;    /* ISM43362, 16-bit words */
+extern UART_HandleTypeDef huart1;   /* log */
+
+void Error_Handler(void);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* MAIN_H */

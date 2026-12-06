@@ -1,0 +1,249 @@
+/*
+ * board.cpp — clocks, pins and peripherals of the B-L475E-IOT01A for the
+ * Wi-Fi bring-up: what CubeMX would generate, written out so the firmware
+ * needs no CubeMX project. See main.h for the pin map. SPI3's settings and
+ * the module's pins are ST's es_wifi_io.c's (SPI_WIFI_MspInit, SPI_WIFI_Init).
+ */
+
+#include "main.h"
+#include "board.h"
+#include "config.h"
+
+SPI_HandleTypeDef  hspi3;
+UART_HandleTypeDef huart1;
+
+static int s_lseOk = 0;
+static uint32_t s_resetFlags = 0;
+
+// Interrupts that call FreeRTOS: numerically at or above
+// configLIBRARY_MAX_SYSCALL_INTERRUPT_PRIORITY (5).
+static const uint32_t kIrqPriority = 6;
+
+// A HAL call failed during start-up, before the log is up.
+extern "C" void Error_Handler(void) {
+	__disable_irq();
+	for (;;) {
+		HAL_GPIO_TogglePin(LED_GPIO_Port, LED_Pin);
+		for (volatile uint32_t i = 0; i < 400000; ++i) {}
+	}
+}
+
+// ---- HAL time base on TIM6, leaving SysTick to FreeRTOS ----
+
+extern "C" HAL_StatusTypeDef HAL_InitTick(uint32_t TickPriority) {
+	__HAL_RCC_TIM6_CLK_ENABLE();
+	// TIM6 is on APB1; with the APB1 prescaler at 1 it counts at PCLK1.
+	const uint32_t clk = HAL_RCC_GetPCLK1Freq();
+	TIM6->CR1 = 0;
+	TIM6->PSC = clk / 1000000U - 1U;   // 1 MHz
+	TIM6->ARR = 1000U - 1U;            // 1 kHz
+	TIM6->EGR = TIM_EGR_UG;
+	TIM6->SR = 0;
+	TIM6->DIER = TIM_DIER_UIE;
+	TIM6->CR1 = TIM_CR1_CEN;
+	HAL_NVIC_SetPriority(TIM6_DAC_IRQn, TickPriority, 0);
+	HAL_NVIC_EnableIRQ(TIM6_DAC_IRQn);
+	uwTickPrio = TickPriority;
+	return HAL_OK;
+}
+
+extern "C" void HAL_SuspendTick(void) { TIM6->DIER &= ~TIM_DIER_UIE; }
+extern "C" void HAL_ResumeTick(void) { TIM6->DIER |= TIM_DIER_UIE; }
+
+extern "C" void TIM6_DAC_IRQHandler(void) {
+	if (TIM6->SR & TIM_SR_UIF) {
+		TIM6->SR = 0;
+		HAL_IncTick();
+	}
+}
+
+// ---- clocks ----
+
+void board_clock_init(void) {
+	s_resetFlags = RCC->CSR;
+	__HAL_RCC_CLEAR_RESET_FLAGS();
+
+	__HAL_RCC_PWR_CLK_ENABLE();
+	if (HAL_PWREx_ControlVoltageScaling(PWR_REGULATOR_VOLTAGE_SCALE1) != HAL_OK) Error_Handler();
+
+	// The LSE (the board's 32.768 kHz crystal) trims the MSI to crystal accuracy. If it
+	// doesn't start, the factory-trimmed MSI (about 1 %) still does.
+	HAL_PWR_EnableBkUpAccess();
+	__HAL_RCC_LSEDRIVE_CONFIG(RCC_LSEDRIVE_LOW);
+	RCC_OscInitTypeDef lse = {};
+	lse.OscillatorType = RCC_OSCILLATORTYPE_LSE;
+	lse.LSEState = RCC_LSE_ON;
+	lse.PLL.PLLState = RCC_PLL_NONE;
+	s_lseOk = HAL_RCC_OscConfig(&lse) == HAL_OK;
+
+	// MSI 4 MHz -> PLL x40 /2 -> 80 MHz.
+	RCC_OscInitTypeDef osc = {};
+	osc.OscillatorType = RCC_OSCILLATORTYPE_MSI;
+	osc.MSIState = RCC_MSI_ON;
+	osc.MSICalibrationValue = RCC_MSICALIBRATION_DEFAULT;
+	osc.MSIClockRange = RCC_MSIRANGE_6;
+	osc.PLL.PLLState = RCC_PLL_ON;
+	osc.PLL.PLLSource = RCC_PLLSOURCE_MSI;
+	osc.PLL.PLLM = 1;
+	osc.PLL.PLLN = 40;
+	osc.PLL.PLLP = RCC_PLLP_DIV7;
+	osc.PLL.PLLQ = RCC_PLLQ_DIV2;
+	osc.PLL.PLLR = RCC_PLLR_DIV2;
+	if (HAL_RCC_OscConfig(&osc) != HAL_OK) Error_Handler();
+
+	RCC_ClkInitTypeDef clk = {};
+	clk.ClockType = RCC_CLOCKTYPE_HCLK | RCC_CLOCKTYPE_SYSCLK | RCC_CLOCKTYPE_PCLK1 | RCC_CLOCKTYPE_PCLK2;
+	clk.SYSCLKSource = RCC_SYSCLKSOURCE_PLLCLK;
+	clk.AHBCLKDivider = RCC_SYSCLK_DIV1;
+	clk.APB1CLKDivider = RCC_HCLK_DIV1;
+	clk.APB2CLKDivider = RCC_HCLK_DIV1;
+	if (HAL_RCC_ClockConfig(&clk, FLASH_LATENCY_4) != HAL_OK) Error_Handler();
+
+	if (s_lseOk) HAL_RCCEx_EnableMSIPLLMode();
+}
+
+int board_lse_ok(void) { return s_lseOk; }
+
+const char *board_reset_cause(void) {
+	if (s_resetFlags & RCC_CSR_FWRSTF) return "firewall";
+	if (s_resetFlags & RCC_CSR_OBLRSTF) return "option bytes";
+	if (s_resetFlags & RCC_CSR_LPWRRSTF) return "low power";
+	if (s_resetFlags & RCC_CSR_WWDGRSTF) return "window watchdog";
+	if (s_resetFlags & RCC_CSR_IWDGRSTF) return "watchdog";
+	if (s_resetFlags & RCC_CSR_SFTRSTF) return "software";
+	if (s_resetFlags & RCC_CSR_BORRSTF) return "power on / brown-out";
+	if (s_resetFlags & RCC_CSR_PINRSTF) return "reset pin";
+	return "unknown";
+}
+
+// ---- peripherals ----
+
+static void gpio_init(void) {
+	__HAL_RCC_GPIOA_CLK_ENABLE();
+	__HAL_RCC_GPIOB_CLK_ENABLE();
+	__HAL_RCC_GPIOC_CLK_ENABLE();
+	__HAL_RCC_GPIOD_CLK_ENABLE();
+	__HAL_RCC_GPIOE_CLK_ENABLE();
+
+	// Outputs, their levels set first. The module held in reset until the
+	// driver lets it go; WAKEUP at its level; the other two SPI3 devices
+	// deselected (SPIRIT1 shut down, SPBTLE-RF held in reset) so neither
+	// drives MISO.
+	HAL_GPIO_WritePin(WIFI_CS_GPIO_Port, WIFI_CS_Pin, GPIO_PIN_SET);
+	HAL_GPIO_WritePin(WIFI_RST_GPIO_Port, WIFI_RST_Pin, GPIO_PIN_RESET);
+	HAL_GPIO_WritePin(WIFI_WAKE_GPIO_Port, WIFI_WAKE_Pin, WIFI_WAKE_HIGH ? GPIO_PIN_SET : GPIO_PIN_RESET);
+	HAL_GPIO_WritePin(SPIRIT_CS_GPIO_Port, SPIRIT_CS_Pin, GPIO_PIN_SET);
+	HAL_GPIO_WritePin(SPIRIT_SDN_GPIO_Port, SPIRIT_SDN_Pin, GPIO_PIN_SET);
+	HAL_GPIO_WritePin(BLE_CS_GPIO_Port, BLE_CS_Pin, GPIO_PIN_SET);
+	HAL_GPIO_WritePin(BLE_RST_GPIO_Port, BLE_RST_Pin, GPIO_PIN_RESET);
+	HAL_GPIO_WritePin(LED_GPIO_Port, LED_Pin, GPIO_PIN_RESET);
+
+	GPIO_InitTypeDef g = {};
+	g.Mode = GPIO_MODE_OUTPUT_PP;
+	g.Pull = GPIO_NOPULL;
+	g.Speed = GPIO_SPEED_FREQ_MEDIUM;   // ST: medium for NSS
+	g.Pin = WIFI_CS_Pin;
+	HAL_GPIO_Init(WIFI_CS_GPIO_Port, &g);
+	g.Speed = GPIO_SPEED_FREQ_LOW;
+	g.Pin = WIFI_RST_Pin;
+	HAL_GPIO_Init(WIFI_RST_GPIO_Port, &g);
+	g.Pin = WIFI_WAKE_Pin | SPIRIT_CS_Pin | SPIRIT_SDN_Pin | LED_Pin;   // all on GPIOB
+	HAL_GPIO_Init(GPIOB, &g);
+	g.Pin = BLE_CS_Pin;
+	HAL_GPIO_Init(BLE_CS_GPIO_Port, &g);
+	g.Pin = BLE_RST_Pin;
+	HAL_GPIO_Init(BLE_RST_GPIO_Port, &g);
+
+	// CMD/DATA READY: the module drives it; each rise is an interrupt.
+	g.Mode = GPIO_MODE_IT_RISING;
+	g.Pull = GPIO_NOPULL;
+	g.Pin = WIFI_READY_Pin;
+	HAL_GPIO_Init(WIFI_READY_GPIO_Port, &g);
+	HAL_NVIC_SetPriority(EXTI1_IRQn, kIrqPriority, 0);
+	HAL_NVIC_EnableIRQ(EXTI1_IRQn);
+}
+
+static void spi3_init(void) {
+	hspi3.Instance = SPI3;
+	hspi3.Init.Mode = SPI_MODE_MASTER;
+	hspi3.Init.Direction = SPI_DIRECTION_2LINES;
+	hspi3.Init.DataSize = SPI_DATASIZE_16BIT;
+	hspi3.Init.CLKPolarity = SPI_POLARITY_LOW;
+	hspi3.Init.CLKPhase = SPI_PHASE_1EDGE;
+	hspi3.Init.NSS = SPI_NSS_SOFT;
+	hspi3.Init.BaudRatePrescaler = WIFI_SPI_PRESCALER;
+	hspi3.Init.FirstBit = SPI_FIRSTBIT_MSB;
+	hspi3.Init.TIMode = SPI_TIMODE_DISABLE;
+	hspi3.Init.CRCCalculation = SPI_CRCCALCULATION_DISABLE;
+	hspi3.Init.CRCPolynomial = 7;
+	hspi3.Init.CRCLength = SPI_CRC_LENGTH_DATASIZE;
+	hspi3.Init.NSSPMode = SPI_NSS_PULSE_DISABLE;
+	if (HAL_SPI_Init(&hspi3) != HAL_OK) Error_Handler();
+}
+
+uint32_t board_spi_hz(void) {
+	const uint32_t shift = (hspi3.Init.BaudRatePrescaler >> SPI_CR1_BR_Pos) + 1U; // /2 .. /256
+	return HAL_RCC_GetPCLK1Freq() >> shift;   // SPI3 is on APB1
+}
+
+static void uart1_init(void) {
+	huart1.Instance = USART1;
+	huart1.Init.BaudRate = 115200;
+	huart1.Init.WordLength = UART_WORDLENGTH_8B;
+	huart1.Init.StopBits = UART_STOPBITS_1;
+	huart1.Init.Parity = UART_PARITY_NONE;
+	huart1.Init.Mode = UART_MODE_TX_RX;
+	huart1.Init.HwFlowCtl = UART_HWCONTROL_NONE;
+	huart1.Init.OverSampling = UART_OVERSAMPLING_16;
+	huart1.Init.OneBitSampling = UART_ONE_BIT_SAMPLE_DISABLE;
+	huart1.AdvancedInit.AdvFeatureInit = UART_ADVFEATURE_NO_INIT;
+	if (HAL_UART_Init(&huart1) != HAL_OK) Error_Handler();
+}
+
+void board_init(void) {
+	gpio_init();
+	spi3_init();
+	uart1_init();
+}
+
+// ---- MSP: pins, clocks and NVIC behind each HAL_xxx_Init ----
+
+extern "C" void HAL_MspInit(void) {
+	__HAL_RCC_SYSCFG_CLK_ENABLE();
+	__HAL_RCC_PWR_CLK_ENABLE();
+	HAL_NVIC_SetPriority(PendSV_IRQn, 15, 0);
+}
+
+extern "C" void HAL_SPI_MspInit(SPI_HandleTypeDef *h) {
+	if (h->Instance != SPI3) return;
+	__HAL_RCC_SPI3_CLK_ENABLE();
+	GPIO_InitTypeDef g = {};
+	g.Mode = GPIO_MODE_AF_PP;
+	g.Pull = GPIO_NOPULL;
+	g.Speed = GPIO_SPEED_FREQ_MEDIUM;
+	g.Alternate = GPIO_AF6_SPI3;
+	g.Pin = GPIO_PIN_10 | GPIO_PIN_12;   // SCK, MOSI
+	HAL_GPIO_Init(GPIOC, &g);
+	g.Pull = GPIO_PULLUP;                // MISO, pulled up as ST does
+	g.Pin = GPIO_PIN_11;
+	HAL_GPIO_Init(GPIOC, &g);
+	HAL_NVIC_SetPriority(SPI3_IRQn, kIrqPriority, 0);
+	HAL_NVIC_EnableIRQ(SPI3_IRQn);
+}
+
+extern "C" void HAL_UART_MspInit(UART_HandleTypeDef *h) {
+	if (h->Instance != USART1) return;   // ST-LINK virtual COM port
+	__HAL_RCC_USART1_CLK_ENABLE();
+	GPIO_InitTypeDef g = {};
+	g.Mode = GPIO_MODE_AF_PP;
+	g.Pull = GPIO_PULLUP;
+	g.Speed = GPIO_SPEED_FREQ_VERY_HIGH;
+	g.Alternate = GPIO_AF7_USART1;
+	g.Pin = GPIO_PIN_6 | GPIO_PIN_7;
+	HAL_GPIO_Init(GPIOB, &g);
+}
+
+// ---- interrupt handlers ----
+
+extern "C" void SPI3_IRQHandler(void) { HAL_SPI_IRQHandler(&hspi3); }
+extern "C" void EXTI1_IRQHandler(void) { HAL_GPIO_EXTI_IRQHandler(WIFI_READY_Pin); }

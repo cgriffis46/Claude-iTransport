@@ -7,6 +7,40 @@ pull request, newest first.
 
 ## Unreleased
 
+### 2026-12-06
+
+#### Added
+- A simulated Davis ISS: `DavisIss` (`iRadio/davis`) builds what a Vantage
+  Pro2 ISS sends: the 20-packet VP2 sequence, the "no sensor" values, the
+  gust packet, the CRC, the hop order and the on-air frame. The facts come
+  from DeKay's notes and VPTools' AnemometerTX; no code was taken.
+  `DavisIssSender<TRadio>` sends those packets at the station's interval
+  from a free-running clock. It loads each packet ahead and fires it on
+  time. One missed by half an interval is skipped, and the station hops on.
+  Tested by `davis_iss_test`.
+- `spirit1<TTransport>` (`iRadio/spirit1`): ST's SPIRIT1 (the SPSGRF
+  module) as a packet transmitter over an `iBlockTransport`. It starts up,
+  sets the radio and packet format, and runs ST's VCO calibration on each
+  frequency change. `load()` does the slow work ahead, and `fire()` is one
+  TX strobe. It reads the TX IRQs on GPIO3 or polls them, with timeouts
+  and restarts. `Spirit1Regs.h` holds ST's register arithmetic.
+  - `spirit1_test` (340 checks) runs it on a simulated chip
+    (`test/sim/SimSpirit1.h`).
+  - With `SPIRIT1_REF_DIR`, `spirit1_ref_test` runs ST's own `spsgrf.c`
+    (STM32CubeL4's B-L475E-IOT01A SubGhz example) on the same simulated
+    chip. In 1000 random set-ups, the registers are the same as ST's.
+    Every calculation matches ST's on 200000 inputs, except where ST's
+    data-rate mantissa wraps (`spirit1` picks the nearer rate).
+- `davis_iss_e2e_test` (55): `DavisIssSender` and `spirit1` on a simulated
+  SPIRIT1, through a simulated air, to `davis_rfm69` on a simulated RFM69.
+  Stations 1 and 6 are found and every packet is heard over 10 minutes,
+  with the right weather. It recovers after a radio fault and refuses a
+  25 kHz deviation.
+- `iRadio/examples/stm32/l475_davis_iss`: bare-metal firmware for the
+  B-L475E-IOT01A that sends as a Davis ISS, timed by the RTC on the LSE,
+  with made-up weather and a log on the ST-LINK's COM port. Built with
+  GCC 14 against STM32CubeL4 (28 KB). Not run on the board.
+
 ### 2026-11-07
 
 #### Added

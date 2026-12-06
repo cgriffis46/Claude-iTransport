@@ -70,7 +70,9 @@ iRadio/                  radios: the Davis ISS receiver on an RFM69 or an
                          buffer); the
                          RFM95 (SX1276) and SX1262 (SX126x) LoRa radios;
                          a LoRaWAN Class A MAC; a MeshCore node; examples
-                         for the RAK4631 (Zephyr) and RAK11310 (Pico SDK)
+                         for the RAK4631 (Zephyr) and RAK11310 (Pico SDK);
+                         a simulated Davis ISS on a SPIRIT1 (the
+                         B-L475E-IOT01A's SPSGRF), with its firmware
 iCan/                    CAN: the iCan interface, the MCP2515 over SPI and
                          an STM32's own bxCAN through ST's HAL
 iWeather/                a weather station's own logic: rain/ (the tipping-
@@ -878,6 +880,65 @@ GNSS receivers on a UART (`iTransport`): `nmea/` holds what they share,
   `osKernelGetTickFreq()`): Zephyr's CMSIS-RTOS2 counts in its own ticks
   (32768 a second on the nRF52), where 1 "ms" would round to no wait.
   On Zephyr, nowMs is `k_uptime_get_32()`, not `osKernelGetTickCount()`.
+- A simulated Davis ISS (the owner's request, 2026-12-06: a B-L475E-IOT01A
+  as an ISS for a Davis console, synthetic data first, the .bin dragged onto
+  the ST-LINK drive). `davis/DavisIss` (in `davis_protocol`): the VP2's 20
+  packet type sequence, "no sensor" values, wind bits, gusts (max over 10
+  periods), rain rate forms, `encodeVp2()`, `IssTransmitter` (sequence and
+  hops), `buildAirFrame(raw, leadBits)` (bits reversed, '1' lead, 0xAA,
+  0xCB89, the packet, a trailer). Facts from DeKay's notes and VPTools'
+  AnemometerTX (CC-BY-SA: facts only, no code). `davis_iss_test`.
+  `davis/inc/DavisIssSender.h` (`IssSender<TRadio>`): the schedule on an
+  iClock-like counter, each packet loaded `loadLeadMs` (20) ahead and fired
+  on its time (times add the interval, not the moment sent), skipped at
+  half an interval late (the station hops on); the interval is computed in
+  `begin()`, from the transmitter's ID (begin the transmitter first).
+- `spirit1/` (header only, `spirit1`): `spirit1<TTransport>`, the ST SPIRIT1
+  as a transmitter over an `iBlockTransport` (headers 0x00 write, 0x01 read,
+  0x80 command; the two status bytes are MC_STATE1/0). An op queue (36:
+  write, read, command, RMW with an optional value from a member, MC_STATE
+  wait; overflowing it is a fault) on `SensorStateMachine`. Startup, as
+  ST's B-L475E-IOT01A SubGhz example and `spsgrf.c`: SDN (or SRES), READY,
+  DEVICE_INFO (00 00 / FF FF: no chip), SpiritRadioInit()'s order, the PA,
+  PktBasicInit (fixed length, no CRC/whitening/FEC), GPIO3 nIRQ, mask
+  TX_DATA_SENT|TX_FIFO_ERROR. ST's VCO workaround on every frequency change
+  (with a 50 MHz crystal through the reference divider and back, so
+  `actualHz()` can be a 64 Hz step off); the first TX gets
+  SpiritManagementWaCmdStrobeTx(). `load()` (frequency, FIFO) leaves READY
+  with the packet in; `fire()` is the TX strobe; IRQ status polled every
+  `pollMs` or on `onIrq()`, air time + 50 ms timeout. `Spirit1Regs.h`:
+  ST's arithmetic (synth word exact in integers, data rate, deviation in
+  float as ST, channel filter table, IF offsets, PA curve, WCP). Two bugs
+  in ST's code not copied: SearchChannelBwME reads past its 90 entry table;
+  SearchDatarateME's mantissa wraps (256 stored as 0, halving the rate; or
+  254 at an exponent's bottom where 0 is exact): spirit1 takes the nearer.
+  `spirit1_test` (340) on `test/sim/SimSpirit1.h` (registers with made-up
+  reset values, states settling after reads, VCO calibration words, the
+  FIFO, packets with frequency, rate, deviation and sync; faults);
+  `spirit1_ref_test` (`-DSPIRIT1_REF_DIR=<SubGhz/Common>`, `test/ref/spirit1`
+  stands in for ST's device header): ST's functions against Spirit1Regs.h on
+  200000 inputs, and ST's flow and the driver on the same simulated chip in
+  1000 random set-ups (5 crystals), registers 0x00-0xEF and every packet the
+  same (two hops in 6000 a 64 Hz step apart: ST's double rounding in the
+  divider round trip). From ST's library, not the datasheet (not read).
+- `davis_iss_e2e_test` (55): IssSender -> spirit1 -> SimSpirit1 -> an air
+  that demodulates the bits (16 preamble bits, then CB89; channel within
+  2 kHz, 19.2 kb/s +-1 %, deviation 8-12 kHz) -> SimRfm69 -> davis_rfm69.
+  Stations 1 and 6 found in about 90 s, every packet heard for 10 minutes,
+  the weather right; recovery after a radio fault; 25 kHz deviation not
+  heard. A run with the wrong interval (station 6 at station 1's rate) was
+  also heard with nothing missed: davis_rfm69 is lenient about intervals.
+- `examples/stm32/l475_davis_iss` (CMake, bare metal, `README.md`): the
+  B-L475E-IOT01A as ISS transmitter ID `ISS_TX_ID` (1). SPI3 5 MHz mode 0,
+  CS PB5, SDN PB15, GPIO3 PE5 (ST's spsgrf_io.h), USART1 PB6/PB7 115200 (the
+  ST-LINK VCP, ST's BSP), LED2 PB14. 80 MHz MSI+PLL trimmed by the LSE; the
+  RTC on the LSE at 16384 ticks/s (`Stm32RtcClock`; LSI fallback logged);
+  one loop: radio, sender, log ring by UART interrupt, IWDG (4 s), WFI
+  while the radio waits. Its own `L475SpiBlockTransport` (SpiBlockTransport
+  with `Stm32HalSpiBlockTransport`'s HAL calls, no RTOS) and
+  `Stm32SpiItCallbacks.cpp`. Built with xPack GCC 14 against ST's
+  stm32l4xx_hal_driver, cmsis_device_l4 (startup and system file) and
+  CMSIS: 27.8 KB flash, 9.3 KB RAM, no warnings. Not run on the board.
 - `test/sim/SimAir.h`: the air and a `Radio` base any simulated chip
   derives from (frequency within BW/8, SF, BW, LDRO, two-byte sync word
   and I/Q must match). `test/sim/SimSX126x.h`: an SX1262 as an SPI slave
@@ -1522,7 +1583,9 @@ cmake -S iWeather -B build -DSENSOR_FW_BUILD_TESTS=ON \
       [-DLITTLEFS_DIR=<littlefs v2.9.3>]                          # rain and wind tests (wind uses itransport's headers)
 ```
 
-Last known results: iWeather 5 (rain_core_test, rain_log_test,
+Last known results: iRadio 34 (2026-12-06, levels 0 and 3, with
+SPIRIT1_REF_DIR: spirit1_ref_test; davis_iss_test, spirit1_test and
+davis_iss_e2e_test new, itransport's tests now 16 of them). iWeather 5 (rain_core_test, rain_log_test,
 rain_accumulator_test, wind_test, xrain_logger_test; 6 with LITTLEFS_DIR:
 rain_log_lfs_test, not given on 2026-11-03), iTransport 16 with
 modbus_rtu_master_test, isensor 42 (2026-11-03, level 0). isensor 44 with
@@ -1785,6 +1848,10 @@ which records the commit in `SOURCE.txt`; fix bugs here, then sync.
     `vl53l0x` (checked against Pololu's library), each on a simulated chip.
 49. The VL53L8CX multizone sensor on SPI (`vl53l8cx`), for the photoeye's
     zone grid, checked against ST's ULD run on the same simulated chip.
+50. A simulated Davis ISS on the B-L475E-IOT01A's SPIRIT1: `DavisIss`,
+    `IssSender`, the `spirit1` driver (checked against ST's own library on
+    the same simulated chip), an end-to-end test to `davis_rfm69`, and
+    bare-metal firmware (`iRadio/examples/stm32/l475_davis_iss`).
 
 ## Open items
 
@@ -1857,6 +1924,12 @@ which records the commit in `SOURCE.txt`; fix bugs here, then sync.
   HD44780 (custom characters) can draw; no Wi-Fi network list screen
   (no driver scans yet).
 - `iRadio`: not run against an RFM69 or an ISS.
+- The simulated ISS (`spirit1`, `l475_davis_iss`): not run on the board,
+  never heard by a console. Not checked: whether a console takes the
+  packets and framing (DeKay/VPTools), the SPSGRF crystal's error (20 ppm
+  is 18 kHz), the SPIRIT1 datasheet (ST's library is the reference), the
+  board's schematic (pins from ST's example and BSP). Only transmit; no
+  RX, CSMA, low power or other sensors' packet sequences (VP2 ISS only).
 - `davis_sx1276`: not run against an RFM95 or an ISS; FSK values from
   LoRaMac-node, not Semtech's datasheet. Not checked: the AFC sign
   against the RFM69's FEI, RegOpMode's reset value, the preamble detector

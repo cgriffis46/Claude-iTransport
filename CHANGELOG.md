@@ -18,7 +18,7 @@ pull request, newest first.
   the air time's timeout (air time + 50 ms), so a real underrun is caught
   about 50 ms later than before. `SimSpirit1::fifoErrorLeadUs` raises the
   flag first (a guess at the board's order) and `spirit1_test` (373 checks)
-  covers it: the old driver fails 12 of them. Not run on the board yet.
+  covers it: the old driver fails 12 of them. Not run on the board yet. ([#79](https://github.com/cgriffis46/Claude-iTransport/pull/79))
 
 #### Added
 - `eswifi::Ism43362` (`iNetTransport/ism43362`): the Inventek ISM43362
@@ -44,7 +44,7 @@ pull request, newest first.
   - With `-DISM43362_REF_DIR=<STM32CubeL4>/Projects/B-L475E-IOT01A/Applications/WiFi/Common`,
     `Ism43362Ref_test` (35) runs ST's es_wifi.c against the same simulator.
     It showed that an R0 answer for a closed connection must be at least 8
-    bytes after its "\r\n" for ST to see the closure.
+    bytes after its "\r\n" for ST to see the closure. ([#79](https://github.com/cgriffis46/Claude-iTransport/pull/79))
 - `hts221<TTransport>` (`isensor/hts221`), with `xhts221`: ST's HTS221
   humidity and temperature sensor on I2C (0x5F), a `Thermometer` and
   `Hygrometer`. It checks WHO_AM_I (0xBC), reads the calibration, and writes

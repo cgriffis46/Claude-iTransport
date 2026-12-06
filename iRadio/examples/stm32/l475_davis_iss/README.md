@@ -64,7 +64,9 @@ Until it has a reading, or while it has failed, the packets say "no sensor"
 and the console shows dashes. The log has a line `HTS221: ... C = ... F, ... %
 RH sent` every minute. The sensor sits on the board a few cm from the MCU and
 the radio, so it reads the board's air: expect it a little warm, and the
-humidity a little low, against a thermometer in the room.
+humidity a little low, against a thermometer in the room. On the first run
+it read 83.5 F and 24.8 % while the console read 81 F and 27 % indoors. That
+is the same dew point: about 2.5 F of the board's own heat.
 
 The rest is made up (`synthetic()` in `Core/Src/main.cpp`): wind 2 to 18 mph
 turning a degree every 10 s, a rain tip (0.01") every 3 minutes, UV 3.2,
@@ -87,8 +89,6 @@ A watchdog of about 4 s is fed by the loop.
 
 ## Not verified
 
-- The HTS221 on this board: the driver is checked against ST's own driver
-  on a simulated chip, not yet run here.
 - A VP2 console; a Vue console has heard it (wind, rain, temperature, humidity right).
 - Whether a console accepts the packets as they are made. The packet
   layout, sequence and framing are from DeKay's notes and VPTools

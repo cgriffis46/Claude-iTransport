@@ -25,8 +25,8 @@
  * The log (115200 8N1 on the ST-LINK's virtual COM port): the radio's
  * part number at start, a line per packet, stats every minute.
  *
- * Run on the board with a Vantage Vue console (2026-12-06), before the
- * HTS221 was added (that part not run yet); built here with GCC 14 (xPack) against
+ * Run on the board with a Vantage Vue console (2026-12-06), the HTS221's
+ * temperature and humidity shown as sent; built here with GCC 14 (xPack) against
  * STM32CubeL4's HAL and CMSIS. The pins are ST's SubGhz example's and
  * BSP's (main.h).
  */

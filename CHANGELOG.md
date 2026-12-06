@@ -22,12 +22,15 @@ pull request, newest first.
   simulated chip, over a bare transport and the real I2CTransport) and, with
   `-DHTS221_REF_DIR`, `hts221_ref_test`, which runs ST's driver against the
   same simulated chip: 3000 random chips, readings bit for bit and every
-  register the same. 10 deliberate breaks were caught. Not run on a chip.
+  register the same. 10 deliberate breaks were caught. Run on the
+  B-L475E-IOT01A (see below).
 - `l475_davis_iss` sends the board's own HTS221 (I2C2, PB10/PB11, ST's BSP
   settings) as the ISS temperature and humidity. With no reading, or after a
   failure, it sends "no sensor". The log gives the reading every minute.
   Wind, rain, UV and solar are still made up. Built with no warnings (37 KB
-  flash); not run on the board yet.
+  flash). On the board, the Vue console showed 83 F / 25 % outside for
+  83.5 F / 24.8 % sent. The console's indoor sensor read 81 F / 27 %. That is
+  the same dew point: the sensor reads the board's warmth.
 
 #### Fixed
 - `DavisIss`: temperature and humidity packets now set byte 4 bit 3, "digital

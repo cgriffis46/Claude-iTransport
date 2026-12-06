@@ -887,7 +887,12 @@ GNSS receivers on a UART (`iTransport`): `nmea/` holds what they share,
   periods), rain rate forms, `encodeVp2()`, `IssTransmitter` (sequence and
   hops), `buildAirFrame(raw, leadBits)` (bits reversed, '1' lead, 0xAA,
   0xCB89, the packet, a trailer). Facts from DeKay's notes and VPTools'
-  AnemometerTX (CC-BY-SA: facts only, no code). `davis_iss_test`.
+  AnemometerTX (CC-BY-SA: facts only, no code). Temperature and humidity set
+  byte 4 bit 3 ("digital sensor", tenths; weewx-meteostick's meaning, from
+  memory): without it a Vantage Vue console read them as an analog sensor's
+  counts (164/134/116 F for 30/50/70 F; 96/89/83 % for 20/40/60 %).
+  On the board (2026-12-06) a Vue console decoded wind and rain right.
+  `davis_iss_test`.
   `davis/inc/DavisIssSender.h` (`IssSender<TRadio>`): the schedule on an
   iClock-like counter, each packet loaded `loadLeadMs` (20) ahead and fired
   on its time (times add the interval, not the moment sent), skipped at

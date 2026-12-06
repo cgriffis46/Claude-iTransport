@@ -16,6 +16,10 @@
  *     word, the packet, a '1' trailer): kobuki's VPTools AnemometerTX,
  *     which a Davis Envoy received (its README). Facts only; no code
  *     taken (VPTools is CC-BY-SA).
+ *   - Temperature and humidity carry byte 4 bit 3, "digital sensor"
+ *     (the value in tenths); without it a console reads an analog
+ *     sensor's ADC count. weewx-meteostick's decoding, from memory; seen
+ *     on a Vantage Vue console, which showed 164 F for 30 F without it.
  *   - Rain rate: below 64 s between tips the "heavy" form (byte 4 bit 6
  *     clear, sixteenths of a second), else seconds. DeKay's notes as
  *     DavisProtocol::decode() reads them; not checked on a console.

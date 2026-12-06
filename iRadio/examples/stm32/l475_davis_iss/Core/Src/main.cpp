@@ -43,6 +43,9 @@
 #ifndef ISS_FIXED_WEATHER
 #define ISS_FIXED_WEATHER 0   /* 1: 50.0 F, 30 % RH, 10 mph from 90 degrees, always */
 #endif
+#ifndef ISS_SWEEP
+#define ISS_SWEEP 0   /* 1: 30/50/70/90 F with 20/40/60/80 % RH and 5/10/15/20 mph, 5 minutes each, repeated */
+#endif
 #if ISS_TX_ID < 1 || ISS_TX_ID > 8
 #error "ISS_TX_ID is 1..8"
 #endif
@@ -123,6 +126,8 @@ static int32_t triangle(uint32_t t, uint32_t period, int32_t lo, int32_t hi) {  
 	const int32_t span = hi - lo;
 	return p < half ? lo + (int32_t)((int64_t)span * p / half) : hi - (int32_t)((int64_t)span * (p - half) / half);
 }
+static constexpr uint32_t kSweepSteps = 4, kSweepSecs = 300;
+static inline uint32_t sweepStep(uint32_t s) { return (s / kSweepSecs) % kSweepSteps; }
 static IssSensors synthetic(uint32_t s) {
 	IssSensors x = issNoSensors();
 	x.anemometer = true;
@@ -141,6 +146,16 @@ static IssSensors synthetic(uint32_t s) {
 	x.tempF = 50.0f;
 	x.humidityPct = 30.0f;
 	x.windMph = 10;
+	x.windDirDeg = 90.0f;
+#endif
+#if ISS_SWEEP
+	// steps of 5 minutes, to read a console's scaling at several points
+	static const int16_t kT[kSweepSteps] = { 300, 500, 700, 900 };   // tenths of a degree F
+	static const int16_t kH[kSweepSteps] = { 200, 400, 600, 800 };   // tenths of a percent
+	const uint32_t i = sweepStep(s);
+	x.tempF = (float)kT[i] / 10.0f;
+	x.humidityPct = (float)kH[i] / 10.0f;
+	x.windMph = (uint8_t)(5u + 5u * i);
 	x.windDirDeg = 90.0f;
 #endif
 	return x;
@@ -191,7 +206,7 @@ int main() {
 	static IssSender<spirit1<L475SpiBlockTransport>> sender(radio, tx, clock.ticksPerSecond());
 
 	logLine("\r\nl475_davis_iss: Davis VP2 ISS, transmitter ID %d, US band,%s %lu ticks/s from the %s\r\n",
-		ISS_TX_ID, ISS_FIXED_WEATHER ? " fixed weather (50.0 F, 30 % RH, 10 mph from 90)," : "", (unsigned long)clock.ticksPerSecond(), g_lse ? "LSE crystal" : "LSI (NO LSE: timing is off by up to a few %)");
+		ISS_TX_ID, ISS_SWEEP ? " sweep (4 steps of 5 minutes)," : ISS_FIXED_WEATHER ? " fixed weather (50.0 F, 30 % RH, 10 mph from 90)," : "", (unsigned long)clock.ticksPerSecond(), g_lse ? "LSE crystal" : "LSI (NO LSE: timing is off by up to a few %)");
 
 	bool started = false, wasFailed = false;
 	uint32_t lastStats = 0, lastSent = 0;
@@ -214,6 +229,15 @@ int main() {
 				(unsigned long)radio.stats().faults);
 		}
 		if (started) {
+#if ISS_SWEEP
+			static uint32_t lastStep = 0xFFFFFFFFu;
+			if (sweepStep(ms / 1000u) != lastStep) {
+				lastStep = sweepStep(ms / 1000u);
+				const IssSensors x = synthetic(ms / 1000u);
+				logLine("%lu SWEEP step %lu of 4: sending %d.%d F, %d %% RH, %u mph for 5 minutes\r\n", (unsigned long)ms,
+					(unsigned long)(lastStep + 1), (int)x.tempF, (int)(x.tempF * 10.0f) % 10, (int)x.humidityPct, x.windMph);
+			}
+#endif
 			sender.setSensors(synthetic(ms / 1000u));
 			sender.poll(clock.now());
 		}

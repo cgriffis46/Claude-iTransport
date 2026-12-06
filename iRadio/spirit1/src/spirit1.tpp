@@ -430,6 +430,7 @@ void spirit1<TTransport>::main(uint32_t nowMs) {
 		} else if (_fireReq) {
 			_fireReq = false;
 			opsClear();
+			_fifoErrSeen = false;
 			cmd(kCmdTx);
 			runOps(spirit1_tx_wait, nowMs);
 		} else {
@@ -464,16 +465,23 @@ void spirit1<TTransport>::main(uint32_t nowMs) {
 		// TX_FIFO_ERROR as each packet ended (2026-12-06; the packets were
 		// heard whole by a Davis console). ST's example doesn't enable it.
 		if (_irq[3] & kIrq0TxDataSent) {
-			if (_irq[3] & kIrq0TxFifoError) ++_st.txFifoErrors;
+			if ((_irq[3] & kIrq0TxFifoError) || _fifoErrSeen) ++_st.txFifoErrors;
+			_fifoErrSeen = false;
 			++_st.sent;
 			_sent = true;
 			_sentMs = _firedMs;
 			waitState(kStateReady);   // back in READY by itself (fails otherwise)
 			runOps(spirit1_idle, nowMs);
-		} else if (_irq[3] & kIrq0TxFifoError) {   // and not sent: the FIFO ran short
-			DBG_FAULT("spirit1", "tx-fifo");
-			this->fail(nowMs);
 		} else {
+			// TX_FIFO_ERROR alone: the board's chip raised it before
+			// TX_DATA_SENT twice in 260 packets (2026-12-06), already back in
+			// READY, and nIRQ's edge had the status read in between. Keep
+			// waiting for TX_DATA_SENT; a FIFO that really ran short never
+			// sends it, and the air time's timeout fails the TX.
+			if (_irq[3] & kIrq0TxFifoError) {
+				if (!_fifoErrSeen) DBG_EVENT("spirit1", "tx-fifo-early");
+				_fifoErrSeen = true;
+			}
 			// enter() resets the state's time: keep the TX's start in _firedMs
 			this->enter(spirit1_tx_wait, nowMs);
 		}

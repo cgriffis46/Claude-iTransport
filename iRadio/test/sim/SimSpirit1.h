@@ -65,6 +65,10 @@ public:
 	bool     neverSent = false;  // TX never finishes
 	bool     stayTx = false;     // TX_DATA_SENT raised but the chip stays in TX
 	bool     fifoErrorAtEnd = false;   // TX_FIFO_ERROR with TX_DATA_SENT, as the B-L475E-IOT01A's chip seemed to (2026-12-06)
+	// TX_FIFO_ERROR this long before TX_DATA_SENT, the chip already READY:
+	// a guess at what the board showed twice in 260 packets (2026-12-06:
+	// IRQ_STATUS0 0x20 alone, MC_STATE READY, read on nIRQ's edge). 0: off.
+	uint32_t fifoErrorLeadUs = 0;
 	uint8_t  synthConfig1 = 0x5B;   // SYNTH_CONFIG1 after a reset: made up (bit 7, the reference divider, off)
 	uint16_t deviceInfo = 0x0130;   // DEVICE_INFO1/0 after a reset: made up (version 0x30 is ST's SPIRIT_VERSION_3_0 guess)
 
@@ -124,6 +128,11 @@ public:
 	// Time moves (us).
 	void step(uint64_t us) {
 		_nowUs += us;
+		if (_tx && fifoErrorLeadUs && !_leadDone && _nowUs + fifoErrorLeadUs >= _txEndUs) {
+			_leadDone = true;
+			_r[0xFD] |= spirit::kIrq0TxFifoError;
+			if (!stayTx) { _state = _next = spirit::kStateReady; }
+		}
 		if (_tx && !neverSent && _nowUs >= _txEndUs) endTx();
 	}
 	uint64_t nowUs() const { return _nowUs; }
@@ -291,6 +300,7 @@ private:
 		_state = _next = kStateTx;
 		_pendingReads = 0;
 		_tx = true;
+		_leadDone = false;
 		_txEndUs = _nowUs + p.airUs;
 		sent.push_back(p);
 		if (onTx) onTx(sent.back());
@@ -309,6 +319,7 @@ private:
 	uint8_t _state = 0, _next = 0, _pendingReads = 0;
 	bool _lockTx = false;
 	bool _tx = false;
+	bool _leadDone = false;
 	bool _sdn = false;
 	uint64_t _nowUs = 0, _txEndUs = 0;
 	uint8_t _hdr[2] = {0, 0};

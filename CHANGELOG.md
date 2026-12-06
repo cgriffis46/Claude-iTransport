@@ -43,7 +43,10 @@ pull request, newest first.
 - `l475_davis_iss`: `-DISS_FIXED_WEATHER=ON` sends fixed values (50.0 F,
   30 % RH, 10 mph from 90 degrees) to read a console's scaling. A Davis
   console has heard the board; it showed 124 F and 80 % RH for values that
-  were meant to be 60-76 F and 40-70 %. Not yet explained.
+  were meant to be 60-76 F and 40-70 %, and 134 F and 92 % for the fixed
+  50.0 F and 30 % (wind right at 10 mph): its readings fall as ours rise.
+  Not yet explained. `-DISS_SWEEP=ON` steps through 30/50/70/90 F, 20/40/60/80
+  % RH and 5/10/15/20 mph, 5 minutes each, to map it.
 
 ### 2026-11-07
 

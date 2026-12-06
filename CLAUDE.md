@@ -891,7 +891,8 @@ GNSS receivers on a UART (`iTransport`): `nmea/` holds what they share,
   byte 4 bit 3 ("digital sensor", tenths; weewx-meteostick's meaning, from
   memory): without it a Vantage Vue console read them as an analog sensor's
   counts (164/134/116 F for 30/50/70 F; 96/89/83 % for 20/40/60 %).
-  On the board (2026-12-06) a Vue console decoded wind and rain right.
+  On the board (2026-12-06) a Vue console decoded wind, rain and, with the
+  bit, temperature and humidity right (30 F, 20 % shown for 30 F, 20 % sent).
   `davis_iss_test`.
   `davis/inc/DavisIssSender.h` (`IssSender<TRadio>`): the schedule on an
   iClock-like counter, each packet loaded `loadLeadMs` (20) ahead and fired
@@ -1932,9 +1933,11 @@ which records the commit in `SOURCE.txt`; fix bugs here, then sync.
   HD44780 (custom characters) can draw; no Wi-Fi network list screen
   (no driver scans yet).
 - `iRadio`: not run against an RFM69 or an ISS.
-- The simulated ISS (`spirit1`, `l475_davis_iss`): not run on the board,
-  never heard by a console. Not checked: whether a console takes the
-  packets and framing (DeKay/VPTools), the SPSGRF crystal's error (20 ppm
+- The simulated ISS (`spirit1`, `l475_davis_iss`): run on the board
+  (2026-12-06) and heard by a Vantage Vue console: wind, rain, temperature
+  and humidity shown right; UV and solar not checked (a Vue has neither),
+  nor a VP2 console, nor the Vue ISS's own packet sequence (supercap and
+  solar panel voltages: we send the VP2's). Not checked: the SPSGRF crystal's error (20 ppm
   is 18 kHz), the SPIRIT1 datasheet (ST's library is the reference), the
   board's schematic (pins from ST's example and BSP). Only transmit; no
   RX, CSMA, low power or other sensors' packet sequences (VP2 ISS only).

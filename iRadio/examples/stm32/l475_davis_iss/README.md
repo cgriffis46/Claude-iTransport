@@ -12,8 +12,9 @@ IssTransmitter (iRadio/davis: packets, sequence, gusts, hops)
   -> spirit1<>  (iRadio/spirit1, SPI3)
 ```
 
-Bare metal, one loop, no RTOS. Status: built, **not yet run on the board or
-heard by a console**. The same chain is tested on the PC: `davis_iss_e2e_test`
+Bare metal, one loop, no RTOS. Status: run on the board and heard by a
+Vantage Vue console (2026-12-06): wind, rain, temperature and humidity shown
+as sent. The same chain is tested on the PC: `davis_iss_e2e_test`
 sends through a simulated SPIRIT1 to `davis_rfm69` on a simulated RFM69,
 which finds the station and hears every packet, decoded right.
 
@@ -78,7 +79,7 @@ A watchdog of about 4 s is fed by the loop.
 
 ## Not verified
 
-- Never run on the board, and no console has heard it.
+- A VP2 console; a Vue console has heard it (wind, rain, temperature, humidity right).
 - Whether a console accepts the packets as they are made. The packet
   layout, sequence and framing are from DeKay's notes and VPTools
   (`DavisIss.h` says which). The deviation of 9.9 kHz is what RFM69

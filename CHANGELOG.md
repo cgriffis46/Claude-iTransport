@@ -15,7 +15,8 @@ pull request, newest first.
   as an analog sensor's counts: 164/134/116 F for 30/50/70 F sent, 96/89/83 %
   for 20/40/60 %. The bit's meaning is weewx-meteostick's decoding, from
   memory (not read here). `DavisProtocol::decode()` reads temperature from
-  the top 12 bits only (the low nibble is flags). Not yet seen on the console.
+  the top 12 bits only (the low nibble is flags). Seen on the Vue console:
+  30 F and 20 % shown for 30 F and 20 % sent.
 - `spirit1`: on the B-L475E-IOT01A, each packet ended with TX_FIFO_ERROR
   beside TX_DATA_SENT, and the driver faulted and restarted after every
   packet (the board's log: a fault 11 ms after each TX strobe; the packets

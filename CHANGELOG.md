@@ -16,8 +16,10 @@ pull request, newest first.
   were heard). TX_DATA_SENT now wins. A FIFO error with it is counted
   (`stats().txFifoErrors`); one without it is still a fault. Each fault
   records its state, op, MC_STATE0 and IRQ_STATUS0, and `l475_davis_iss`
-  logs them. `spirit1_test` 352 (the simulator's `fifoErrorAtEnd`). Not yet
-  re-run on the board.
+  logs them. `spirit1_test` 352 (the simulator's `fifoErrorAtEnd`). Run on
+  the board after the fix: no faults in a minute, 24 packets, 24 FIFO flags.
+- `l475_davis_iss`: the stats line was cut at 160 characters (line buffer
+  now 256).
 
 #### Added
 - A simulated Davis ISS: `DavisIss` (`iRadio/davis`) builds what a Vantage

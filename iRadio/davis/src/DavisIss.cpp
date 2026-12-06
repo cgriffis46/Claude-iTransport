@@ -53,6 +53,13 @@ static uint8_t windBits(uint8_t type, const IssSensors& s) {
 	return (uint8_t)(0x01 | (!s.anemometer && flagged ? 0x04 : 0));
 }
 
+// Byte 4 bit 3 in temperature and humidity packets: a digital sensor,
+// the value in tenths. Clear, a console takes the value as an analog
+// sensor's ADC count: a Vantage Vue console showed 164/134/116 F for
+// 30/50/70 F sent and 96/89/83 % for 20/40/60 % (2026-12-06). The bit's
+// meaning is weewx-meteostick's (from memory; its source not read here).
+static constexpr uint8_t kDigitalSensor = 0x08;
+
 void encodeVp2(uint8_t type, uint8_t id, const IssSensors& s, uint8_t d[6]) {
 	d[0] = (uint8_t)((type << 4) | (s.batteryLow ? 0x08 : 0) | (id & 7));
 	d[1] = s.anemometer ? s.windMph : 0;
@@ -72,7 +79,7 @@ void encodeVp2(uint8_t type, uint8_t id, const IssSensors& s, uint8_t d[6]) {
 			if (t >= -16 && t <= -1) t = -17;
 			const uint16_t v = (uint16_t)((uint16_t)t << 4);
 			d[3] = (uint8_t)(v >> 8);
-			d[4] = (uint8_t)((v & 0xF0) | wb);
+			d[4] = (uint8_t)((v & 0xF0) | kDigitalSensor | wb);
 		}
 		break;
 	case DAVIS_MSG_HUMIDITY: {
@@ -81,7 +88,7 @@ void encodeVp2(uint8_t type, uint8_t id, const IssSensors& s, uint8_t d[6]) {
 		if (h > 1000) h = 1000;
 		if (!isNan(s.humidityPct) && h == 0) h = 1;      // 0 means "no sensor"
 		d[3] = (uint8_t)(h & 0xFF);
-		d[4] = (uint8_t)(((h >> 8) & 0x0F) << 4 | wb);
+		d[4] = (uint8_t)(((h >> 8) & 0x0F) << 4 | (h ? kDigitalSensor : 0) | wb);   // 00 01: no sensor (VPTools)
 		break;
 	}
 	case DAVIS_MSG_UV:

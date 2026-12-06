@@ -74,6 +74,16 @@ static void noSensors() {
 	uint8_t d[6];
 	encodeVp2(DAVIS_MSG_UV, 0, w, d);
 	check(d[3] == 0xFF && d[4] == 0xC1 && d[1] == 3 && d[2] != 0, "UV missing, anemometer there: FF C1, the wind sent");
+	{   // byte 4 bit 3, "digital sensor", on a temperature and a humidity: a
+		// Vantage Vue console read them as an analog sensor's counts without it
+		IssSensors t = issNoSensors();
+		t.tempF = 50.0f;
+		t.humidityPct = 30.0f;
+		encodeVp2(DAVIS_MSG_TEMP, 0, t, d);
+		check(d[3] == 0x1F && d[4] == 0x49, "50.0 F: 1F 49 (500 in tenths, bit 3 digital, bit 0)");
+		encodeVp2(DAVIS_MSG_HUMIDITY, 0, t, d);
+		check(d[3] == 0x2C && d[4] == 0x19, "30.0 %: 2C 19 (300 in tenths, bit 3 digital, bit 0)");
+	}
 	DavisReading r = roundTrip(DAVIS_MSG_TEMP, s);
 	check(std::isnan(r.value) && std::isnan(r.windDirDeg) && r.windSpeedMph == 0, "decode: no temperature, no wind");
 	r = roundTrip(DAVIS_MSG_UV, s);

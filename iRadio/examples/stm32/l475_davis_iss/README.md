@@ -28,7 +28,7 @@ cmake -S . -B build -G "Unix Makefiles" -DISS_TX_ID=1
 cmake --build build
 ```
 
-`build/l475_davis_iss.bin`: about 28 KB of flash, 9 KB of RAM.
+`build/l475_davis_iss.bin`: about 37 KB of flash, 9.5 KB of RAM.
 
 ## Run
 
@@ -59,10 +59,17 @@ ID confuse the console.
 
 ## What it sends
 
-`synthetic()` in `Core/Src/main.cpp`: temperature 60 to 76 F and back over an
-hour, humidity 40 to 70 %, wind 2 to 18 mph turning a degree every 10 s, a
-rain tip (0.01") every 3 minutes, UV 3.2, solar 100 to 800 W/m2. Change it
-there; the real sensors can come later.
+Temperature and humidity: the board's own HTS221 (I2C2), read once a second.
+Until it has a reading, or while it has failed, the packets say "no sensor"
+and the console shows dashes. The log has a line `HTS221: ... C = ... F, ... %
+RH sent` every minute. The sensor sits on the board a few cm from the MCU and
+the radio, so it reads the board's air: expect it a little warm, and the
+humidity a little low, against a thermometer in the room.
+
+The rest is made up (`synthetic()` in `Core/Src/main.cpp`): wind 2 to 18 mph
+turning a degree every 10 s, a rain tip (0.01") every 3 minutes, UV 3.2,
+solar 100 to 800 W/m2. `-DISS_FIXED_WEATHER=ON` and `-DISS_SWEEP=ON` make up
+the temperature and humidity too.
 
 ## The board
 
@@ -70,7 +77,8 @@ From ST's SubGhz example (STM32CubeL4
 `Projects/B-L475E-IOT01A/Applications/SubGhz`) and BSP, not the schematic:
 SPI3 (PC10 SCK, PC11 MISO, PC12 MOSI, 5 MHz, mode 0), CS PB5, SDN PB15, the
 SPIRIT1's GPIO3 as nIRQ on PE5 (falling edge), the 50 MHz crystal; USART1
-on PB6/PB7 to the ST-LINK; LED2 PB14. The CPU runs at 80 MHz from the MSI,
+on PB6/PB7 to the ST-LINK; LED2 PB14; I2C2 (PB10 SCL, PB11 SDA, 100 kHz) to
+the HTS221 at 0x5F. The CPU runs at 80 MHz from the MSI,
 trimmed by the LSE. The RTC runs on the LSE at 16384 ticks/s. If the LSE
 doesn't start, the log says so and the LSI runs the RTC: the intervals are
 then off by up to a few percent, and the console may not follow.
@@ -79,6 +87,8 @@ A watchdog of about 4 s is fed by the loop.
 
 ## Not verified
 
+- The HTS221 on this board: the driver is checked against ST's own driver
+  on a simulated chip, not yet run here.
 - A VP2 console; a Vue console has heard it (wind, rain, temperature, humidity right).
 - Whether a console accepts the packets as they are made. The packet
   layout, sequence and framing are from DeKay's notes and VPTools

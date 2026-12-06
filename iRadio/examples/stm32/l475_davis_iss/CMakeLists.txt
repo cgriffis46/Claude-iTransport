@@ -81,7 +81,7 @@ set(INCS
 
 # --- ST's HAL and CMSIS, built as they come ---------------------------------------
 set(HAL_MODULES hal hal_cortex hal_dma hal_dma_ex hal_exti hal_flash hal_flash_ex hal_flash_ramfunc
-                hal_gpio hal_iwdg hal_pwr hal_pwr_ex hal_rcc hal_rcc_ex hal_rtc hal_rtc_ex
+                hal_gpio hal_i2c hal_i2c_ex hal_iwdg hal_pwr hal_pwr_ex hal_rcc hal_rcc_ex hal_rtc hal_rtc_ex
                 hal_spi hal_spi_ex hal_uart hal_uart_ex)
 set(VENDOR_SOURCES
     "${STM32_DEVICE_DIR}/Source/Templates/system_stm32l4xx.c"
@@ -99,13 +99,15 @@ add_executable(l475_davis_iss
     Core/Src/main.cpp
     "${IT}/src/BusTransport.cpp"
     "${IT}/src/SpiBlockTransport.cpp"
+    "${IT}/src/I2CTransport.cpp"
     "${IT}/hw/stm32/src/Stm32RtcClock.cpp"
     "${IT}/hw/stm32/src/Stm32SpiItCallbacks.cpp"   # the HAL's weak SPI callbacks: compiled here, never archived
+    "${IT}/hw/stm32/src/Stm32I2CItCallbacks.cpp"   # and I2C's
     "${IR}/davis/src/DavisProtocol.cpp"
     "${IR}/davis/src/DavisIss.cpp")
 set_target_properties(l475_davis_iss PROPERTIES SUFFIX ".elf" CXX_STANDARD 14 CXX_EXTENSIONS ON)
 target_include_directories(l475_davis_iss PRIVATE ${INCS}
-    "${IT}/inc" "${IT}/hw/stm32/inc" "${REPO}/isensor/inc"
+    "${IT}/inc" "${IT}/hw/stm32/inc" "${REPO}/isensor/inc" "${REPO}/isensor/hts221/inc"
     "${IR}/davis/inc" "${IR}/rfm69/inc" "${IR}/spirit1/inc")
 target_compile_definitions(l475_davis_iss PRIVATE ${DEFS})
 target_compile_options(l475_davis_iss PRIVATE ${CPU_FLAGS} -Os -g -ffunction-sections -fdata-sections

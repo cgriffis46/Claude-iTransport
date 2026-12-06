@@ -254,7 +254,7 @@ arduino, linux, rp2040, zephyr and esp32. Sources use flat `#include "Foo.h"`; e
   ports) and moved onto `iTransport` here.
 
 ### isensor drivers
-`aht20 bme280 bme680 bmp280 bmp390 bno085 ds1307 ds3231 DS18B20 HMC6352 htu21df lps35hw lsm303dlhc mmc56x3
+`aht20 bme280 bme680 bmp280 bmp390 bno085 ds1307 ds3231 DS18B20 HMC6352 hts221 htu21df lps35hw lsm303dlhc mmc56x3
 mpl3115a2 PM25 sht31 si7021 ublox_gps mtk3339 teseo vl53l0x vl53l1x vl53l8cx xgzp6857d`, plus `nmea` (what the
 GNSS drivers share), `analog` (probes on an `iAnalogInput`), `SensorBase`/`BMP280Sensor`
 (the older style) and `SensorStateMachine`.
@@ -427,6 +427,23 @@ GNSS receivers on a UART (`iTransport`): `nmea/` holds what they share,
   gnu++14 -Os, N = 2: about 8.4 KB code, 5.5 KB RAM. Not run on a chip; ST's
   datasheet not read. No crosstalk calibration, thresholds or motion
   indicator (ST's plugins), power modes, I2C, address change or sync pin.
+- `hts221<TTransport>` (ST HTS221 humidity and temperature, I2C 0x5F; the
+  B-L475E-IOT01A's, on I2C2): a `Thermometer` and `Hygrometer`. WHO_AM_I 0xBC,
+  the 16 calibration bytes 0x30..0x3F, CTRL_REG1 0 then PD|BDU|ODR (1, 7,
+  12.5 Hz; written whole, AV_CONF left alone), as ST's HTS221_Init() and
+  Enable()s. Every read sets address bit 7 (auto-increment, ST's
+  ReadRegWrap). Each period (start to start) STATUS, then 0x28..0x2B in one
+  read when T_DA and H_DA are both set; else STATUS again a tenth of a period
+  on (10 ms at least) and the next period counted from the result (follows
+  the chip's clock); nothing new for 3 x max(period, output period) + 500 ms
+  fails and restarts (`staleRestarts()`; a power cut clears CTRL_REG1). ST's
+  Linear_Interpolation() in float, humidity clamped 0..100, temperature not;
+  a flat calibration line is refused. From ST's hts221-pid V2.3.2 and
+  stm32-hts221 (BSD-3), not the datasheet. `hts221_test` (48) on
+  `test/SimHts221.h`; `hts221_ref_test` (`-DHTS221_REF_DIR=<stm32-hts221>`, ST's
+  header included by full path since ours has its name): ST's driver and this
+  one on the same simulated chip, 3000 random chips, readings bit for bit,
+  registers 0x00..0x3F the same. 10 deliberate breaks caught. Not run on a chip.
 - `xgzp6857d<TTransport>` (CFSensor XGZP6857D gauge pressure, I2C 0x6D;
   the hydroponics bucket's dip tube): 0xA5 read once as a check; each
   period (start to start) 0x0A to 0x30, poll until Sco (bit 3) clears (40 ms
@@ -947,7 +964,13 @@ GNSS receivers on a UART (`iTransport`): `nmea/` holds what they share,
   with `Stm32HalSpiBlockTransport`'s HAL calls, no RTOS) and
   `Stm32SpiItCallbacks.cpp`. Built with xPack GCC 14 against ST's
   stm32l4xx_hal_driver, cmsis_device_l4 (startup and system file) and
-  CMSIS: 27.8 KB flash, 9.3 KB RAM, no warnings. Not run on the board.
+  CMSIS: 27.8 KB flash, 9.3 KB RAM, no warnings. Since 2026-12-06 the
+  temperature and humidity are the board's HTS221 (`hts221<L475I2CTransport>`:
+  I2CTransport with the HAL's _IT calls, no RTOS, `Stm32I2CItCallbacks.cpp`;
+  I2C2 PB10/PB11 AF4, timing 0x00702681 from an 80 MHz PCLK1, ST's BSP),
+  "no sensor" until a reading and after a failure; wind, rain, UV and solar
+  made up (`ISS_FIXED_WEATHER`/`ISS_SWEEP` make all of it up). 37 KB flash,
+  no warnings; the HTS221 part not run on the board yet.
 - `test/sim/SimAir.h`: the air and a `Radio` base any simulated chip
   derives from (frequency within BW/8, SF, BW, LDRO, two-byte sync word
   and I/Q must match). `test/sim/SimSX126x.h`: an SX1262 as an SPI slave
@@ -1592,7 +1615,8 @@ cmake -S iWeather -B build -DSENSOR_FW_BUILD_TESTS=ON \
       [-DLITTLEFS_DIR=<littlefs v2.9.3>]                          # rain and wind tests (wind uses itransport's headers)
 ```
 
-Last known results: iRadio 34 (2026-12-06, levels 0 and 3, with
+Last known results: isensor 47 with HTS221_REF_DIR (2026-12-06, hts221_test and
+hts221_ref_test new; hts221's at levels 0 and 3). iRadio 34 (2026-12-06, levels 0 and 3, with
 SPIRIT1_REF_DIR: spirit1_ref_test; davis_iss_test, spirit1_test and
 davis_iss_e2e_test new, itransport's tests now 16 of them). iWeather 5 (rain_core_test, rain_log_test,
 rain_accumulator_test, wind_test, xrain_logger_test; 6 with LITTLEFS_DIR:
@@ -1861,6 +1885,9 @@ which records the commit in `SOURCE.txt`; fix bugs here, then sync.
     `IssSender`, the `spirit1` driver (checked against ST's own library on
     the same simulated chip), an end-to-end test to `davis_rfm69`, and
     bare-metal firmware (`iRadio/examples/stm32/l475_davis_iss`).
+51. An HTS221 driver (`isensor/hts221`), checked against ST's own driver on
+    the same simulated chip; the simulated ISS sends the board's temperature
+    and humidity.
 
 ## Open items
 
@@ -1941,6 +1968,8 @@ which records the commit in `SOURCE.txt`; fix bugs here, then sync.
   is 18 kHz), the SPIRIT1 datasheet (ST's library is the reference), the
   board's schematic (pins from ST's example and BSP). Only transmit; no
   RX, CSMA, low power or other sensors' packet sequences (VP2 ISS only).
+  The HTS221 on the board reads the board's air, warmed by the MCU and the
+  radio a few cm away: not a shielded outdoor reading.
 - `davis_sx1276`: not run against an RFM95 or an ISS; FSK values from
   LoRaMac-node, not Semtech's datasheet. Not checked: the AFC sign
   against the RFM69's FEI, RegOpMode's reset value, the preamble detector

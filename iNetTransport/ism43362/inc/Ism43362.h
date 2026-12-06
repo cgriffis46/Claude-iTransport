@@ -1,0 +1,253 @@
+#pragma once
+/*
+ * Ism43362.h
+ *
+ *  The Inventek ISM43362 (eS-WiFi) module in SPI mode as a Wi-Fi
+ *  interface: the B-L475E-IOT01A's Wi-Fi. A non-blocking state machine
+ *  over an iEsWifiBus (iEsWifiBus.h), handed to an xWifi like the other
+ *  iWifiDevice drivers:
+ *
+ *      Stm32EsWifiSpiBus bus(...);          // owned by the application
+ *      eswifi::Ism43362 wifi(param, bus);   // holds a reference to it
+ *      xWifi net(wifi);
+ *
+ *  The module does TCP, DHCP and DNS itself; this driver sends it the
+ *  AT-style commands ST's es_wifi.c (STM32CubeL4, B-L475E-IOT01A WiFi
+ *  examples) and Zephyr's eswifi driver send, one at a time, and polls:
+ *   - join: C1 SSID, C2 passphrase, C3 security, C4=1 (DHCP), C0; the
+ *     address from C0's "[JOIN   ] SSID,ip,..." line, the rest from C?;
+ *   - while joined, CS (still joined?) and CR (RSSI) every linkPollMs;
+ *     a lost link drops every socket and the driver joins again by itself
+ *     every rejoinMs;
+ *   - sockets 0..3 are the module's: P0 selects one; a client is P1 TCP,
+ *     P3 address, P4 port, P2 local port, P6=1; a server P1, P2, P8=1
+ *     (backlog), P5=1; a peer's connection is seen with P? (field 2 not
+ *     0.0.0.0, as ST's WaitServerConnection), and MR (the module's
+ *     "[SOMA]...[EOMA]" messages) is read to keep its queue empty;
+ *   - receive: R1 (most bytes), R2 (wait), R0, each socket polled every
+ *     rxPollMs and again at once after data; an R0 answer with neither OK
+ *     nor ERROR is a peer that closed (ST: "unexpected closed socket"),
+ *     ERROR a lost connection;
+ *   - send: S2 (timeout) once, then "S3=nnnn\r" and the data in one
+ *     chip-select window; "-1" in the answer fails the socket;
+ *   - close: P6=0 (client) or P5=0 (server);
+ *   - DNS: D0. No time from the module: requestTime() says false (no
+ *     SNTP command was found in ST's or Zephyr's code).
+ *  R1, R2 and S2 are sent again only when the value or the socket
+ *  changed: whether the module keeps them per socket isn't known here, so
+ *  the driver assumes neither.
+ *
+ *  Not verified on a module: what an R0 answer for a closed connection
+ *  looks like beyond "no OK", S3's answer beyond "-1", P?'s fields beyond
+ *  ST's parse, C0's answer when the join fails, how long commands take.
+ *  Inventek's command reference couldn't be read here; everything is from
+ *  ST's and Zephyr's code. Static addresses aren't supported (no command
+ *  for them in either): configure() with dhcp false is refused
+ *  (DeviceEvent::Failed, nothing started).
+ */
+
+#include <stddef.h>
+#include <stdint.h>
+#include <atomic>
+#include "iEsWifiBus.h"
+#include "iNetDevice.h"
+
+namespace eswifi {
+
+const uint8_t  kSockets = 4;         // Zephyr's ESWIFI_OFFLOAD_MAX_SOCKETS
+const uint16_t kRxChunk = 1460;      // most bytes an R0 asks for (Zephyr's)
+const uint16_t kTxChunk = 1200;      // most bytes an S3 sends (ST's ES_WIFI_PAYLOAD_SIZE)
+const uint16_t kRxBuf   = 1536;      // an answer: R0's data and its framing fit
+const uint16_t kTxBuf   = 1216;      // "S3=nnnn\r" + kTxChunk, padded
+
+struct Param {
+	uint8_t  security = 4;           // C3 with a passphrase: 4 WPA/WPA2 (ST's ES_WIFI_SEC_WPA_WPA2); 0 without
+	uint32_t cmdTimeoutMs = 2000;    // an answer to an ordinary command
+	uint32_t joinTimeoutMs = 20000;  // C0
+	uint32_t connectTimeoutMs = 20000;   // P6=1
+	uint32_t dnsTimeoutMs = 10000;   // D0
+	uint32_t readyTimeoutMs = 2000;  // READY before a command
+	uint32_t resetHoldMs = 10;       // RSTN low (ST, Zephyr)
+	uint32_t resetWaitMs = 500;      // then this long before the prompt is read (Zephyr)
+	uint32_t promptTimeoutMs = 2000; // for the prompt after that
+	uint32_t readWaitMs = 30;        // R2: how long R0 waits for data (Zephyr's 30)
+	uint32_t sendTimeoutMs = 2000;   // S2
+	uint32_t rxPollMs = 50;          // R0 on an idle connection
+	uint32_t acceptPollMs = 250;     // P? on a listening socket
+	uint32_t msgPollMs = 1000;       // MR (Zephyr polls it every second)
+	uint32_t linkPollMs = 5000;      // CS and CR while joined
+	uint32_t rejoinMs = 10000;       // a failed or lost join is tried again; 0 never
+	uint32_t restartBackoffMs = 1000;
+	bool     readyIrq = true;        // the bus wakes the driver (esSetWake); false: poll() asks for 1 ms
+};
+
+struct Stats {
+	uint32_t commands, errors, timeouts, restarts, joins, linkLosses, rxBytes, txBytes;
+};
+
+enum class State : uint8_t {
+	Unconfigured, ResetHold, ResetWait, Idle, Command, Backoff
+};
+
+class Ism43362 : public iWifiDevice {
+public:
+	// bus: owned by the caller, outlives this.
+	Ism43362(const Param& p, iEsWifiBus& bus) : _p(p), _bus(bus) {}
+
+	// iNetDevice
+	void attach(iNetDeviceHost& host) override;
+	uint8_t socketCount() const override { return kSockets; }
+	void configure(const NetConfig& cfg) override;
+	uint32_t poll(uint32_t nowMs) override;
+	bool connect(uint8_t s, const IpAddress& ip, uint16_t port, uint16_t localPort) override;
+	bool listen(uint8_t s, uint16_t port) override;
+	void close(uint8_t s) override;
+	void interrupt() override {}
+	bool resolve(const char* name) override;
+	bool requestTime(const char*) override { return false; }
+
+	// iWifiDevice
+	void join(const char* ssid, const char* passphrase) override;
+	void leave() override;
+	int8_t rssi() const override { return _linkUp ? _rssi : 0; }
+
+	State state() const { return _state; }
+	bool ready() const { return _ready; }
+	bool linkUp() const { return _linkUp; }
+	const NetConfig& address() const { return _net; }
+	const MacAddress& mac() const { return _mac; }
+	// I?'s firmware field (ST's FW_Rev), written before DeviceEvent::Ready.
+	const char* firmware() const { return _fw; }
+	Stats stats() const;
+
+private:
+	// What the command in flight is for: its answer goes to finish().
+	enum class Op : uint8_t {
+		None, Prompt, Info, Mac, SetSsid, SetPass, SetSec, SetDhcp, Join, Settings, Leave,
+		LinkState, Rssi, Messages, Select, Stop, SetType, SetLocalPort, SetRemoteIp,
+		SetRemotePort, SetBacklog, Start, Peer, SetReadLen, SetReadWait, Read, SetSendWait,
+		Send, Dns
+	};
+	enum class Res : uint8_t { Ok, Error, Other };
+	enum class Phase : uint8_t { WaitReady, Writing, WaitAnswer, Reading };
+
+	struct Sock {
+		enum Mode : uint8_t { Closed, Listening, Established };
+		Mode      mode = Closed;
+		bool      server = false;        // P5's (listen) rather than P6's
+		bool      req = false;           // connect()/listen()/close() not started yet
+		Mode      want = Closed;         // what req asks for
+		IpAddress ip;
+		uint16_t  port = 0;
+		uint16_t  localPort = 0;
+		uint8_t   step = 0;              // in the request's command list
+		uint32_t  nextRx = 0;            // ms: R0 due
+		uint32_t  nextPeer = 0;          // ms: P? due
+		uint16_t  r1 = 0, r2 = 0xFFFF, s2 = 0xFFFF;   // last values set while this socket was selected
+		uint32_t  gen = 0;               // bumped by each request: an older one's answers are ignored
+		SocketEvent closeEv = SocketEvent::Closed;   // what the close in progress ends with
+	};
+
+	// The command engine.
+	bool command(Op op, uint32_t timeoutMs, uint32_t nowMs);   // sends _tx[0.._txLen)
+	bool text(Op op, uint32_t timeoutMs, uint32_t nowMs, const char* t);
+	bool sockCmd(uint8_t s, Op op, uint32_t timeoutMs, uint32_t nowMs);
+	void put(const char* t);
+	void putU(uint32_t v);
+	void putIp(const IpAddress& ip);
+	uint32_t waitFor(uint32_t nowMs, uint32_t start, uint32_t limit) const;
+	uint32_t runCommand(uint32_t nowMs);
+	Res classify();
+	void finish(Res r, uint32_t nowMs);
+	uint32_t fault(uint32_t nowMs, bool timeout);
+
+	uint32_t idle(uint32_t nowMs);
+	bool nextJoin(uint32_t nowMs);
+	bool nextSockReq(uint8_t s, uint32_t nowMs);
+	bool nextSend(uint8_t s, uint32_t nowMs);
+	bool nextRead(uint8_t s, uint32_t nowMs);
+	bool nextPeer(uint8_t s, uint32_t nowMs);
+	bool select(uint8_t s, uint32_t nowMs);
+
+	void startReset(uint32_t nowMs);
+	void loseLink(bool lost);
+	void dropSockets(SocketEvent ev);
+	void joinFailed(uint32_t nowMs);
+	void reqFailed(uint8_t s);
+	void sockFail(uint8_t s, uint32_t nowMs);
+	void sockClosed(uint8_t s);
+	bool due(uint32_t nowMs, uint32_t at) const { return (int32_t)(nowMs - at) >= 0; }
+	uint32_t until(uint32_t nowMs, uint32_t at) const {
+		return due(nowMs, at) ? 0 : at - nowMs;
+	}
+
+	void emitDev(DeviceEvent e) { if (_host) _host->deviceEvent(e); }
+	void emitSock(uint8_t s, SocketEvent e) { if (_host) _host->socketEvent(s, e); }
+	static void wakeThunk(void* ctx);
+
+	static bool parseMac(const char* s, MacAddress& m);
+
+	Param          _p;
+	iEsWifiBus&    _bus;
+	iNetDeviceHost* _host = nullptr;
+
+	State    _state = State::Unconfigured;
+	uint32_t _since = 0;
+	bool     _configured = false;
+	bool     _restartReq = false;         // configure(): reset at the next poll
+	bool     _joinAsap = false;           // join(): start at the next poll
+	bool     _ready = false;
+	bool     _linkUp = false;
+	uint8_t  _initStep = 0;
+	NetConfig _net;
+	MacAddress _mac;
+	char     _fw[25] = {0};
+
+	// Wi-Fi.
+	bool     _wantJoin = false;          // credentials given and not left
+	bool     _joinNow = false;           // a join is due
+	bool     _joining = false;
+	bool     _leaveReq = false;
+	uint8_t  _joinStep = 0;
+	uint32_t _nextJoin = 0;
+	bool     _reportJoinFail = false;    // join(): JoinFailed for this attempt
+	char     _ssid[33] = {0};
+	char     _pass[65] = {0};
+	int8_t   _rssi = 0;
+	uint32_t _nextLink = 0;
+	uint8_t  _linkStep = 0;
+	uint32_t _nextMsg = 0;
+
+	// DNS.
+	bool     _dnsReq = false;
+	bool     _dnsBusy = false;
+	char     _dnsName[128] = {0};
+
+	// Sockets.
+	Sock     _s[kSockets];
+	int8_t   _sel = -1;                  // the socket P0 last selected; -1 unknown
+	uint16_t _r1 = 0, _r2 = 0xFFFF, _s2 = 0xFFFF;   // last values sent, whatever the socket
+	uint8_t  _rr = 0;                    // round robin start
+	int8_t   _opSock = -1;               // the socket the command in flight is for
+	uint32_t _opGen = 0;                 // that socket's gen when the command went
+	uint16_t _pending = 0;               // the R1/R2/S2 value in flight
+	uint16_t _sendLen = 0;
+
+	// The command in flight.
+	Op       _op = Op::None;
+	Phase    _phase = Phase::WaitReady;
+	uint32_t _cmdStart = 0;
+	uint32_t _cmdTimeout = 0;
+	uint32_t _rises = 0;
+	uint16_t _txLen = 0;
+	uint8_t  _tx[kTxBuf];
+	uint8_t  _rx[kRxBuf + 2];
+	uint16_t _rxLen = 0;
+	char*    _body = nullptr;            // into _rx, NUL-terminated
+	uint16_t _bodyLen = 0;
+
+	std::atomic<uint32_t> _stCommands{0}, _stErrors{0}, _stTimeouts{0}, _stRestarts{0},
+		_stJoins{0}, _stLinkLosses{0}, _stRx{0}, _stTx{0};
+};
+
+} // namespace eswifi

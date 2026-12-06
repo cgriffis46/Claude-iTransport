@@ -1,0 +1,545 @@
+/*
+ * Ism43362_test.cpp
+ *
+ * Host test for eswifi::Ism43362, the state machine on its own: one thread,
+ * a simulated clock, a simulated module (test/sim/SimIsm43362.h) and a
+ * plain host standing in for xWifi. No hardware, HAL or RTOS.
+ *
+ *   g++ -std=c++17 -Wall -Wextra -I../inc -I../../inc -I../../test/sim \
+ *       Ism43362_test.cpp ../src/Ism43362.cpp -o Ism43362_test
+ */
+
+#include <cstdio>
+#include <cstring>
+#include <deque>
+#include <memory>
+#include <string>
+#include <vector>
+#include "Ism43362.h"
+#include "SimIsm43362.h"
+
+using namespace eswifi;
+
+static int g_failures = 0;
+static void check(bool ok, const char* what) {
+	std::printf("  %s  %s\n", ok ? "ok  " : "FAIL", what);
+	if (!ok) ++g_failures;
+}
+
+// Stands in for xWifi: plain queues, no threads.
+struct Host : iNetDeviceHost {
+	std::deque<uint8_t> rx[4], tx[4];
+	size_t rxCap[4] = {4096, 4096, 4096, 4096};
+	std::vector<std::pair<int, SocketEvent>> events;
+	std::vector<DeviceEvent> dev;
+	std::vector<NetConfig> addrs;
+	int resolvedCount = 0, wakes = 0;
+	bool resolvedOk = false, overrun = false;
+	IpAddress resolvedIp;
+
+	size_t rxSpace(uint8_t s) override { return rxCap[s] > rx[s].size() ? rxCap[s] - rx[s].size() : 0; }
+	void rxDeliver(uint8_t s, const uint8_t* d, size_t n) override {
+		if (n > rxSpace(s)) overrun = true;
+		rx[s].insert(rx[s].end(), d, d + n);
+	}
+	size_t txPending(uint8_t s) override { return tx[s].size(); }
+	size_t txTake(uint8_t s, uint8_t* d, size_t max) override {
+		size_t n = 0;
+		while (n < max && !tx[s].empty()) { d[n++] = tx[s].front(); tx[s].pop_front(); }
+		return n;
+	}
+	void socketEvent(uint8_t s, SocketEvent e) override { events.push_back({s, e}); }
+	void deviceEvent(DeviceEvent e) override { dev.push_back(e); }
+	void addressChanged(const NetConfig& c) override { addrs.push_back(c); }
+	void resolved(bool ok, const IpAddress& ip) override { ++resolvedCount; resolvedOk = ok; resolvedIp = ip; }
+	void timeReceived(bool, uint64_t, uint32_t) override {}
+	void wakeFromIsr() override { ++wakes; }
+
+	int count(int s, SocketEvent e) const {
+		int n = 0;
+		for (auto& p : events) if (p.first == s && p.second == e) ++n;
+		return n;
+	}
+	bool has(int s, SocketEvent e) const { return count(s, e) > 0; }
+	int countDev(DeviceEvent e) const {
+		int n = 0;
+		for (auto d : dev) if (d == e) ++n;
+		return n;
+	}
+	bool hasDev(DeviceEvent e) const { return countDev(e) > 0; }
+	std::vector<uint8_t> takeRx(int s) { std::vector<uint8_t> v(rx[s].begin(), rx[s].end()); rx[s].clear(); return v; }
+	void send(int s, const std::vector<uint8_t>& v) { tx[s].insert(tx[s].end(), v.begin(), v.end()); }
+};
+
+static const IpAddress kEcho(10, 0, 0, 7);
+static const IpAddress kOther(10, 0, 0, 8);
+
+struct Rig {
+	SimIsm43362 sim;
+	Host host;
+	std::unique_ptr<Ism43362> chip;
+	uint32_t now;
+	NetConfig cfg;
+	int spins = 0;                       // poll() asking for 0 ms 400 times running
+
+	explicit Rig(Param p = Param(), uint32_t start = 1000) : now(start) {
+		chip.reset(new Ism43362(p, sim));
+		chip->attach(host);
+		cfg.dhcp = true;
+		sim.aps.push_back({"home", "correct horse", true});
+		sim.aps.push_back({"cafe", "", true});
+		sim.dnsTable["example.com"] = IpAddress(93, 184, 216, 34);
+		sim.servers.push_back({kEcho, 7, true, {}});
+		sim.servers.push_back({kOther, 9, false, {}});
+	}
+	void run(uint32_t ms) {
+		for (uint32_t i = 0; i < ms; ++i, ++now) {
+			sim.tick(now);
+			int j = 0;
+			for (; j < 400 && chip->poll(now) == 0; ++j) {}
+			if (j == 400) ++spins;
+		}
+	}
+	template <typename F>
+	bool runUntil(uint32_t ms, F cond) {
+		for (uint32_t i = 0; i < ms; ++i) {
+			if (cond()) return true;
+			run(1);
+		}
+		return cond();
+	}
+	bool start() {
+		chip->configure(cfg);
+		return runUntil(3000, [&] { return host.hasDev(DeviceEvent::Ready); });
+	}
+	bool up(const char* ssid = "home", const char* pass = "correct horse") {
+		if (!start()) return false;
+		chip->join(ssid, pass);
+		return runUntil(5000, [&] { return host.hasDev(DeviceEvent::LinkUp); });
+	}
+	std::vector<uint8_t> drain(int s, size_t want, uint32_t ms) {
+		std::vector<uint8_t> got;
+		for (uint32_t i = 0; i < ms && got.size() < want; ++i) {
+			run(1);
+			auto v = host.takeRx(s);
+			got.insert(got.end(), v.begin(), v.end());
+		}
+		return got;
+	}
+	void misuseReport() {
+		for (auto& m : sim.misuseWhat) std::printf("    misuse: %s\n", m.c_str());
+	}
+	bool clean() {
+		misuseReport();
+		return sim.misuse == 0 && spins == 0 && !host.overrun;
+	}
+};
+
+static std::vector<uint8_t> pattern(size_t n, uint8_t seed) {
+	std::vector<uint8_t> v(n);
+	for (size_t i = 0; i < n; ++i) v[i] = static_cast<uint8_t>(seed + i * 7 + (i >> 8));
+	return v;
+}
+
+static void testStartup() {
+	std::printf("start-up\n");
+	{
+		Rig r;
+		r.run(100);
+		check(r.sim.resets == 0 && !r.host.hasDev(DeviceEvent::Ready), "nothing before configure()");
+		check(r.start(), "Ready");
+		check(r.sim.resets == 1, "the module reset once");
+		check(r.sim.cmds.size() == 2 && r.sim.cmds[0] == "I?" && r.sim.cmds[1] == "Z5", "I? then Z5");
+		check(std::strcmp(r.chip->firmware(), "C3.5.2.5.STM") == 0, "firmware from I?");
+		const MacAddress& m = r.chip->mac();
+		check(m.b[0] == 0xC4 && m.b[1] == 0x7F && m.b[5] == 0x5E, "the MAC from Z5");
+		check(!r.chip->linkUp() && r.chip->rssi() == 0, "not joined, RSSI 0");
+		check(r.host.wakes > 0, "the bus woke the driver");
+		check(r.clean(), "no misuse, no spinning");
+	}
+	{
+		Rig r;
+		NetConfig s;
+		s.dhcp = false;
+		s.ip = IpAddress(192, 168, 1, 9);
+		r.chip->configure(s);
+		r.run(2000);
+		check(r.host.hasDev(DeviceEvent::Failed) && !r.host.hasDev(DeviceEvent::Ready) && r.sim.resets == 0,
+		      "a static address refused: Failed, nothing started");
+	}
+	{
+		Rig r;
+		r.sim.absent = true;
+		r.chip->configure(r.cfg);
+		r.run(8000);
+		check(!r.host.hasDev(DeviceEvent::Ready), "absent: never Ready");
+		check(r.host.countDev(DeviceEvent::Failed) >= 2 && r.sim.resets >= 3, "absent: Failed, reset again and again");
+		check(r.chip->stats().timeouts >= 2, "counted as timeouts");
+		r.sim.absent = false;
+		check(r.runUntil(5000, [&] { return r.host.hasDev(DeviceEvent::Ready); }), "then present: Ready by itself");
+		check(r.clean(), "no misuse, no spinning");
+	}
+	{
+		Rig r;
+		r.sim.stuffForever = true;
+		r.chip->configure(r.cfg);
+		r.run(3000);
+		check(!r.host.hasDev(DeviceEvent::Ready) && r.host.hasDev(DeviceEvent::Failed), "a read that never ends: Failed");
+		r.sim.stuffForever = false;
+		check(r.runUntil(5000, [&] { return r.host.hasDev(DeviceEvent::Ready); }), "then Ready");
+	}
+	{
+		Param p;
+		p.readyIrq = false;
+		Rig r(p);
+		check(r.up(), "without READY's interrupt: polled, joined");
+		check(r.clean(), "no misuse");
+	}
+}
+
+static void testJoin() {
+	std::printf("join\n");
+	{
+		Rig r;
+		check(r.up(), "LinkUp");
+		check(r.sim.ssidSet() == "home" && r.sim.securitySet() == 4, "C1 home, C3=4 (WPA/WPA2)");
+		check(r.sim.count("C2=correct horse") == 1 && r.sim.count("C4=1") == 1 && r.sim.count("C0") == 1, "C2, C4=1, C0");
+		check(r.sim.count("C?") == 1, "C? read after joining");
+		check(!r.host.addrs.empty(), "addressChanged");
+		const NetConfig& a = r.host.addrs.back();
+		check(a.ip == IpAddress(192, 168, 1, 50) && a.subnet == IpAddress(255, 255, 255, 0) &&
+		      a.gateway == IpAddress(192, 168, 1, 1) && a.dns == IpAddress(192, 168, 1, 1), "address, mask, gateway, DNS");
+		r.run(6000);
+		check(r.sim.count("CS") >= 1 && r.sim.count("CR") >= 1 && r.chip->rssi() == -47, "CS and CR polled: RSSI -47");
+		check(r.sim.count("MR") >= 5, "MR read every second");
+		check(r.chip->stats().joins == 1, "one join");
+		check(r.clean(), "no misuse, no spinning");
+	}
+	{
+		Rig r;
+		check(r.up("cafe", ""), "an open network: LinkUp");
+		check(r.sim.count("C2") == 0 && r.sim.securitySet() == 0, "no C2, C3=0");
+	}
+	{
+		Param p;
+		p.rejoinMs = 3000;
+		Rig r(p);
+		check(r.start(), "Ready");
+		r.chip->join("home", "wrong");
+		check(r.runUntil(4000, [&] { return r.host.hasDev(DeviceEvent::JoinFailed); }), "a wrong passphrase: JoinFailed");
+		r.run(10000);
+		check(r.sim.count("C0") >= 3 && r.host.countDev(DeviceEvent::JoinFailed) == 1, "tried again and again, reported once");
+		r.sim.aps[0].pass = "wrong";
+		check(r.runUntil(6000, [&] { return r.host.hasDev(DeviceEvent::LinkUp); }), "tried again after rejoinMs: LinkUp");
+		check(r.host.countDev(DeviceEvent::JoinFailed) == 1, "no second JoinFailed");
+	}
+	{
+		Rig r;
+		check(r.up(), "LinkUp");
+		r.chip->leave();
+		check(r.runUntil(500, [&] { return r.host.hasDev(DeviceEvent::LinkDown); }), "leave(): LinkDown");
+		check(r.sim.count("CD") == 1 && !r.sim.linked(), "CD sent");
+		check(r.host.addrs.back().ip.isZero(), "the address lost");
+		r.run(20000);
+		check(r.sim.count("C0") == 1, "not joined again");
+	}
+	{
+		Rig r;
+		check(r.up(), "LinkUp on home");
+		r.chip->join("cafe", "");
+		check(r.runUntil(5000, [&] { return r.sim.ssidSet() == "cafe" && r.chip->linkUp(); }), "join() another: left, then joined cafe");
+		check(r.host.countDev(DeviceEvent::LinkDown) == 1 && r.host.countDev(DeviceEvent::LinkUp) == 2, "LinkDown, LinkUp");
+	}
+}
+
+static void testLinkLoss() {
+	std::printf("link loss\n");
+	Param p;
+	p.rejoinMs = 2000;
+	Rig r(p);
+	check(r.up(), "LinkUp");
+	check(r.chip->connect(0, kEcho, 7, 0), "connect");
+	check(r.runUntil(500, [&] { return r.host.has(0, SocketEvent::Connected); }), "Connected");
+	r.sim.aps[0].online = false;
+	r.sim.dropLink();
+	check(r.runUntil(6000, [&] { return r.host.hasDev(DeviceEvent::LinkDown); }), "LinkDown within linkPollMs");
+	check(r.host.has(0, SocketEvent::Failed), "the connection Failed");
+	check(r.chip->stats().linkLosses == 1, "counted");
+	r.run(5000);
+	check(!r.chip->linkUp(), "the AP gone: not joined");
+	check(r.host.countDev(DeviceEvent::JoinFailed) == 0, "no JoinFailed for a rejoin");
+	r.sim.aps[0].online = true;
+	check(r.runUntil(5000, [&] { return r.chip->linkUp(); }), "the AP back: joined again by itself");
+	check(r.clean(), "no misuse, no spinning");
+}
+
+static void testDns() {
+	std::printf("DNS\n");
+	Rig r;
+	check(!r.chip->resolve("example.com"), "not configured: refused");
+	check(r.up(), "LinkUp");
+	check(r.chip->resolve("example.com"), "resolve()");
+	check(r.runUntil(500, [&] { return r.host.resolvedCount == 1; }), "answered");
+	check(r.host.resolvedOk && r.host.resolvedIp == IpAddress(93, 184, 216, 34), "93.184.216.34");
+	check(r.sim.count("D0=example.com") == 1, "D0");
+	r.chip->resolve("nowhere.invalid");
+	check(r.runUntil(500, [&] { return r.host.resolvedCount == 2; }) && !r.host.resolvedOk, "unknown: not ok");
+	r.sim.dnsMs = 100;
+	r.chip->resolve("nowhere.invalid");
+	check(r.runUntil(500, [&] { return r.sim.count("D0=nowhere") == 2; }), "D0 in flight");
+	r.chip->resolve("example.com");
+	check(r.runUntil(1000, [&] { return r.host.resolvedCount == 3; }) && r.host.resolvedOk, "a newer request replaces one in flight");
+	r.run(200);
+	check(r.host.resolvedCount == 3, "one answer only");
+}
+
+static void testClient(bool perSocket, bool shortEmpty) {
+	std::printf("client, R1/R2/S2 %s%s\n", perSocket ? "per socket" : "once for all",
+	            shortEmpty ? ", short empty answers" : "");
+	Rig r;
+	r.sim.perSocketSettings = perSocket;
+	r.sim.shortEmpty = shortEmpty;
+	r.host.rxCap[1] = 1000;  // R1 differs between the sockets and changes
+	r.host.rxCap[2] = 300;
+	check(r.up(), "LinkUp");
+	check(r.chip->connect(1, kEcho, 7, 0), "connect()");
+	check(r.runUntil(500, [&] { return r.host.has(1, SocketEvent::Connected); }), "Connected");
+	check(r.sim.connected(1) && r.sim.count("P3=10.0.0.7") == 1 && r.sim.count("P4=7") == 1 && r.sim.count("P6=1") == 1,
+	      "P3, P4, P6=1 on socket 1");
+	auto data = pattern(5000, 3);
+	r.host.send(1, data);
+	auto got = r.drain(1, data.size(), 3000);
+	check(got == data, "5000 bytes echoed back whole, in order");
+	check(r.sim.servers[0].got == data, "the server got them");
+	check(r.sim.count("S3=1200") >= 4, "sent in 1200 byte pieces");
+	check(r.chip->stats().txBytes == 5000 && r.chip->stats().rxBytes == 5000, "counted");
+	const int s2 = r.sim.count("S2="), r1 = r.sim.count("R1=");
+	r.run(1000);
+	check(r.sim.count("S2=") == s2 && r.sim.count("R1=") == r1, "S2/R1 not sent again while unchanged");
+	// Two more connections at the same time.
+	check(r.chip->connect(2, kEcho, 7, 0), "a second connect()");
+	check(r.chip->connect(3, kOther, 9, 0), "a third connect()");
+	check(r.runUntil(500, [&] { return r.host.has(2, SocketEvent::Connected) && r.host.has(3, SocketEvent::Connected); }),
+	      "Connected");
+	auto a = pattern(3000, 9), b = pattern(2900, 13), c = pattern(900, 11);
+	r.host.send(1, a);
+	r.host.send(2, b);
+	r.host.send(3, c);
+	std::vector<uint8_t> g1, g2;
+	for (int i = 0; i < 4000 && (g1.size() < a.size() || g2.size() < b.size()); ++i) {
+		r.run(1);
+		for (int k = 0; k < 650 && !r.host.rx[1].empty(); ++k) {   // part of it: socket 1's R1 keeps changing
+			g1.push_back(r.host.rx[1].front());
+			r.host.rx[1].pop_front();
+		}
+		auto w = r.host.takeRx(2);   // all of it: socket 2's R1 stays 300
+		g2.insert(g2.end(), w.begin(), w.end());
+	}
+	r.run(200);
+	if (g1 != a || g2 != b) std::printf("    g1 %zu/%zu g2 %zu/%zu\n", g1.size(), a.size(), g2.size(), b.size());
+	check(g1 == a && g2 == b, "sockets 1 and 2 echoed at the same time");
+	check(r.sim.servers[1].got == c, "socket 3's data to the other server");
+	check(r.host.rx[3].empty(), "nothing back on socket 3");
+	// Socket 0 opened after socket 2 set its R1: socket 2's next R0 must
+	// not take socket 0's size.
+	check(r.chip->connect(0, kEcho, 7, 0), "a fourth connect()");
+	check(r.runUntil(500, [&] { return r.host.has(0, SocketEvent::Connected); }), "Connected");
+	r.run(300);
+	auto d = pattern(2000, 17);
+	r.host.send(2, d);
+	got = r.drain(2, d.size(), 2000);
+	check(got == d, "socket 2 again, after socket 0 set its R1");
+	r.chip->close(1);
+	check(r.runUntil(500, [&] { return r.host.has(1, SocketEvent::Closed); }), "close(): Closed");
+	check(r.sim.idleSocket(1), "P6=0: the module's socket stopped");
+	check(r.sim.connected(2), "socket 2 still connected");
+	check(r.clean(), "no misuse, no spinning, never past rxSpace()");
+}
+
+static void testClientFaults() {
+	std::printf("client faults\n");
+	{
+		Rig r;
+		check(r.up(), "LinkUp");
+		r.chip->connect(0, IpAddress(10, 9, 9, 9), 80, 0);
+		check(r.runUntil(2000, [&] { return r.host.has(0, SocketEvent::Failed); }), "nobody there: Failed");
+		check(!r.host.has(0, SocketEvent::Connected), "never Connected");
+	}
+	{
+		Rig r;
+		check(r.start(), "Ready, not joined");
+		check(r.chip->connect(0, kEcho, 7, 0), "connect() taken");
+		r.run(1000);
+		check(r.host.events.empty() && r.sim.count("P6=1") == 0, "held until there's an address");
+		r.chip->join("home", "correct horse");
+		check(r.runUntil(5000, [&] { return r.host.has(0, SocketEvent::Connected); }), "then Connected");
+	}
+	{
+		Rig r;
+		r.sim.connectMs = 300;
+		check(r.up(), "LinkUp");
+		r.chip->connect(0, kEcho, 7, 0);
+		check(r.runUntil(200, [&] { return r.sim.count("P6=1") == 1; }), "P6=1 sent");
+		r.chip->close(0);
+		check(r.runUntil(1000, [&] { return r.host.has(0, SocketEvent::Closed); }), "close() during connect: Closed");
+		r.run(500);
+		check(!r.host.has(0, SocketEvent::Connected), "and no Connected after it");
+		check(r.sim.idleSocket(0), "the module's socket stopped");
+	}
+	for (int form = 0; form < 2; ++form) {
+		Rig r;
+		if (form) r.sim.closedAnswer = "\r\n\r\n> ";   // the other guess at R0's answer
+		check(r.up(), "LinkUp");
+		r.chip->connect(0, kEcho, 7, 0);
+		check(r.runUntil(500, [&] { return r.host.has(0, SocketEvent::Connected); }), "Connected");
+		r.sim.remoteClose(0);
+		check(r.runUntil(500, [&] { return r.host.has(0, SocketEvent::Closed); }), "the peer closed: Closed");
+		check(!r.host.has(0, SocketEvent::Failed), "not Failed");
+		r.chip->connect(0, kEcho, 7, 0);
+		check(r.runUntil(500, [&] { return r.host.count(0, SocketEvent::Connected) == 2; }), "the socket reused");
+	}
+	{
+		Rig r;
+		check(r.up(), "LinkUp");
+		r.chip->connect(0, kEcho, 7, 0);
+		check(r.runUntil(500, [&] { return r.host.has(0, SocketEvent::Connected); }), "Connected");
+		r.sim.remoteSend(0, pattern(300, 1));
+		r.sim.remoteClose(0);
+		auto got = r.drain(0, 300, 500);
+		r.run(200);
+		check(got == pattern(300, 1), "data before a close all delivered");
+		check(r.host.has(0, SocketEvent::Closed), "then Closed");
+	}
+}
+
+static void testServer() {
+	std::printf("server\n");
+	Param p;
+	p.acceptPollMs = 10000;  // P? rarely: the accept is seen through MR
+	Rig r(p);
+	check(r.up(), "LinkUp");
+	check(r.chip->listen(3, 8080), "listen()");
+	check(r.runUntil(500, [&] { return r.host.has(3, SocketEvent::Listening); }), "Listening");
+	check(r.sim.listening(3) && r.sim.count("P2=8080") == 1 && r.sim.count("P5=1") == 1, "P2, P5=1");
+	check(r.sim.remoteConnect(8081, IpAddress(192, 168, 1, 77), 50000) < 0, "the wrong port refused");
+	check(r.sim.remoteConnect(8080, IpAddress(192, 168, 1, 77), 50000) == 3, "a client connects");
+	check(r.runUntil(1500, [&] { return r.host.has(3, SocketEvent::Connected); }), "Connected (MR's Accepted: P? at once)");
+	r.run(1500);
+	check(r.sim.pendingMessages() == 0 && r.sim.mrRead == 1, "MR's Accepted message read");
+	auto req = pattern(2000, 5);
+	r.sim.remoteSend(3, req);
+	auto got = r.drain(3, req.size(), 2000);
+	check(got == req, "2000 bytes from the client");
+	auto rep = pattern(2500, 6);
+	r.host.send(3, rep);
+	r.run(500);
+	check(r.sim.takeToPeer(3) == rep, "2500 bytes to it");
+	r.sim.remoteClose(3);
+	check(r.runUntil(500, [&] { return r.host.has(3, SocketEvent::Closed); }), "it closed: Closed");
+	check(r.sim.idleSocket(3), "P5=0: the server stopped");
+	check(r.chip->listen(3, 8080), "listen() again");
+	check(r.runUntil(500, [&] { return r.host.count(3, SocketEvent::Listening) == 2; }), "Listening");
+	check(r.sim.remoteConnect(8080, IpAddress(192, 168, 1, 78), 50001) == 3, "another client");
+	check(r.runUntil(1500, [&] { return r.host.count(3, SocketEvent::Connected) == 2; }), "Connected");
+	r.chip->close(3);
+	check(r.runUntil(500, [&] { return r.host.count(3, SocketEvent::Closed) == 2; }), "close(): Closed");
+	check(r.sim.idleSocket(3), "stopped on the module");
+	check(r.clean(), "no misuse, no spinning");
+}
+
+static void testBackpressure() {
+	std::printf("receive back-pressure\n");
+	Rig r;
+	r.host.rxCap[0] = 100;
+	check(r.up(), "LinkUp");
+	r.chip->connect(0, kEcho, 7, 0);
+	check(r.runUntil(500, [&] { return r.host.has(0, SocketEvent::Connected); }), "Connected");
+	r.run(500);
+	auto data = pattern(6000, 2);
+	r.sim.remoteSend(0, data);
+	std::vector<uint8_t> got;
+	size_t most = 0;
+	for (int i = 0; i < 6000 && got.size() < data.size(); ++i) {
+		r.run(1);
+		most = std::max(most, r.host.rx[0].size());
+		if (i % 7 == 0) {   // a slow reader: 30 bytes every 7 ms
+			for (int k = 0; k < 30 && !r.host.rx[0].empty(); ++k) { got.push_back(r.host.rx[0].front()); r.host.rx[0].pop_front(); }
+		}
+	}
+	check(got == data, "6000 bytes through a 100 byte buffer, in order");
+	check(most <= 100 && !r.host.overrun, "never more than rxSpace()");
+	check(r.clean(), "no misuse, no spinning");
+}
+
+static void testHang() {
+	std::printf("the module stops answering\n");
+	Rig r;
+	check(r.up(), "LinkUp");
+	r.chip->connect(3, kEcho, 7, 0);
+	r.chip->listen(1, 80);
+	check(r.runUntil(500, [&] { return r.host.has(3, SocketEvent::Connected) && r.host.has(1, SocketEvent::Listening); }),
+	      "Connected, Listening");
+	r.chip->close(1);
+	check(r.runUntil(500, [&] { return r.host.has(1, SocketEvent::Closed); }), "the listener closed");
+	r.run(200);                  // socket 3 the last selected
+	r.sim.hang = true;
+	check(r.runUntil(5000, [&] { return r.host.hasDev(DeviceEvent::Failed); }), "Failed");
+	check(r.host.has(3, SocketEvent::Failed), "the connection Failed");
+	check(r.host.hasDev(DeviceEvent::LinkDown) && r.host.addrs.back().ip.isZero(), "LinkDown, address lost");
+	r.sim.hang = false;
+	check(r.runUntil(6000, [&] { return r.host.countDev(DeviceEvent::LinkUp) == 2; }), "reset, Ready, joined again by itself");
+	check(r.sim.resets == 2 && r.chip->stats().restarts == 1, "one restart");
+	r.chip->connect(3, kEcho, 7, 0);
+	check(r.runUntil(1000, [&] { return r.host.count(3, SocketEvent::Connected) == 2; }), "socket 3 again");
+	check(r.sim.connected(3), "on module socket 3 (P0 not assumed across the reset)");
+	for (uint8_t i = 0; i < 3; ++i) r.chip->connect(i, kEcho, 7, 0);
+	check(r.runUntil(1000, [&] { return r.host.has(0, SocketEvent::Connected) && r.host.has(2, SocketEvent::Connected); }),
+	      "the others too");
+	check(r.sim.connected(0) && r.sim.connected(1) && r.sim.connected(2) && r.sim.connected(3),
+	      "each on its own module socket (P0 not assumed across the reset)");
+	check(r.clean(), "no misuse, no spinning");
+}
+
+static void testConfigureAgain() {
+	std::printf("configure() again\n");
+	Rig r;
+	check(r.up(), "LinkUp");
+	r.chip->connect(0, kEcho, 7, 0);
+	check(r.runUntil(500, [&] { return r.host.has(0, SocketEvent::Connected); }), "Connected");
+	r.chip->configure(r.cfg);
+	check(r.host.has(0, SocketEvent::Failed) && r.host.hasDev(DeviceEvent::LinkDown), "socket Failed, LinkDown");
+	check(r.runUntil(6000, [&] { return r.host.countDev(DeviceEvent::LinkUp) == 2; }), "reset, joined again");
+	check(r.sim.resets == 2, "the module reset");
+}
+
+static void testWrap() {
+	std::printf("ms counter wrap\n");
+	Rig r(Param(), 0xFFFFFFFFu - 3000);
+	check(r.up(), "LinkUp across the wrap");
+	r.chip->connect(0, kEcho, 7, 0);
+	check(r.runUntil(500, [&] { return r.host.has(0, SocketEvent::Connected); }), "Connected");
+	auto d = pattern(3000, 8);
+	r.host.send(0, d);
+	check(r.drain(0, d.size(), 3000) == d, "echo across the wrap");
+	r.run(11000);
+	check(r.sim.count("CS") >= 2, "link polled after the wrap");
+	check(r.clean(), "no misuse, no spinning");
+}
+
+int main() {
+	testStartup();
+	testJoin();
+	testLinkLoss();
+	testDns();
+	testClient(true, false);
+	testClient(false, false);
+	testClient(true, true);
+	testClientFaults();
+	testServer();
+	testBackpressure();
+	testHang();
+	testConfigureAgain();
+	testWrap();
+	std::printf("\n%s (%d failure%s)\n", g_failures ? "FAILED" : "passed", g_failures, g_failures == 1 ? "" : "s");
+	return g_failures ? 1 : 0;
+}

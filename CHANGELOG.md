@@ -21,6 +21,30 @@ pull request, newest first.
   covers it: the old driver fails 12 of them. Not run on the board yet.
 
 #### Added
+- `eswifi::Ism43362` (`iNetTransport/ism43362`): the Inventek ISM43362
+  (eS-WiFi) in SPI mode, the B-L475E-IOT01A's Wi-Fi, as an `iWifiDevice` for
+  `xWifi`. It is a non-blocking state machine over `iEsWifiBus`, a new
+  interface (READY and its rising edges, reset, one chip-select window per
+  transfer) that the platform implements. Commands are those ST's es_wifi.c
+  and Zephyr's eswifi driver send:
+  - start-up and join: reset, prompt, I?, Z5; C1-C4, C0, C?;
+  - link: CS and CR polled, a lost link rejoined every `rejoinMs`;
+  - sockets 0..3, clients and servers: P0-P8, P?, MR;
+  - data and DNS: R1/R2/R0, S2/S3, D0.
+  R1, R2 and S2 are resent whenever the socket or the value changes, since
+  whether the module keeps them per socket isn't known. A turn passes to the
+  next socket only after an R0 or S3: two sockets with different R1 sizes
+  otherwise livelocked, found by the test. DHCP only and no SNTP (neither
+  driver shows a command for them). Inventek's command reference wasn't read.
+  Not run on a module. Cortex-M4, gnu++14 -Os: 6.3 KB code, 3.4 KB RAM.
+  - `SimIsm43362` (`iNetTransport/test/sim`) simulates the module byte by
+    byte (READY's edges, 0x15 padding, the commands, an AP, DNS, remote
+    servers and clients, faults). `Ism43362_test` (203 checks; 17 deliberate
+    breaks caught) runs the driver against it.
+  - With `-DISM43362_REF_DIR=<STM32CubeL4>/Projects/B-L475E-IOT01A/Applications/WiFi/Common`,
+    `Ism43362Ref_test` (35) runs ST's es_wifi.c against the same simulator.
+    It showed that an R0 answer for a closed connection must be at least 8
+    bytes after its "\r\n" for ST to see the closure.
 - `hts221<TTransport>` (`isensor/hts221`), with `xhts221`: ST's HTS221
   humidity and temperature sensor on I2C (0x5F), a `Thermometer` and
   `Hygrometer`. It checks WHO_AM_I (0xBC), reads the calibration, and writes

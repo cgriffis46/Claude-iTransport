@@ -1,0 +1,961 @@
+// Ism43362.cpp: the eS-WiFi driver's state machine. See Ism43362.h.
+#include "Ism43362.h"
+#include <string.h>
+
+namespace eswifi {
+
+namespace {
+
+const char kOk[] = "\r\nOK\r\n> ";       // ST's AT_OK_STRING: every good answer ends so
+const uint16_t kOkLen = sizeof(kOk) - 1;
+const uint8_t kPad = 0x15;               // answers are padded with NAK
+
+const void* findBytes(const void* hay, size_t n, const char* needle) {
+	const size_t m = strlen(needle);
+	if (m == 0 || n < m) return nullptr;
+	const uint8_t* h = static_cast<const uint8_t*>(hay);
+	for (size_t i = 0; i + m <= n; ++i)
+		if (memcmp(h + i, needle, m) == 0) return h + i;
+	return nullptr;
+}
+
+// An unsigned decimal at s; false if none.
+bool parseU(const char* s, uint32_t& v) {
+	if (*s < '0' || *s > '9') return false;
+	v = 0;
+	while (*s >= '0' && *s <= '9') v = v * 10 + static_cast<uint32_t>(*s++ - '0');
+	return true;
+}
+
+// Field n counted from the end (1 = the last) of a comma-separated line:
+// an SSID or passphrase early in the line may hold commas, numbers late
+// in it don't. Copied to out (cut at cap - 1).
+bool fieldFromEnd(const char* s, int n, char* out, size_t cap) {
+	const char* end = s + strlen(s);
+	const char* e = end;
+	for (int k = 1;; ++k) {
+		const char* b = e;
+		while (b > s && b[-1] != ',') --b;
+		if (k == n) {
+			size_t len = static_cast<size_t>(e - b);
+			if (len >= cap) len = cap - 1;
+			memcpy(out, b, len);
+			out[len] = 0;
+			return true;
+		}
+		if (b == s) return false;
+		e = b - 1;
+	}
+}
+
+} // namespace
+
+void Ism43362::wakeThunk(void* ctx) {
+	Ism43362* self = static_cast<Ism43362*>(ctx);
+	if (self->_host) self->_host->wakeFromIsr();
+}
+
+void Ism43362::attach(iNetDeviceHost& host) {
+	_host = &host;
+	_bus.esSetWake(&Ism43362::wakeThunk, this);
+}
+
+Stats Ism43362::stats() const {
+	Stats s;
+	s.commands = _stCommands.load(std::memory_order_relaxed);
+	s.errors = _stErrors.load(std::memory_order_relaxed);
+	s.timeouts = _stTimeouts.load(std::memory_order_relaxed);
+	s.restarts = _stRestarts.load(std::memory_order_relaxed);
+	s.joins = _stJoins.load(std::memory_order_relaxed);
+	s.linkLosses = _stLinkLosses.load(std::memory_order_relaxed);
+	s.rxBytes = _stRx.load(std::memory_order_relaxed);
+	s.txBytes = _stTx.load(std::memory_order_relaxed);
+	return s;
+}
+
+// --- requests from the interface --------------------------------------------
+
+void Ism43362::configure(const NetConfig& cfg) {
+	if (!cfg.dhcp) {   // no static address command known (see the header)
+		emitDev(DeviceEvent::Failed);
+		return;
+	}
+	if (_configured) {
+		loseLink(false);
+		dropSockets(SocketEvent::Failed);
+	}
+	_configured = true;
+	_restartReq = true;
+}
+
+void Ism43362::join(const char* ssid, const char* passphrase) {
+	strncpy(_ssid, ssid ? ssid : "", sizeof(_ssid) - 1);
+	_ssid[sizeof(_ssid) - 1] = 0;
+	strncpy(_pass, passphrase ? passphrase : "", sizeof(_pass) - 1);
+	_pass[sizeof(_pass) - 1] = 0;
+	_wantJoin = true;
+	_reportJoinFail = true;
+	if (_linkUp || _joining) {
+		_leaveReq = true;   // leave the network first, then join this one
+	} else {
+		_joinNow = true;
+		_joinAsap = true;
+	}
+}
+
+void Ism43362::leave() {
+	_wantJoin = false;
+	_joinNow = false;
+	_leaveReq = true;
+}
+
+bool Ism43362::resolve(const char* name) {
+	if (!_configured || name == nullptr) return false;
+	const size_t n = strlen(name);
+	if (n == 0 || n >= sizeof(_dnsName)) return false;
+	memcpy(_dnsName, name, n + 1);
+	_dnsReq = true;
+	return true;
+}
+
+bool Ism43362::connect(uint8_t s, const IpAddress& ip, uint16_t port, uint16_t localPort) {
+	if (s >= kSockets || !_configured || port == 0) return false;
+	Sock& k = _s[s];
+	k.req = true;
+	k.want = Sock::Established;
+	k.ip = ip;
+	k.port = port;
+	k.localPort = localPort;
+	k.step = 0;
+	k.closeEv = SocketEvent::Closed;
+	++k.gen;
+	return true;
+}
+
+bool Ism43362::listen(uint8_t s, uint16_t port) {
+	if (s >= kSockets || !_configured || port == 0) return false;
+	Sock& k = _s[s];
+	k.req = true;
+	k.want = Sock::Listening;
+	k.localPort = port;
+	k.step = 0;
+	k.closeEv = SocketEvent::Closed;
+	++k.gen;
+	return true;
+}
+
+void Ism43362::close(uint8_t s) {
+	if (s >= kSockets) return;
+	Sock& k = _s[s];
+	k.req = true;
+	k.want = Sock::Closed;
+	k.step = 0;
+	k.closeEv = SocketEvent::Closed;
+	++k.gen;
+}
+
+// --- poll ---------------------------------------------------------------------
+
+uint32_t Ism43362::poll(uint32_t nowMs) {
+	if (_restartReq) {
+		_restartReq = false;
+		startReset(nowMs);
+	}
+	if (_joinAsap) {
+		_joinAsap = false;
+		_nextJoin = nowMs;
+	}
+	switch (_state) {
+	case State::Unconfigured:
+		return 1000;
+	case State::ResetHold:
+		if (nowMs - _since < _p.resetHoldMs) return _p.resetHoldMs - (nowMs - _since);
+		_bus.esReset(false);
+		_state = State::ResetWait;
+		_since = nowMs;
+		return _p.resetWaitMs;
+	case State::ResetWait:
+		if (nowMs - _since < _p.resetWaitMs) return _p.resetWaitMs - (nowMs - _since);
+		// The prompt: a read with no command before it, as Zephyr's reset does.
+		_txLen = 0;
+		command(Op::Prompt, _p.promptTimeoutMs, nowMs);
+		return 0;
+	case State::Command:
+		return runCommand(nowMs);
+	case State::Idle:
+		return idle(nowMs);
+	case State::Backoff:
+		if (nowMs - _since < _p.restartBackoffMs) return _p.restartBackoffMs - (nowMs - _since);
+		startReset(nowMs);
+		return 0;
+	}
+	return 100;
+}
+
+void Ism43362::startReset(uint32_t nowMs) {
+	_bus.esReset(true);
+	_state = State::ResetHold;
+	_since = nowMs;
+	_ready = false;
+	_initStep = 0;
+	_sel = -1;
+	_r1 = 0;
+	_r2 = _s2 = 0xFFFF;
+	for (uint8_t i = 0; i < kSockets; ++i) {
+		_s[i].r1 = 0;
+		_s[i].r2 = _s[i].s2 = 0xFFFF;
+	}
+	_op = Op::None;
+}
+
+// --- the command engine ---------------------------------------------------------
+
+void Ism43362::put(const char* t) {
+	while (*t && _txLen < kTxBuf) _tx[_txLen++] = static_cast<uint8_t>(*t++);
+}
+
+void Ism43362::putU(uint32_t v) {
+	char b[11];
+	int n = 0;
+	do { b[n++] = static_cast<char>('0' + v % 10); v /= 10; } while (v);
+	while (n && _txLen < kTxBuf) _tx[_txLen++] = static_cast<uint8_t>(b[--n]);
+}
+
+void Ism43362::putIp(const IpAddress& ip) {
+	char b[16];
+	put(ip.format(b));
+}
+
+bool Ism43362::command(Op op, uint32_t timeoutMs, uint32_t nowMs) {
+	if (_txLen & 1) _tx[_txLen++] = 0x0A;   // even, padded with line feed (ST, Zephyr)
+	_op = op;
+	_phase = Phase::WaitReady;
+	_cmdStart = nowMs;
+	_cmdTimeout = timeoutMs;
+	_state = State::Command;
+	++_stCommands;
+	return true;
+}
+
+bool Ism43362::text(Op op, uint32_t timeoutMs, uint32_t nowMs, const char* t) {
+	_txLen = 0;
+	put(t);
+	return command(op, timeoutMs, nowMs);
+}
+
+uint32_t Ism43362::waitFor(uint32_t nowMs, uint32_t start, uint32_t limit) const {
+	if (!_p.readyIrq) return 1;
+	const uint32_t gone = nowMs - start;
+	return gone >= limit ? 0 : limit - gone;
+}
+
+uint32_t Ism43362::runCommand(uint32_t nowMs) {
+	switch (_phase) {
+	case Phase::WaitReady: {
+		const uint32_t limit = _op == Op::Prompt ? _p.promptTimeoutMs : _p.readyTimeoutMs;
+		if (!_bus.esReady()) {
+			if (nowMs - _cmdStart >= limit) return fault(nowMs, true);
+			return waitFor(nowMs, _cmdStart, limit);
+		}
+		if (_txLen == 0) {   // the prompt after a reset: read it
+			if (!_bus.esBeginRead(_rx, kRxBuf)) return fault(nowMs, false);
+			_phase = Phase::Reading;
+			return 0;
+		}
+		_rises = _bus.esReadyRises();
+		if (!_bus.esBeginWrite(_tx, _txLen)) return fault(nowMs, false);
+		_phase = Phase::Writing;
+		_cmdStart = nowMs;
+		return 0;
+	}
+	case Phase::Writing:
+		if (_bus.esBusy()) {
+			if (nowMs - _cmdStart >= _p.readyTimeoutMs) return fault(nowMs, true);
+			return waitFor(nowMs, _cmdStart, _p.readyTimeoutMs);
+		}
+		if (_bus.esFailed()) return fault(nowMs, false);
+		_phase = Phase::WaitAnswer;
+		_cmdStart = nowMs;
+		return 0;
+	case Phase::WaitAnswer:
+		// READY must have fallen and risen again since the command went:
+		// a level still high from before isn't the answer.
+		if (_bus.esReadyRises() != _rises && _bus.esReady()) {
+			if (!_bus.esBeginRead(_rx, kRxBuf)) return fault(nowMs, false);
+			_phase = Phase::Reading;
+			_cmdStart = nowMs;
+			return 0;
+		}
+		if (nowMs - _cmdStart >= _cmdTimeout) return fault(nowMs, true);
+		return waitFor(nowMs, _cmdStart, _cmdTimeout);
+	case Phase::Reading: {
+		if (_bus.esBusy()) {
+			if (nowMs - _cmdStart >= _p.readyTimeoutMs) return fault(nowMs, true);
+			return waitFor(nowMs, _cmdStart, _p.readyTimeoutMs);
+		}
+		if (_bus.esFailed() || _bus.esReadTruncated()) return fault(nowMs, false);
+		_rxLen = _bus.esReadLength();
+		if (_rxLen > kRxBuf) _rxLen = kRxBuf;
+		const Res r = classify();
+		_state = State::Idle;
+		finish(r, nowMs);
+		return 0;
+	}
+	}
+	return 0;
+}
+
+// Ok: ends "\r\nOK\r\n> " (after the 0x15 padding); the body is what's
+// between the leading "\r\n" and that. Error: "ERROR" anywhere else. Other:
+// neither (R0 on a closed connection; the prompt).
+Ism43362::Res Ism43362::classify() {
+	uint16_t n = _rxLen;
+	while (n && _rx[n - 1] == kPad) --n;
+	uint16_t b = 0;
+	while (b < n && _rx[b] == kPad) ++b;
+	_rx[n] = 0;
+	char* t = reinterpret_cast<char*>(_rx) + b;
+	const uint16_t len = static_cast<uint16_t>(n - b);
+	char* body = t;
+	if (len >= 2 && t[0] == '\r' && t[1] == '\n') body += 2;
+	if (len >= kOkLen && memcmp(t + len - kOkLen, kOk, kOkLen) == 0) {
+		char* end = t + len - kOkLen;   // "\r\nOK\r\n> " starts here
+		if (body > end) body = end;     // an empty body: the leading "\r\n" was OK's own
+		*end = 0;
+		_body = body;
+		_bodyLen = static_cast<uint16_t>(end - body);
+		return Res::Ok;
+	}
+	_body = body;
+	_bodyLen = static_cast<uint16_t>(t + len - body);
+	if (findBytes(body, _bodyLen, "ERROR")) {
+		++_stErrors;
+		return Res::Error;
+	}
+	return Res::Other;
+}
+
+uint32_t Ism43362::fault(uint32_t nowMs, bool timeout) {
+	if (timeout) ++_stTimeouts;
+	++_stRestarts;
+	_op = Op::None;
+	_ready = false;
+	_joining = false;
+	loseLink(false);
+	dropSockets(SocketEvent::Failed);
+	if (_dnsBusy) {
+		_dnsBusy = false;
+		if (_host) _host->resolved(false, IpAddress());
+	}
+	if (_wantJoin) {
+		_joinNow = true;
+		_nextJoin = nowMs;
+	}
+	_bus.esReset(true);
+	_state = State::Backoff;
+	_since = nowMs;
+	emitDev(DeviceEvent::Failed);
+	return _p.restartBackoffMs;
+}
+
+// --- answers ------------------------------------------------------------------------
+
+void Ism43362::finish(Res r, uint32_t nowMs) {
+	const Op op = _op;
+	_op = Op::None;
+	const int8_t si = _opSock;
+	_opSock = -1;
+	Sock* k = si >= 0 ? &_s[si] : nullptr;
+	const bool sameReq = k && k->gen == _opGen;
+
+	switch (op) {
+	case Op::None:
+		break;
+
+	case Op::Prompt:
+		if (!findBytes(_rx, _rxLen, "> ")) { fault(nowMs, false); return; }
+		_initStep = 0;
+		break;
+
+	case Op::Info: {
+		if (r != Res::Ok) { fault(nowMs, false); return; }
+		// I?: product ID, firmware, API, stack, RTOS, CPU clock, name (ST's AT_ParseInfo)
+		const char* c = strchr(_body, ',');
+		size_t len = 0;
+		if (c) {
+			const char* e = strchr(c + 1, ',');
+			len = e ? static_cast<size_t>(e - c - 1) : strlen(c + 1);
+			if (len >= sizeof(_fw)) len = sizeof(_fw) - 1;
+			memcpy(_fw, c + 1, len);
+		}
+		_fw[len] = 0;
+		_initStep = 1;
+		break;
+	}
+
+	case Op::Mac:
+		if (r != Res::Ok || !parseMac(_body, _mac)) { fault(nowMs, false); return; }
+		_ready = true;
+		emitDev(DeviceEvent::Ready);
+		if (_wantJoin) { _joinNow = true; _nextJoin = nowMs; }
+		break;
+
+	case Op::SetSsid: case Op::SetPass: case Op::SetSec: case Op::SetDhcp:
+		if (r != Res::Ok) { joinFailed(nowMs); return; }
+		++_joinStep;
+		break;
+
+	case Op::Join: {
+		if (r != Res::Ok) { joinFailed(nowMs); return; }
+		// "[JOIN   ] SSID,192.168.2.18,0,0" (Zephyr's comment): the address
+		// third from the end, since the SSID may hold commas.
+		char f[16];
+		IpAddress ip;
+		if (!fieldFromEnd(_body, 3, f, sizeof(f)) || !IpAddress::parse(f, ip) || ip.isZero()) {
+			joinFailed(nowMs);
+			return;
+		}
+		_net = NetConfig();
+		_net.dhcp = true;
+		_net.mac = _mac;
+		_net.ip = ip;
+		++_joinStep;
+		break;
+	}
+
+	case Op::Settings: {
+		// C?: SSID, passphrase, security, DHCP, IP version, IP, mask,
+		// gateway, DNS1, DNS2, retries, autoconnect (ST's
+		// AT_ParseConnSettings), counted from the end.
+		if (r == Res::Ok) {
+			char f[16];
+			IpAddress a;
+			if (fieldFromEnd(_body, 6, f, sizeof(f)) && IpAddress::parse(f, a)) _net.subnet = a;
+			if (fieldFromEnd(_body, 5, f, sizeof(f)) && IpAddress::parse(f, a)) _net.gateway = a;
+			if (fieldFromEnd(_body, 4, f, sizeof(f)) && IpAddress::parse(f, a)) _net.dns = a;
+			if (fieldFromEnd(_body, 7, f, sizeof(f)) && IpAddress::parse(f, a) && !a.isZero()) _net.ip = a;
+		}
+		_joining = false;
+		_joinNow = false;
+		_reportJoinFail = false;
+		_linkUp = true;
+		++_stJoins;
+		_linkStep = 0;
+		_nextLink = nowMs + _p.linkPollMs;
+		if (_host) _host->addressChanged(_net);
+		emitDev(DeviceEvent::LinkUp);
+		break;
+	}
+
+	case Op::Leave:
+		_leaveReq = false;
+		loseLink(false);
+		if (_wantJoin) { _joinNow = true; _nextJoin = nowMs; }
+		break;
+
+	case Op::LinkState:
+		if (r != Res::Ok) { _linkStep = 0; _nextLink = nowMs + _p.linkPollMs; break; }
+		if (_body[0] == '1') {
+			_linkStep = 1;   // CR next
+		} else {
+			++_stLinkLosses;
+			loseLink(true);
+			if (_wantJoin) {
+				_joinNow = true;
+				_nextJoin = _p.rejoinMs ? nowMs + _p.rejoinMs : nowMs;
+				if (!_p.rejoinMs) _joinNow = false;
+			}
+		}
+		break;
+
+	case Op::Rssi: {
+		if (r == Res::Ok) {
+			const char* p = _body;
+			const bool neg = *p == '-';
+			if (neg) ++p;
+			uint32_t v;
+			if (parseU(p, v) && v <= 128) _rssi = static_cast<int8_t>(neg ? -static_cast<int32_t>(v) : static_cast<int32_t>(v));
+		}
+		_linkStep = 0;
+		_nextLink = nowMs + _p.linkPollMs;
+		break;
+	}
+
+	case Op::Messages:
+		// "[SOMA]...[EOMA]": a peer accepted (Zephyr's "[TCP SVR] Accepted
+		// ip:port") makes every listening socket look at once.
+		_nextMsg = nowMs + _p.msgPollMs;
+		if (r == Res::Ok && findBytes(_body, _bodyLen, "Accepted"))
+			for (uint8_t i = 0; i < kSockets; ++i)
+				if (_s[i].mode == Sock::Listening) _s[i].nextPeer = nowMs;
+		break;
+
+	case Op::Select:
+		if (r == Res::Ok) _sel = si;
+		else sockFail(static_cast<uint8_t>(si), nowMs);
+		break;
+
+	case Op::Stop:          // P6=0 / P5=0: refused when nothing was running, so not checked
+		if (!sameReq) break;
+		++k->step;
+		if (k->req && k->want == Sock::Closed) sockClosed(static_cast<uint8_t>(si));
+		break;
+
+	case Op::SetType: case Op::SetLocalPort: case Op::SetRemoteIp:
+	case Op::SetRemotePort: case Op::SetBacklog:
+		if (!sameReq) break;
+		if (r != Res::Ok) { reqFailed(static_cast<uint8_t>(si)); break; }
+		++k->step;
+		break;
+
+	case Op::Start: {
+		const bool server = k->want == Sock::Listening;
+		if (r != Res::Ok) {
+			if (sameReq) reqFailed(static_cast<uint8_t>(si));
+			break;
+		}
+		// Running on the module even if superseded: a close that follows stops it.
+		k->server = server;
+		k->mode = server ? Sock::Listening : Sock::Established;
+		if (!sameReq) break;
+		k->req = false;
+		if (server) {
+			k->nextPeer = nowMs + _p.acceptPollMs;
+			emitSock(static_cast<uint8_t>(si), SocketEvent::Listening);
+		} else {
+			k->nextRx = nowMs;
+			emitSock(static_cast<uint8_t>(si), SocketEvent::Connected);
+		}
+		break;
+	}
+
+	case Op::Peer: {
+		if (k->mode != Sock::Listening || k->req) break;
+		if (r != Res::Ok) { sockFail(static_cast<uint8_t>(si), nowMs); break; }
+		// "0,0.0.0.0,..." while nobody is connected (ST's
+		// WaitServerConnection). ST reads the peer's address from field 2
+		// there, but its AT_ParseTransportSettings calls field 2 the local
+		// address and field 4 the remote one: only "not 0.0.0.0" is relied on.
+		const char* c = strchr(_body, ',');
+		char f[16] = {0};
+		IpAddress ip;
+		if (c) {
+			const char* e = strchr(c + 1, ',');
+			size_t len = e ? static_cast<size_t>(e - c - 1) : strlen(c + 1);
+			if (len < sizeof(f)) { memcpy(f, c + 1, len); f[len] = 0; }
+		}
+		if (IpAddress::parse(f, ip) && !ip.isZero()) {
+			k->mode = Sock::Established;
+			k->ip = ip;
+			k->nextRx = nowMs;
+			emitSock(static_cast<uint8_t>(si), SocketEvent::Connected);
+		} else {
+			k->nextPeer = nowMs + _p.acceptPollMs;
+		}
+		break;
+	}
+
+	case Op::SetReadLen:
+		if (r != Res::Ok) { sockFail(static_cast<uint8_t>(si), nowMs); break; }
+		k->r1 = _r1 = _pending;
+		break;
+	case Op::SetReadWait:
+		if (r != Res::Ok) { sockFail(static_cast<uint8_t>(si), nowMs); break; }
+		k->r2 = _r2 = _pending;
+		break;
+	case Op::SetSendWait:
+		if (r != Res::Ok) { sockFail(static_cast<uint8_t>(si), nowMs); break; }
+		k->s2 = _s2 = _pending;
+		break;
+
+	case Op::Read:
+		if (k->mode != Sock::Established || k->req) break;   // closing: dropped
+		if (r == Res::Ok) {
+			if (_bodyLen) {
+				if (_host) _host->rxDeliver(static_cast<uint8_t>(si), reinterpret_cast<const uint8_t*>(_body), _bodyLen);
+				_stRx += _bodyLen;
+				k->nextRx = nowMs;   // more may be waiting
+			} else {
+				k->nextRx = nowMs + _p.rxPollMs;
+			}
+		} else if (r == Res::Error) {
+			sockFail(static_cast<uint8_t>(si), nowMs);   // the module says no: lost
+		} else {
+			// Neither OK nor ERROR: the peer closed (ST's "unexpected closed socket").
+			k->req = true;
+			k->want = Sock::Closed;
+			k->step = 0;
+			k->closeEv = SocketEvent::Closed;
+			++k->gen;
+		}
+		break;
+
+	case Op::Send:
+		if (k->mode != Sock::Established) break;
+		if (r == Res::Ok && !findBytes(_body, _bodyLen, "-1")) {
+			_stTx += _sendLen;
+		} else {
+			sockFail(static_cast<uint8_t>(si), nowMs);
+		}
+		break;
+
+	case Op::Dns: {
+		_dnsBusy = false;
+		IpAddress ip;
+		bool ok = false;
+		if (r == Res::Ok) {
+			char f[16];
+			size_t len = strcspn(_body, "\r\n");
+			if (len < sizeof(f)) {
+				memcpy(f, _body, len);
+				f[len] = 0;
+				ok = IpAddress::parse(f, ip);
+			}
+		}
+		if (!_dnsReq && _host) _host->resolved(ok, ip);   // a newer request replaces it
+		break;
+	}
+	}
+}
+
+void Ism43362::joinFailed(uint32_t nowMs) {
+	_joining = false;
+	_joinStep = 0;
+	if (_reportJoinFail) {
+		_reportJoinFail = false;
+		emitDev(DeviceEvent::JoinFailed);
+	}
+	if (_wantJoin && _p.rejoinMs) {
+		_joinNow = true;
+		_nextJoin = nowMs + _p.rejoinMs;
+	} else {
+		_joinNow = false;
+	}
+}
+
+void Ism43362::loseLink(bool lost) {
+	(void)lost;
+	if (!_linkUp) return;
+	_linkUp = false;
+	_rssi = 0;
+	dropSockets(SocketEvent::Failed);
+	NetConfig none;
+	none.dhcp = true;
+	none.mac = _mac;
+	_net = none;
+	if (_host) _host->addressChanged(none);
+	emitDev(DeviceEvent::LinkDown);
+}
+
+// Everything on the module is gone (a reset, a lost network).
+void Ism43362::dropSockets(SocketEvent ev) {
+	for (uint8_t i = 0; i < kSockets; ++i) {
+		Sock& k = _s[i];
+		if (k.req && k.want == Sock::Closed) {
+			k.req = false;
+			k.mode = Sock::Closed;
+			emitSock(i, k.closeEv);
+		} else if (k.req) {
+			k.step = 0;   // a connect or listen not done: again once possible
+			k.mode = Sock::Closed;
+		} else if (k.mode != Sock::Closed) {
+			k.mode = Sock::Closed;
+			emitSock(i, ev);
+		}
+	}
+}
+
+// A connect or listen didn't go through.
+void Ism43362::reqFailed(uint8_t s) {
+	Sock& k = _s[s];
+	k.req = false;
+	// whatever the module half set up is stopped by the next request's own P6=0/P5=0
+	if (k.mode != Sock::Closed) {
+		k.req = true;
+		k.want = Sock::Closed;
+		k.step = 0;
+		k.closeEv = SocketEvent::Failed;
+		++k.gen;
+		return;
+	}
+	emitSock(s, SocketEvent::Failed);
+}
+
+// A connection that broke: stop it on the module, then Failed.
+void Ism43362::sockFail(uint8_t s, uint32_t nowMs) {
+	(void)nowMs;
+	Sock& k = _s[s];
+	if (k.req && k.want == Sock::Closed) {   // already closing: finish it
+		sockClosed(s);
+		return;
+	}
+	if (k.req) {   // a connect/listen being set up
+		reqFailed(s);
+		return;
+	}
+	k.req = true;
+	k.want = Sock::Closed;
+	k.step = 0;
+	k.closeEv = SocketEvent::Failed;
+	++k.gen;
+}
+
+void Ism43362::sockClosed(uint8_t s) {
+	Sock& k = _s[s];
+	k.req = false;
+	k.mode = Sock::Closed;
+	k.server = false;
+	emitSock(s, k.closeEv);
+}
+
+// --- what to do next -------------------------------------------------------------
+
+bool Ism43362::select(uint8_t s, uint32_t nowMs) {
+	if (_sel == static_cast<int8_t>(s)) return false;
+	_txLen = 0;
+	put("P0=");
+	putU(s);
+	put("\r");
+	_opSock = static_cast<int8_t>(s);
+	_opGen = _s[s].gen;
+	return command(Op::Select, _p.cmdTimeoutMs, nowMs);
+}
+
+bool Ism43362::sockCmd(uint8_t s, Op op, uint32_t timeoutMs, uint32_t nowMs) {
+	_opSock = static_cast<int8_t>(s);
+	_opGen = _s[s].gen;
+	return command(op, timeoutMs, nowMs);
+}
+
+bool Ism43362::nextSockReq(uint8_t s, uint32_t nowMs) {
+	Sock& k = _s[s];
+	if (k.want == Sock::Closed) {
+		if (k.mode == Sock::Closed || !_ready) {   // nothing on the module
+			sockClosed(s);
+			return false;
+		}
+		if (select(s, nowMs)) return true;
+		_txLen = 0;
+		put(k.server ? "P5=0\r" : "P6=0\r");
+		return sockCmd(s, Op::Stop, _p.cmdTimeoutMs, nowMs);
+	}
+	if (!_linkUp) return false;   // held until there's an address
+	if (select(s, nowMs)) return true;
+	_txLen = 0;
+	const bool server = k.want == Sock::Listening;
+	// Zephyr's order: stop any client, any server, then set up.
+	switch (k.step) {
+	case 0: put("P6=0\r"); return sockCmd(s, Op::Stop, _p.cmdTimeoutMs, nowMs);
+	case 1: put("P5=0\r"); return sockCmd(s, Op::Stop, _p.cmdTimeoutMs, nowMs);
+	case 2: put("P1=0\r"); return sockCmd(s, Op::SetType, _p.cmdTimeoutMs, nowMs);   // TCP
+	case 3: put("P2="); putU(k.localPort); put("\r"); return sockCmd(s, Op::SetLocalPort, _p.cmdTimeoutMs, nowMs);
+	case 4:
+		if (server) { put("P8=1\r"); return sockCmd(s, Op::SetBacklog, _p.cmdTimeoutMs, nowMs); }
+		put("P3="); putIp(k.ip); put("\r");
+		return sockCmd(s, Op::SetRemoteIp, _p.cmdTimeoutMs, nowMs);
+	case 5:
+		if (server) { put("P5=1\r"); return sockCmd(s, Op::Start, _p.cmdTimeoutMs, nowMs); }
+		put("P4="); putU(k.port); put("\r");
+		return sockCmd(s, Op::SetRemotePort, _p.cmdTimeoutMs, nowMs);
+	case 6:
+		put("P6=1\r");
+		return sockCmd(s, Op::Start, _p.connectTimeoutMs, nowMs);
+	default:
+		reqFailed(s);   // not reached
+		return false;
+	}
+}
+
+bool Ism43362::nextSend(uint8_t s, uint32_t nowMs) {
+	if (select(s, nowMs)) return true;
+	Sock& k = _s[s];
+	const uint16_t wait = static_cast<uint16_t>(_p.sendTimeoutMs > 0xFFFE ? 0xFFFE : _p.sendTimeoutMs);
+	if (k.s2 != wait || _s2 != wait) {
+		_txLen = 0;
+		put("S2="); putU(wait); put("\r");
+		_pending = wait;
+		return sockCmd(s, Op::SetSendWait, _p.cmdTimeoutMs, nowMs);
+	}
+	// "S3=nnnn\r" (ST's %04d, so 8 bytes: the data starts on a word) and
+	// the data, one chip-select window.
+	const size_t n = _host ? _host->txTake(s, _tx + 8, kTxChunk) : 0;
+	if (n == 0) return false;
+	_sendLen = static_cast<uint16_t>(n);
+	memcpy(_tx, "S3=", 3);
+	_tx[3] = static_cast<uint8_t>('0' + n / 1000 % 10);
+	_tx[4] = static_cast<uint8_t>('0' + n / 100 % 10);
+	_tx[5] = static_cast<uint8_t>('0' + n / 10 % 10);
+	_tx[6] = static_cast<uint8_t>('0' + n % 10);
+	_tx[7] = '\r';
+	_txLen = static_cast<uint16_t>(8 + n);
+	return sockCmd(s, Op::Send, _p.sendTimeoutMs + _p.cmdTimeoutMs, nowMs);
+}
+
+bool Ism43362::nextRead(uint8_t s, uint32_t nowMs) {
+	const size_t room = _host ? _host->rxSpace(s) : 0;
+	if (room == 0) return false;
+	if (select(s, nowMs)) return true;
+	Sock& k = _s[s];
+	const uint16_t n = static_cast<uint16_t>(room < kRxChunk ? room : kRxChunk);
+	if (k.r1 != n || _r1 != n) {
+		_txLen = 0;
+		put("R1="); putU(n); put("\r");
+		_pending = n;
+		return sockCmd(s, Op::SetReadLen, _p.cmdTimeoutMs, nowMs);
+	}
+	const uint16_t wait = static_cast<uint16_t>(_p.readWaitMs > 0xFFFE ? 0xFFFE : _p.readWaitMs);
+	if (k.r2 != wait || _r2 != wait) {
+		_txLen = 0;
+		put("R2="); putU(wait); put("\r");
+		_pending = wait;
+		return sockCmd(s, Op::SetReadWait, _p.cmdTimeoutMs, nowMs);
+	}
+	_txLen = 0;
+	put("R0\r");
+	return sockCmd(s, Op::Read, _p.readWaitMs + _p.cmdTimeoutMs, nowMs);
+}
+
+bool Ism43362::nextPeer(uint8_t s, uint32_t nowMs) {
+	if (select(s, nowMs)) return true;
+	_txLen = 0;
+	put("P?\r");
+	return sockCmd(s, Op::Peer, _p.cmdTimeoutMs, nowMs);
+}
+
+bool Ism43362::nextJoin(uint32_t nowMs) {
+	_txLen = 0;
+	switch (_joinStep) {
+	case 0:
+		put("C1="); put(_ssid); put("\r");
+		return command(Op::SetSsid, _p.cmdTimeoutMs, nowMs);
+	case 1:
+		if (_pass[0] == 0) { ++_joinStep; return nextJoin(nowMs); }
+		put("C2="); put(_pass); put("\r");
+		return command(Op::SetPass, _p.cmdTimeoutMs, nowMs);
+	case 2:
+		put("C3="); putU(_pass[0] ? _p.security : 0); put("\r");
+		return command(Op::SetSec, _p.cmdTimeoutMs, nowMs);
+	case 3:
+		put("C4=1\r");   // DHCP (stm32duino's AT_NET_SET_DHCP)
+		return command(Op::SetDhcp, _p.cmdTimeoutMs, nowMs);
+	case 4:
+		put("C0\r");
+		return command(Op::Join, _p.joinTimeoutMs, nowMs);
+	default:
+		put("C?\r");
+		return command(Op::Settings, _p.cmdTimeoutMs, nowMs);
+	}
+}
+
+uint32_t Ism43362::idle(uint32_t nowMs) {
+	// Start-up: I?, then Z5.
+	if (!_ready) {
+		if (_initStep == 0) {
+			_txLen = 0;
+			put("I?\r\n");   // ST's ES_WIFI_Init sends it so
+			command(Op::Info, _p.cmdTimeoutMs, nowMs);
+		} else {
+			text(Op::Mac, _p.cmdTimeoutMs, nowMs, "Z5\r");
+		}
+		return 0;
+	}
+
+	if (_leaveReq) {
+		_joining = false;
+		_joinStep = 0;
+		if (_linkUp) {
+			text(Op::Leave, _p.cmdTimeoutMs, nowMs, "CD\r");
+			return 0;
+		}
+		_leaveReq = false;
+		if (!_wantJoin) emitDev(DeviceEvent::LinkDown);   // leave(): it ends so
+		else { _joinNow = true; _nextJoin = nowMs; }      // join() elsewhere: on to it
+	}
+
+	if (!_linkUp && _wantJoin && (_joining || (_joinNow && due(nowMs, _nextJoin)))) {
+		if (!_joining) { _joining = true; _joinStep = 0; }
+		nextJoin(nowMs);
+		return 0;
+	}
+
+	// Socket requests, then DNS, then data, round robin.
+	for (uint8_t i = 0; i < kSockets; ++i) {
+		const uint8_t s = static_cast<uint8_t>((_rr + i) % kSockets);
+		if (_s[s].req && nextSockReq(s, nowMs)) return 0;
+	}
+	if (_dnsReq && _linkUp) {
+		_dnsReq = false;
+		_dnsBusy = true;
+		_txLen = 0;
+		put("D0="); put(_dnsName); put("\r");
+		command(Op::Dns, _p.dnsTimeoutMs, nowMs);
+		return 0;
+	}
+	for (uint8_t i = 0; i < kSockets; ++i) {
+		const uint8_t s = static_cast<uint8_t>((_rr + i) % kSockets);
+		Sock& k = _s[s];
+		if (k.req || k.mode != Sock::Established) continue;
+		// The turn passes on only after an R0 or S3: moving on after a P0,
+		// R1, R2 or S2 would let two sockets undo each other's for ever.
+		if ((_host && _host->txPending(s) && nextSend(s, nowMs)) || (due(nowMs, k.nextRx) && nextRead(s, nowMs))) {
+			if (_op == Op::Read || _op == Op::Send) _rr = static_cast<uint8_t>(s + 1);
+			return 0;
+		}
+	}
+	for (uint8_t s = 0; s < kSockets; ++s) {
+		Sock& k = _s[s];
+		if (!k.req && k.mode == Sock::Listening && due(nowMs, k.nextPeer) && nextPeer(s, nowMs)) return 0;
+	}
+	if (_linkUp && (_linkStep == 1 || due(nowMs, _nextLink))) {
+		text(_linkStep == 1 ? Op::Rssi : Op::LinkState, _p.cmdTimeoutMs, nowMs, _linkStep == 1 ? "CR\r" : "CS\r");
+		return 0;
+	}
+	if (due(nowMs, _nextMsg)) {
+		text(Op::Messages, _p.cmdTimeoutMs, nowMs, "MR\r");
+		return 0;
+	}
+
+	// Nothing now: how long until something is due.
+	uint32_t wait = until(nowMs, _nextMsg);
+	if (_linkUp) wait = wait < until(nowMs, _nextLink) ? wait : until(nowMs, _nextLink);
+	if (!_linkUp && _wantJoin && _joinNow) {
+		const uint32_t w = until(nowMs, _nextJoin);
+		if (w < wait) wait = w;
+	}
+	for (uint8_t s = 0; s < kSockets; ++s) {
+		const Sock& k = _s[s];
+		uint32_t w = 0xFFFFFFFF;
+		if (k.mode == Sock::Established && !k.req) w = until(nowMs, k.nextRx);
+		else if (k.mode == Sock::Listening && !k.req) w = until(nowMs, k.nextPeer);
+		if (w < wait) wait = w;
+	}
+	if (wait == 0) wait = 1;   // due but held back (no room yet): not a spin
+	return wait;
+}
+
+bool Ism43362::parseMac(const char* s, MacAddress& m) {
+	// "C4:7F:51:01:02:03" (Zephyr reads it as hex pairs split by ':')
+	for (int i = 0; i < 6; ++i) {
+		unsigned v = 0;
+		int d = 0;
+		for (; d < 2; ++d) {
+			const char c = *s;
+			unsigned x;
+			if (c >= '0' && c <= '9') x = static_cast<unsigned>(c - '0');
+			else if (c >= 'A' && c <= 'F') x = static_cast<unsigned>(c - 'A' + 10);
+			else if (c >= 'a' && c <= 'f') x = static_cast<unsigned>(c - 'a' + 10);
+			else break;
+			v = v * 16 + x;
+			++s;
+		}
+		if (d == 0) return false;
+		m.b[i] = static_cast<uint8_t>(v);
+		if (i < 5) {
+			if (*s != ':') return false;
+			++s;
+		}
+	}
+	return true;
+}
+
+} // namespace eswifi

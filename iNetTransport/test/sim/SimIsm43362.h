@@ -1,0 +1,474 @@
+#pragma once
+/*
+ * SimIsm43362.h
+ *
+ * A simulated Inventek ISM43362 (eS-WiFi) in SPI mode, as an iEsWifiBus:
+ * the CMD/DATA READY line, chip-select windows of bytes, and the module's
+ * AT-style commands behind them, with a network around it (access points,
+ * a DNS table, remote TCP servers and clients).
+ *
+ * What it does is what ST's es_wifi.c and Zephyr's eswifi driver expect of
+ * the module (Inventek's command reference couldn't be read here). Guessed,
+ * where neither pins it down:
+ *  - timing (procMs and the rest), and that READY rises again once an
+ *    answer has been read (ST waits for it before each command);
+ *  - an R0 on a connection the peer closed, once its data is read:
+ *    closedAnswer, made up: no OK, no ERROR, ending "\r\n> " and at least
+ *    8 bytes after the leading "\r\n" (what ST's AT_RequestReceiveData
+ *    needs to call it "unexpected closed socket"; shorter is its I/O error);
+ *  - S3's answer: the count sent; "-1" when not connected;
+ *  - P?'s fields: protocol, peer address (0.0.0.0 while nobody is
+ *    connected: ST's check), local port, the module's address, peer port,
+ *    then made-up flags;
+ *  - C0's answer when the join fails: ERROR;
+ *  - whether R1, R2 and S2 are kept per socket (perSocketSettings) or once;
+ *  - the error text ("\r\nERROR" is what ST looks for);
+ *  - P5=11 (ST) is taken as P5=1 (Zephyr), P5=10 (ST) ends the client's
+ *    connection and listens again; P9 and PK are only answered OK.
+ *
+ * Transfers end at the next tick(): one ms of simulated time.
+ */
+
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <deque>
+#include <map>
+#include <string>
+#include <vector>
+#include "iEsWifiBus.h"
+#include "NetTypes.h"
+
+class SimIsm43362 : public iEsWifiBus {
+public:
+	struct Ap { std::string ssid, pass; bool online = true; };
+	struct Server {                      // a TCP server out on the network
+		IpAddress ip;
+		uint16_t port;
+		bool echo = true;                // sends back what it gets
+		std::vector<uint8_t> got;        // everything it was sent
+	};
+
+	// --- the world --------------------------------------------------------
+	std::vector<Ap> aps;
+	std::map<std::string, IpAddress> dnsTable;
+	std::vector<Server> servers;
+	IpAddress leaseIp{192, 168, 1, 50}, leaseMask{255, 255, 255, 0},
+		leaseGw{192, 168, 1, 1}, leaseDns{192, 168, 1, 1};
+	int8_t rssiDbm = -47;
+
+	// --- behaviour -------------------------------------------------------------
+	uint32_t bootMs = 300;               // after RSTN rises, READY with the prompt
+	uint32_t procMs = 1;                 // an ordinary command
+	uint32_t joinMs = 300, joinFailMs = 1500;
+	uint32_t connectMs = 20, connectFailMs = 500;
+	uint32_t dnsMs = 20;
+	bool perSocketSettings = true;       // R1/R2/S2 kept per socket (else once)
+	bool shortEmpty = false;             // an empty answer as "\r\nOK\r\n> " (else "\r\n\r\nOK\r\n> ", as ST's R0 parse implies)
+	uint32_t dropLagMs = 1;
+	std::string closedAnswer = "\r\nSocket closed\r\n> ";              // READY stays high this long after a command's window
+
+	// --- faults -------------------------------------------------------------------
+	bool absent = false;                 // READY never rises
+	bool hang = false;                   // takes commands, never answers
+	bool stuffForever = false;           // READY stays high through a read
+
+	// --- what was seen ---------------------------------------------------------------
+	std::vector<std::string> cmds;       // every command, without its "\r" (S3's data left out)
+	int misuse = 0;
+	std::vector<std::string> misuseWhat;
+	int resets = 0;
+	int mrRead = 0;                      // MR answers carrying a message
+
+	SimIsm43362() { for (auto& s : _s) s = MSock(); }
+
+	// ---------------- iEsWifiBus -------------------------------------------------
+	bool esReady() const override { return _ready; }
+	uint32_t esReadyRises() const override { return _rises; }
+	void esReset(bool asserted) override {
+		if (asserted) {
+			if (!_inReset) ++resets;
+			_inReset = true;
+			powerOff();
+		} else if (_inReset) {
+			_inReset = false;
+			_bootAt = _now + bootMs;
+			_booting = true;
+		}
+	}
+	bool esBeginWrite(const uint8_t* d, uint16_t len) override {
+		if (_xfer != Xfer::None) { bad("write during a transfer"); return false; }
+		if (!_ready) bad("write while READY low");
+		if (len & 1) bad("odd write length");
+		_wbuf.assign(d, d + len);
+		_xfer = Xfer::Write;
+		_failed = false;
+		return true;
+	}
+	bool esBeginRead(uint8_t* buf, uint16_t max) override {
+		if (_xfer != Xfer::None) { bad("read during a transfer"); return false; }
+		if (!_ready) bad("read while READY low");
+		if (_dropDue || _pendingDue) bad("read before the answer");
+		_rbuf = buf;
+		_rmax = max;
+		_xfer = Xfer::Read;
+		_failed = false;
+		_truncated = false;
+		_rlen = 0;
+		return true;
+	}
+	bool esBusy() const override { return _xfer != Xfer::None; }
+	bool esFailed() const override { return _failed; }
+	uint16_t esReadLength() const override { return _rlen; }
+	bool esReadTruncated() const override { return _truncated; }
+	void esSetWake(void (*fn)(void*), void* ctx) override { _wake = fn; _wakeCtx = ctx; }
+
+	// ---------------- the clock ----------------------------------------------------
+	void tick(uint32_t nowMs) {
+		_now = nowMs;
+		if (_booting && due(_bootAt)) {
+			_booting = false;
+			if (!absent) {
+				_answer.assign({0x15, 0x15, '\r', '\n', '>', ' '});
+				rise();
+			}
+		}
+		if (_dropDue && due(_dropAt)) {
+			_dropDue = false;
+			_ready = false;
+		}
+		if (_xfer == Xfer::Write) {
+			_xfer = Xfer::None;
+			if (dropLagMs) { _dropDue = true; _dropAt = _now + dropLagMs; }
+			else _ready = false;
+			if (!_inReset) take();
+			wake();
+		} else if (_xfer == Xfer::Read) {
+			_xfer = Xfer::None;
+			if (stuffForever) {
+				_failed = true;
+			} else {
+				size_t n = _answer.size();
+				if (n & 1) { _answer.push_back(0x15); ++n; }
+				if (n > _rmax) { _truncated = true; n = _rmax; }
+				memcpy(_rbuf, _answer.data(), n);
+				_rlen = static_cast<uint16_t>(n);
+			}
+			_answer.clear();
+			_ready = false;
+			_cmdReadyAt = _now;      // ready for the next command a tick on
+			_cmdReadyDue = true;
+			wake();
+		} else if (_cmdReadyDue && _now != _cmdReadyAt) {
+			_cmdReadyDue = false;
+			rise();
+		}
+		if (_pendingDue && !_inReset && !_dropDue) {
+			const bool early = _pendingRead && hasData(_pendingSock);
+			if (due(_pendingAt) || early) {
+				_pendingDue = false;
+				if (_pendingRead) _answer = readAnswer(_pendingSock);
+				rise();
+			}
+		}
+	}
+
+	// ---------------- the network side ------------------------------------------------
+	// A client out there connects to port on the module: the socket that
+	// took it, or -1 (nobody listening).
+	int remoteConnect(uint16_t port, const IpAddress& from, uint16_t fromPort) {
+		if (!_linked) return -1;
+		for (int i = 0; i < 4; ++i) {
+			MSock& s = _s[i];
+			if (s.st == MSock::Server && s.lport == port) {
+				s.st = MSock::ServerConn;
+				s.peer = from;
+				s.peerPort = fromPort;
+				s.peerClosed = false;
+				s.rx.clear();
+				s.toPeer.clear();
+				char b[16], m[64];
+				std::snprintf(m, sizeof m, "[TCP SVR] Accepted %s:%u", from.format(b), fromPort);
+				_msgs.push_back(m);
+				return i;
+			}
+		}
+		return -1;
+	}
+	// The peer of the module's socket s sends.
+	void remoteSend(int s, const std::vector<uint8_t>& d) {
+		if (connected(s) && !_s[s].peerClosed) _s[s].rx.insert(_s[s].rx.end(), d.begin(), d.end());
+	}
+	void remoteClose(int s) { if (connected(s)) _s[s].peerClosed = true; }
+	// What the module's socket s sent its peer (taken).
+	std::vector<uint8_t> takeToPeer(int s) {
+		std::vector<uint8_t> v;
+		v.swap(_s[s].toPeer);
+		return v;
+	}
+	// The access point goes (or the module loses it): not joined, every
+	// connection gone.
+	void dropLink() { _linked = false; clearSockets(); }
+
+	bool linked() const { return _linked; }
+	bool connected(int s) const { return s >= 0 && s < 4 && (_s[s].st == MSock::Client || _s[s].st == MSock::ServerConn); }
+	bool listening(int s) const { return s >= 0 && s < 4 && _s[s].st == MSock::Server; }
+	bool idleSocket(int s) const { return _s[s].st == MSock::Idle; }
+	size_t pendingMessages() const { return _msgs.size(); }
+	std::string ssidSet() const { return _ssid; }
+	int securitySet() const { return _sec; }
+	int count(const std::string& prefix) const {
+		int n = 0;
+		for (auto& c : cmds) if (c.compare(0, prefix.size(), prefix) == 0) ++n;
+		return n;
+	}
+
+private:
+	enum class Xfer : uint8_t { None, Write, Read };
+	struct MSock {
+		enum St : uint8_t { Idle, Client, Server, ServerConn } st = Idle;
+		int type = 0;
+		uint16_t lport = 0, rport = 0;
+		IpAddress rip;
+		IpAddress peer;
+		uint16_t peerPort = 0;
+		bool peerClosed = false;
+		int server = -1;                 // a Client's index in servers
+		std::deque<uint8_t> rx;
+		std::vector<uint8_t> toPeer;
+		uint32_t r1 = 0, r2 = 0, s2 = 0;
+	};
+
+	bool due(uint32_t at) const { return static_cast<int32_t>(_now - at) >= 0; }
+	void wake() { if (_wake) _wake(_wakeCtx); }
+	void rise() {
+		if (_inReset) return;
+		_ready = true;
+		++_rises;
+		wake();
+	}
+	void bad(const char* what) { ++misuse; misuseWhat.push_back(what); }
+
+	void powerOff() {
+		_ready = false;
+		_booting = false;
+		_pendingDue = false;
+		_cmdReadyDue = false;
+		_dropDue = false;
+		_answer.clear();
+		_xfer = Xfer::None;
+		_linked = false;
+		_sel = 0;
+		_ssid.clear(); _pass.clear(); _sec = 0; _dhcp = 1;
+		_g = MSock();
+		_msgs.clear();
+		clearSockets();
+	}
+	void clearSockets() { for (auto& s : _s) s = MSock(); }
+
+	// The answer, later.
+	void answerIn(uint32_t ms, const std::string& body, bool ok = true) {
+		_answer.clear();
+		std::string a = (ok && body.empty() && shortEmpty) ? std::string("\r\nOK\r\n> ")
+			: "\r\n" + body + (ok ? "\r\nOK\r\n> " : "\r\nERROR\r\n> ");
+		_answer.assign(a.begin(), a.end());
+		later(ms);
+	}
+	void later(uint32_t ms) {
+		if (hang) return;
+		_pendingDue = true;
+		_pendingRead = false;
+		_pendingAt = _now + (ms ? ms : 1);
+	}
+	void error(const char* why) { (void)why; answerIn(procMs, "", false); }
+
+	bool hasData(int s) const { return !_s[s].rx.empty() || (_s[s].peerClosed && connected(s)); }
+	MSock& cfg(int s) { return perSocketSettings ? _s[s] : _g; }
+
+	std::vector<uint8_t> readAnswer(int si) {
+		MSock& s = _s[si];
+		std::vector<uint8_t> a = {'\r', '\n'};
+		if (s.rx.empty() && s.peerClosed && connected(si)) {
+			return std::vector<uint8_t>(closedAnswer.begin(), closedAnswer.end());   // till P6=0 / P5=0 / P5=10
+		}
+		if (!connected(si)) {
+			std::string e = "\r\nERROR\r\n> ";   // nothing there
+			a.insert(a.end(), e.begin(), e.end());
+			return a;
+		}
+		const size_t n = std::min<size_t>(s.rx.size(), cfg(si).r1);
+		if (n == 0 && shortEmpty) a.clear();
+		for (size_t i = 0; i < n; ++i) { a.push_back(s.rx.front()); s.rx.pop_front(); }
+		const char* ok = "\r\nOK\r\n> ";
+		a.insert(a.end(), ok, ok + 8);
+		return a;
+	}
+
+	static bool num(const std::string& v, uint32_t& out) {
+		if (v.empty()) return false;
+		out = 0;
+		for (char c : v) { if (c < '0' || c > '9') return false; out = out * 10 + static_cast<uint32_t>(c - '0'); }
+		return true;
+	}
+
+	// A command arrived (the write window just ended).
+	void take() {
+		std::vector<uint8_t>& w = _wbuf;
+		size_t cr = 0;
+		while (cr < w.size() && w[cr] != '\r') ++cr;
+		if (cr == w.size()) { bad("command without \\r"); error("x"); return; }
+		std::string c(w.begin(), w.begin() + static_cast<long>(cr));
+		cmds.push_back(c);
+		// after "\r": S3's data, else padding ("\n", ST's 0x0A)
+		std::vector<uint8_t> rest(w.begin() + static_cast<long>(cr) + 1, w.end());
+		if (c.compare(0, 3, "S3=") != 0) {
+			for (uint8_t b : rest) if (b != 0x0A) { bad("junk after a command"); break; }
+		}
+		const size_t eq = c.find('=');
+		const std::string k = c.substr(0, eq == std::string::npos ? c.size() : eq);
+		const std::string v = eq == std::string::npos ? std::string() : c.substr(eq + 1);
+		uint32_t n = 0;
+		MSock& s = _s[_sel];
+		char b[16], line[160];
+
+		if (k == "I?") {
+			answerIn(procMs, "ISM43362-M3G-L44-SPI,C3.5.2.5.STM,v3.5.2,v1.4.0.rc1,v8.2.1,120000000,Inventek eS-WiFi");
+		} else if (k == "Z5") {
+			answerIn(procMs, "C4:7F:51:0A:B3:5E");
+		} else if (k == "C1") { _ssid = v; answerIn(procMs, "");
+		} else if (k == "C2") { _pass = v; answerIn(procMs, "");
+		} else if (k == "C3") { if (!num(v, n) || n > 4) return error("sec"); _sec = static_cast<int>(n); answerIn(procMs, "");
+		} else if (k == "C4") { if (!num(v, n) || n > 2) return error("dhcp"); _dhcp = static_cast<int>(n); answerIn(procMs, "");
+		} else if (k == "C0") {
+			bool ok = false;
+			for (auto& ap : aps)
+				if (ap.online && ap.ssid == _ssid && ap.pass == (_sec ? _pass : std::string()) &&
+				    (_sec != 0) == !ap.pass.empty() && _dhcp == 1)
+					ok = true;
+			if (!ok) { answerIn(joinFailMs, "", false); return; }
+			_linked = true;
+			std::snprintf(line, sizeof line, "[JOIN   ] %s,%s,0,0", _ssid.c_str(), leaseIp.format(b));
+			answerIn(joinMs, line);
+		} else if (k == "C?") {
+			char m[16], g[16], d[16];
+			std::snprintf(line, sizeof line, "%s,%s,%d,%d,0,%s,%s,%s,%s,0.0.0.0,3,0", _ssid.c_str(),
+			              _pass.c_str(), _sec, _dhcp, _linked ? leaseIp.format(b) : "0.0.0.0",
+			              leaseMask.format(m), leaseGw.format(g), leaseDns.format(d));
+			answerIn(procMs, line);
+		} else if (k == "CS") { answerIn(procMs, _linked ? "1" : "0");
+		} else if (k == "CR") { std::snprintf(line, sizeof line, "%d", rssiDbm); answerIn(procMs, line);
+		} else if (k == "CD") { _linked = false; clearSockets(); answerIn(procMs, "");
+		} else if (k == "D0") {
+			if (!_linked) return error("not joined");
+			auto it = dnsTable.find(v);
+			if (it == dnsTable.end()) { answerIn(dnsMs, "", false); return; }
+			answerIn(dnsMs, it->second.format(b));
+		} else if (k == "MR") {
+			std::string m;
+			if (_msgs.empty()) m = "[SOMA][EOMA]";
+			else { for (auto& x : _msgs) m += "[SOMA]" + x + "[EOMA]"; _msgs.clear(); ++mrRead; }
+			answerIn(procMs, m);
+		} else if (k == "P0") {
+			if (!num(v, n) || n > 3) return error("socket");
+			_sel = static_cast<int>(n);
+			answerIn(procMs, "");
+		} else if (k == "P1") { if (!num(v, n) || n != 0) return error("type"); s.type = 0; answerIn(procMs, "");
+		} else if (k == "P2") { if (!num(v, n) || n > 65535) return error("port"); s.lport = static_cast<uint16_t>(n); answerIn(procMs, "");
+		} else if (k == "P3") { if (!IpAddress::parse(v.c_str(), s.rip)) return error("ip"); answerIn(procMs, "");
+		} else if (k == "P4") { if (!num(v, n) || n == 0 || n > 65535) return error("port"); s.rport = static_cast<uint16_t>(n); answerIn(procMs, "");
+		} else if (k == "P8") { if (!num(v, n)) return error("backlog"); answerIn(procMs, "");
+		} else if (k == "P9" || k == "PK") { answerIn(procMs, "");   // ST sends them (P9=2, PK=1,3000); meaning not modelled
+		} else if (k == "P5") {
+			if (v == "0") {
+				if (s.st != MSock::Server && s.st != MSock::ServerConn) return error("no server");
+				s.st = MSock::Idle; s.rx.clear(); s.peerClosed = false;
+				answerIn(procMs, "");
+			} else if (v == "10") {      // ST: end the client's connection, keep listening
+				if (s.st != MSock::ServerConn && s.st != MSock::Server) return error("no server");
+				s.st = MSock::Server; s.rx.clear(); s.peerClosed = false;
+				answerIn(procMs, "");
+			} else if (v == "1" || v == "11") {   // Zephyr's 1, ST's 11 ("multi accept"): the same here
+				if (!_linked || s.st != MSock::Idle || s.lport == 0) return error("can't");
+				for (int i = 0; i < 4; ++i)
+					if (&_s[i] != &s && _s[i].st == MSock::Server && _s[i].lport == s.lport) return error("port in use");
+				s.st = MSock::Server;
+				answerIn(procMs, "");
+			} else return error("P5");
+		} else if (k == "P6") {
+			if (v == "0") {
+				if (s.st != MSock::Client) return error("no client");
+				s.st = MSock::Idle; s.rx.clear(); s.peerClosed = false;
+				answerIn(procMs, "");
+			} else if (v == "1") {
+				if (!_linked || s.st != MSock::Idle) return error("can't");
+				int found = -1;
+				for (size_t i = 0; i < servers.size(); ++i)
+					if (servers[i].ip == s.rip && servers[i].port == s.rport) found = static_cast<int>(i);
+				if (found < 0) { answerIn(connectFailMs, "", false); return; }
+				s.st = MSock::Client; s.server = found; s.peerClosed = false; s.rx.clear(); s.toPeer.clear();
+				s.peer = s.rip; s.peerPort = s.rport;
+				answerIn(connectMs, "");
+			} else return error("P6");
+		} else if (k == "P?") {
+			const bool c = s.st == MSock::ServerConn || s.st == MSock::Client;
+			char pb[16];
+			std::snprintf(line, sizeof line, "0,%s,%u,%s,%u,%d,0,1,0,0", c ? s.peer.format(pb) : "0.0.0.0", s.lport,
+			              _linked ? leaseIp.format(b) : "0.0.0.0", c ? s.peerPort : 0, s.st == MSock::Server || s.st == MSock::ServerConn);
+			answerIn(procMs, line);
+		} else if (k == "R1") { if (!num(v, n) || n == 0 || n > 1460) return error("len"); cfg(_sel).r1 = n; answerIn(procMs, "");
+		} else if (k == "R2") { if (!num(v, n)) return error("wait"); cfg(_sel).r2 = n; answerIn(procMs, "");
+		} else if (k == "S2") { if (!num(v, n)) return error("wait"); cfg(_sel).s2 = n; answerIn(procMs, "");
+		} else if (k == "R0") {
+			if (cfg(_sel).r1 == 0) bad("R0 before R1");
+			if (hang) return;
+			_pendingDue = true;
+			_pendingRead = true;
+			_pendingSock = _sel;
+			_pendingAt = _now + (hasData(_sel) ? procMs : std::max<uint32_t>(cfg(_sel).r2, 1));
+		} else if (k == "S3") {
+			if (v.size() != 4 || !num(v, n)) { bad("S3 not %04u"); return error("S3"); }
+			if (rest.size() != n && !(rest.size() == n + 1 && rest.back() == 0x0A)) bad("S3 length");
+			if (cfg(_sel).s2 == 0) bad("S3 before S2");
+			if (!connected(_sel)) { answerIn(procMs, "-1"); return; }
+			rest.resize(std::min<size_t>(rest.size(), n));
+			s.toPeer.insert(s.toPeer.end(), rest.begin(), rest.end());
+			if (s.st == MSock::Client && s.server >= 0) {
+				Server& sv = servers[static_cast<size_t>(s.server)];
+				sv.got.insert(sv.got.end(), rest.begin(), rest.end());
+				if (sv.echo) s.rx.insert(s.rx.end(), rest.begin(), rest.end());
+			}
+			std::snprintf(line, sizeof line, "%u", n);
+			answerIn(procMs, line);
+		} else {
+			error("unknown");
+		}
+	}
+
+	uint32_t _now = 0;
+	bool _ready = false, _inReset = false, _booting = true;   // powered: boots by itself
+	uint32_t _bootAt = 0;
+	uint32_t _rises = 0;
+	Xfer _xfer = Xfer::None;
+	bool _failed = false, _truncated = false;
+	std::vector<uint8_t> _wbuf;
+	uint8_t* _rbuf = nullptr;
+	uint16_t _rmax = 0, _rlen = 0;
+	std::vector<uint8_t> _answer;
+	bool _pendingDue = false, _pendingRead = false;
+	int _pendingSock = 0;
+	uint32_t _pendingAt = 0;
+	bool _cmdReadyDue = false;
+	bool _dropDue = false;
+	uint32_t _dropAt = 0;
+	uint32_t _cmdReadyAt = 0;
+	void (*_wake)(void*) = nullptr;
+	void* _wakeCtx = nullptr;
+
+	bool _linked = false;
+	int _sel = 0;
+	std::string _ssid, _pass;
+	int _sec = 0, _dhcp = 1;
+	MSock _s[4];
+	MSock _g;                            // R1/R2/S2 when not per socket
+	std::deque<std::string> _msgs;
+};

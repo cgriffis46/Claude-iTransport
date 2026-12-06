@@ -58,7 +58,7 @@ iTransport/itransport/   transports: the seam between "how we talk to a chip"
                          and "what the chip means"
 isensor/                 sensor base classes and one folder per sensor driver
 iNetTransport/           network interfaces (W5500 Ethernet, ESP-AT Wi-Fi,
-                         ATWINC1500 Wi-Fi, lwIP or OS sockets, DHCP, DNS, SNTP), MQTT and HTTP
+                         ATWINC1500 and ISM43362 Wi-Fi, lwIP or OS sockets, DHCP, DNS, SNTP), MQTT and HTTP
                          clients, a web server that serves files, and
                          storage/ for them (SPI flash + LittleFS, FatFs);
                          HTTPS and logins, a captive portal's parts, provision/
@@ -931,7 +931,10 @@ GNSS receivers on a UART (`iTransport`): `nmea/` holds what they share,
   (with a 50 MHz crystal through the reference divider and back, so
   `actualHz()` can be a 64 Hz step off); TX_DATA_SENT wins over
   TX_FIFO_ERROR (the board's chip raised both at each packet's end,
-  2026-12-06; counted in `txFifoErrors`); a fault records its state, op,
+  2026-12-06; counted in `txFifoErrors`), and TX_FIFO_ERROR alone is not a
+  fault: it waits for TX_DATA_SENT until the air time's timeout (twice in
+  260 packets the read on nIRQ's edge caught it alone, the chip already
+  READY); a fault records its state, op,
   MC_STATE0 and IRQ_STATUS0 in `stats()`; the first TX gets
   SpiritManagementWaCmdStrobeTx(). `load()` (frequency, FIFO) leaves READY
   with the packet in; `fire()` is the TX strobe; IRQ status polled every
@@ -1499,6 +1502,74 @@ the AP back only by a gesture at the box).
   `setReference()` may run on another thread. Not synchronised: leap 3,
   stratum 16, refId INIT.
 
+### iNetTransport: the ISM43362 (B-L475E-IOT01A Wi-Fi)
+The owner's plan (2026-12-06): the B-L475E-IOT01A on FreeRTOS with its
+Wi-Fi, then its QSPI flash (MX25R6435F) with LittleFS, the web HMI and
+datalogging, merged with the simulated ISS; Bluetooth later. Driver first,
+then a bring-up firmware (not written yet).
+- `ism43362/inc/iEsWifiBus.h`: the bus the module needs, implemented by
+  the platform (an `Stm32EsWifiSpiBus` on SPI3 is still to be written: CS
+  PE0, RST PE8, WAKEUP PB13, DRDY PE1/EXTI1, from ST's es_wifi_io.c; SPI3 is
+  shared with the SPIRIT1). READY's level and a count of its rising edges
+  (a command's answer is the rise after the command's window, as ST waits
+  for it), reset, `esBeginWrite`/`esBeginRead` (one chip-select window each;
+  a read takes 16-bit words while READY is high, the rest past `max`
+  dropped and flagged), a wake hook. 16-bit SPI, mode 0, MSB first, bytes in
+  memory order (ST's and Zephyr's way; an 8-bit SPI would swap pairs: an
+  inference).
+- `eswifi::Ism43362` (`ism43362/src`, a plain class, not a template: the
+  bus is injected): `poll(nowMs)` runs one command at a time. A command
+  waits for READY, is padded to an even length with 0x0A, and its answer is
+  read after READY's next rise. An answer is OK when it ends "\r\nOK\r\n> "
+  after the 0x15 padding, ERROR when it holds "ERROR", else Other. Start:
+  RSTN 10 ms, 500 ms, the prompt read without a command, I? (firmware), Z5
+  (MAC). Join: C1, C2 (left out for an open network), C3 (`security`, 4
+  WPA/WPA2, or 0), C4=1, C0 (the address third from the end of "[JOIN   ]
+  ssid,ip,0,0"), C? (mask, gateway, DNS counted from the end, so an SSID
+  with commas is harmless). Joined: CS and CR every `linkPollMs`; CS 0 is a
+  lost link (every socket Failed, LinkDown), joined again every `rejoinMs`
+  without JoinFailed (that's only for the join() asked for). MR every
+  `msgPollMs`; "Accepted" makes the listening sockets look with P? at once.
+  Sockets 0..3: P0 only when another socket was selected (forgotten at each
+  reset). Client: P6=0, P5=0, P1=0, P2, P3, P4, P6=1 (Zephyr's order).
+  Server: P6=0, P5=0, P1=0, P2, P8=1, P5=1; a peer is seen when P?'s second
+  field isn't 0.0.0.0 (ST's test; ST's own code disagrees on what that field
+  is, so only that is relied on). Close: P6=0 or P5=0. Receive: R1 (room in
+  the host, at most 1460), R2 (`readWaitMs`), R0; data delivered and R0
+  again at once, else every `rxPollMs`; an R0 answer with neither OK nor
+  ERROR is the peer closing (Closed), ERROR fails it. Send: S2 then
+  "S3=nnnn\r" and up to 1200 bytes in one window ("-1" fails it). R1, R2
+  and S2 are sent when the value or the socket changed: per socket or once
+  for all, the module's behaviour isn't known and both are tested. A socket
+  gives up its turn only after an R0 or S3 (otherwise two sockets' R1s undo
+  each other for ever: found by the test). D0 for DNS; `requestTime()`
+  false; `configure()` with a static address refused (Failed). A command
+  without an answer in time, or a failed transfer, resets the module
+  (every socket Failed, LinkDown, Failed; joined again by itself).
+  Requests carry a generation, so an answer for one superseded (a close
+  during a connect) is ignored. 6.3 KB code, 3.4 KB RAM (M4, gnu++14 -Os).
+- `test/sim/SimIsm43362.h`: the module byte by byte as an `iEsWifiBus`
+  (READY falls a tick after a write and rises with the answer, then again
+  once it's read; misuse counted: writes or reads while READY is low or
+  early, odd lengths, junk after a command, R0 before R1, S3 before S2),
+  with APs, a DNS table, echo and sink servers, clients connecting in,
+  peers sending and closing, a lost link, and faults (absent, hang, a read
+  that never ends). Options for the guesses: `perSocketSettings`,
+  `shortEmpty`, `closedAnswer`. Takes ST's P5=11/P5=10, P9 and PK too.
+- `Ism43362_test` (203 checks; 17 deliberate breaks caught) and
+  `Ism43362Ref_test` (35, `-DISM43362_REF_DIR=<STM32CubeL4>/Projects/B-L475E-IOT01A/Applications/WiFi/Common`):
+  ST's es_wifi.c over the same simulator through stand-ins for its
+  es_wifi_io.c (chip-select low from a command through S3's data, as ST's
+  SendData leaves it). It showed that R0's answer for a closed connection
+  must be at least 8 bytes after its "\r\n" for ST to see it (shorter is
+  ST's I/O error); the text the module sends is still a guess.
+- Not verified (Inventek's command reference couldn't be read here; ST's
+  and Zephyr's code are the reference): R0's answer for a closed
+  connection, S3's answer beyond "-1", P?'s fields, C0's answer when a join
+  fails, every timing, whether R1/R2/S2 are per socket, what P9 and PK do,
+  whether a P5=1 server takes a second client after the first leaves. Not
+  run on a module.
+
 ## Debugging on hardware
 
 The owner captures with a Saleae logic analyser and sends the CSV
@@ -1619,7 +1690,8 @@ cmake -S iWeather -B build -DSENSOR_FW_BUILD_TESTS=ON \
       [-DLITTLEFS_DIR=<littlefs v2.9.3>]                          # rain and wind tests (wind uses itransport's headers)
 ```
 
-Last known results: isensor 47 with HTS221_REF_DIR (2026-12-06, hts221_test and
+Last known results: iNetTransport 42 with ISM43362_REF_DIR and no other
+dirs (2026-12-06, Ism43362_test and Ism43362Ref_test new). isensor 47 with HTS221_REF_DIR (2026-12-06, hts221_test and
 hts221_ref_test new; hts221's at levels 0 and 3). iRadio 34 (2026-12-06, levels 0 and 3, with
 SPIRIT1_REF_DIR: spirit1_ref_test; davis_iss_test, spirit1_test and
 davis_iss_e2e_test new, itransport's tests now 16 of them). iWeather 5 (rain_core_test, rain_log_test,
@@ -1892,6 +1964,9 @@ which records the commit in `SOURCE.txt`; fix bugs here, then sync.
 51. An HTS221 driver (`isensor/hts221`), checked against ST's own driver on
     the same simulated chip; the simulated ISS sends the board's temperature
     and humidity.
+52. The ISM43362 Wi-Fi driver (`iNetTransport/ism43362`) for the
+    B-L475E-IOT01A, on a simulated module that ST's own es_wifi.c also runs
+    against.
 
 ## Open items
 
@@ -2075,5 +2150,8 @@ which records the commit in `SOURCE.txt`; fix bugs here, then sync.
   target (general knowledge). Not written: the photoeye application
   (teach-in, thresholds, the web/PLC tags), several sensors on one bus
   (XSHUT and address change), the VL53L5CX/L7CX/L8 multizone parts.
+- ISM43362: not run on a module; no bring-up firmware or STM32 bus yet;
+  no UDP, TLS (the module's own), AP mode, scanning, static addresses or
+  SNTP. See its section for what's unverified.
 - `iTransport/itransport/REMOVED.txt` is left over from the zip import;
   the files it names are already gone.

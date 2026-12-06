@@ -124,6 +124,7 @@ add_subdirectory(http)
 add_subdirectory(w5500)
 add_subdirectory(espat)
 add_subdirectory(winc1500)
+add_subdirectory(ism43362)
 add_subdirectory(sockets)
 add_subdirectory(storage)
 

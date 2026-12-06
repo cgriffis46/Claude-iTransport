@@ -297,6 +297,57 @@ static void testFaults() {
 		CHECK(d.stats().txFifoErrors == 3);
 		CHECK(chip.sent.size() == 3);
 	}
+	{   // TX_FIFO_ERROR alone first (the chip READY), TX_DATA_SENT 2 ms later,
+		// the status read on nIRQ's edge in between: sent, no fault (the
+		// board's two faults in 260 packets, 2026-12-06)
+		sim::Spirit1 chip;
+		chip.fifoErrorLeadUs = 2000;
+		sim::Spirit1Pins pins(chip);
+		spirit1_param_t p = davisParam(&pins);
+		p.irqPin = true;
+		p.pollMs = 50;
+		D d(p, chip);
+		Rig<D> r(chip, d);
+		CHECK(r.runUntil(isReady<D>, 50));
+		int sent = 0;
+		for (uint8_t k = 0; k < 3; ++k) {
+			uint8_t b[18];
+			frame(b, k);
+			CHECK(d.load(915000000 + k * 500000u, b, 18));
+			CHECK(r.runUntil(isArmed<D>, 20));
+			CHECK(d.fire());
+			bool seen = false;
+			for (int i = 0; i < 40 && !seen; ++i) {
+				const bool before = chip.nIrq();
+				r.run(1);
+				if (before && !chip.nIrq()) d.onIrq();
+				uint32_t ms;
+				seen = d.takeSent(&ms);
+			}
+			sent += seen;
+		}
+		CHECK(sent == 3);
+		CHECK(d.stats().faults == 0);
+		CHECK(d.stats().sent == 3);
+		CHECK(d.stats().txFifoErrors == 3);
+	}
+	{   // TX_FIFO_ERROR and never TX_DATA_SENT: fails at the air time's timeout
+		sim::Spirit1 chip;
+		chip.fifoErrorLeadUs = 2000;
+		sim::Spirit1Pins pins(chip);
+		D d(davisParam(&pins), chip);
+		Rig<D> r(chip, d);
+		CHECK(r.runUntil(isReady<D>, 50));
+		chip.neverSent = true;   // the lead still fires: neverSent only stops endTx()
+		uint8_t b[18];
+		frame(b, 5);
+		CHECK(d.load(915000000, b, 18));
+		CHECK(r.runUntil(isArmed<D>, 20));
+		CHECK(d.fire());
+		r.run(20);
+		CHECK(!d.failed());
+		CHECK(r.runUntil(isFailed<D>, 60));
+	}
 	{   // a fault records where it was
 		sim::Spirit1 chip;
 		chip.lockFails = true;
@@ -334,7 +385,9 @@ static void testFaults() {
 		CHECK(d.load(915000000, b, 18));
 		CHECK(r.runUntil(isArmed<D>, 20));
 		CHECK(d.fire());
-		CHECK(r.runUntil(isFailed<D>, 10));
+		r.run(20);
+		CHECK(!d.failed());   // TX_FIFO_ERROR alone isn't a fault: no TX_DATA_SENT by the timeout is
+		CHECK(r.runUntil(isFailed<D>, 50));
 		CHECK(chip.sent.empty());
 		CHECK(r.runUntil(isReady<D>, 1200));   // restarted: PCKTLEN written again
 		CHECK(sendOne(r, 915000000, 4));

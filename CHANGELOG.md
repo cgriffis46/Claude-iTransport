@@ -30,7 +30,7 @@ pull request, newest first.
   is used as it is. Built with xPack GCC 14 against ST's L4 HAL and FreeRTOS
   10.3.1 (the STM32CubeL4 package's; only services.cpp's own warning that it
   can't clear freed stacks) and 10.6.2 (none): 38 KB flash, 58.8 KB RAM (48
-  KB heap). Not run on the board.
+  KB heap). Not run on the board. ([#80](https://github.com/cgriffis46/Claude-iTransport/pull/80))
 - `Stm32EsWifiSpiBus` (`iNetTransport/hw/stm32`): `iEsWifiBus` on an STM32
   HAL SPI in 16-bit mode, as ST's es_wifi_io.c drives the module (CS, RSTN,
   WAKEUP, READY on EXTI). It is a `BusTransport`, so itransport's
@@ -44,7 +44,7 @@ pull request, newest first.
   real source with itransport's callbacks over a stand-in HAL and a wire to
   `SimIsm43362`, with `eswifi::Ism43362` on top: start, join, DNS, a 3000
   byte echo, an accept, a module that never drops READY and a lost
-  interrupt. Not run on a board.
+  interrupt. Not run on a board. ([#80](https://github.com/cgriffis46/Claude-iTransport/pull/80))
 - `eswifi::Ism43362` (`iNetTransport/ism43362`): the Inventek ISM43362
   (eS-WiFi) in SPI mode, the B-L475E-IOT01A's Wi-Fi, as an `iWifiDevice` for
   `xWifi`. It is a non-blocking state machine over `iEsWifiBus`, a new

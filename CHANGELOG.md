@@ -40,6 +40,10 @@ pull request, newest first.
   B-L475E-IOT01A that sends as a Davis ISS, timed by the RTC on the LSE,
   with made-up weather and a log on the ST-LINK's COM port. Built with
   GCC 14 against STM32CubeL4 (28 KB). Not run on the board.
+- `l475_davis_iss`: `-DISS_FIXED_WEATHER=ON` sends fixed values (50.0 F,
+  30 % RH, 10 mph from 90 degrees) to read a console's scaling. A Davis
+  console has heard the board; it showed 124 F and 80 % RH for values that
+  were meant to be 60-76 F and 40-70 %. Not yet explained.
 
 ### 2026-11-07
 

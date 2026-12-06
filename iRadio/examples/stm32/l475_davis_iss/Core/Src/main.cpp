@@ -40,6 +40,9 @@
 #ifndef ISS_TX_ID
 #define ISS_TX_ID 1   /* the transmitter ID the console is set to, 1..8 */
 #endif
+#ifndef ISS_FIXED_WEATHER
+#define ISS_FIXED_WEATHER 0   /* 1: 50.0 F, 30 % RH, 10 mph from 90 degrees, always */
+#endif
 #if ISS_TX_ID < 1 || ISS_TX_ID > 8
 #error "ISS_TX_ID is 1..8"
 #endif
@@ -133,6 +136,13 @@ static IssSensors synthetic(uint32_t s) {
 	x.uvIndex = 3.2f;
 	x.solarWm2 = (float)triangle(s, 1200, 100, 800);
 	x.batteryLow = false;
+#if ISS_FIXED_WEATHER
+	// fixed values, to read a console's scaling from what it shows
+	x.tempF = 50.0f;
+	x.humidityPct = 30.0f;
+	x.windMph = 10;
+	x.windDirDeg = 90.0f;
+#endif
 	return x;
 }
 
@@ -180,8 +190,8 @@ int main() {
 	tx.begin((uint8_t)(ISS_TX_ID - 1), davis_band_us);
 	static IssSender<spirit1<L475SpiBlockTransport>> sender(radio, tx, clock.ticksPerSecond());
 
-	logLine("\r\nl475_davis_iss: Davis VP2 ISS, transmitter ID %d, US band, %lu ticks/s from the %s\r\n",
-		ISS_TX_ID, (unsigned long)clock.ticksPerSecond(), g_lse ? "LSE crystal" : "LSI (NO LSE: timing is off by up to a few %)");
+	logLine("\r\nl475_davis_iss: Davis VP2 ISS, transmitter ID %d, US band,%s %lu ticks/s from the %s\r\n",
+		ISS_TX_ID, ISS_FIXED_WEATHER ? " fixed weather (50.0 F, 30 % RH, 10 mph from 90)," : "", (unsigned long)clock.ticksPerSecond(), g_lse ? "LSE crystal" : "LSI (NO LSE: timing is off by up to a few %)");
 
 	bool started = false, wasFailed = false;
 	uint32_t lastStats = 0, lastSent = 0;

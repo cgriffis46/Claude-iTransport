@@ -284,6 +284,30 @@ static void testFaults() {
 		CHECK(sendOne(r, 915000000, 4));
 		CHECK(last(chip).vcoOk);   // calibrated again after the restart
 	}
+	{   // TX_FIFO_ERROR raised as each packet ends: sent, counted, no fault
+		sim::Spirit1 chip;
+		chip.fifoErrorAtEnd = true;
+		sim::Spirit1Pins pins(chip);
+		D d(davisParam(&pins), chip);
+		Rig<D> r(chip, d);
+		CHECK(r.runUntil(isReady<D>, 50));
+		for (uint8_t k = 0; k < 3; ++k) CHECK(sendOne(r, 915000000 + k * 500000u, k));
+		CHECK(d.stats().faults == 0);
+		CHECK(d.stats().sent == 3);
+		CHECK(d.stats().txFifoErrors == 3);
+		CHECK(chip.sent.size() == 3);
+	}
+	{   // a fault records where it was
+		sim::Spirit1 chip;
+		chip.lockFails = true;
+		sim::Spirit1Pins pins(chip);
+		D d(davisParam(&pins), chip);
+		Rig<D> r(chip, d);
+		CHECK(r.runUntil(isFailed<D>, 100));
+		CHECK(d.stats().failState == spirit1_wait_ops);
+		CHECK(d.stats().failOpKind == 4);   // a Wait
+		CHECK((d.stats().failMc >> 1) == spirit::kStateLockWon);
+	}
 	{   // TX_DATA_SENT but still in TX
 		sim::Spirit1 chip;
 		chip.stayTx = true;

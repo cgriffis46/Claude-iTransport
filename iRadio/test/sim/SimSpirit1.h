@@ -64,6 +64,7 @@ public:
 	bool     stuck = false;      // a transfer never finishes
 	bool     neverSent = false;  // TX never finishes
 	bool     stayTx = false;     // TX_DATA_SENT raised but the chip stays in TX
+	bool     fifoErrorAtEnd = false;   // TX_FIFO_ERROR with TX_DATA_SENT, as the B-L475E-IOT01A's chip seemed to (2026-12-06)
 	uint8_t  synthConfig1 = 0x5B;   // SYNTH_CONFIG1 after a reset: made up (bit 7, the reference divider, off)
 	uint16_t deviceInfo = 0x0130;   // DEVICE_INFO1/0 after a reset: made up (version 0x30 is ST's SPIRIT_VERSION_3_0 guess)
 
@@ -298,6 +299,7 @@ private:
 	void endTx() {
 		_tx = false;
 		_r[0xFD] |= spirit::kIrq0TxDataSent;
+		if (fifoErrorAtEnd) _r[0xFD] |= spirit::kIrq0TxFifoError;
 		if (!stayTx) { _state = _next = spirit::kStateReady; }
 		if (onTxEnd) onTxEnd(sent.back());
 	}

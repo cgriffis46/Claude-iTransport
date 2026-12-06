@@ -225,8 +225,13 @@ int main() {
 		}
 		if (radio.failed() != wasFailed) {
 			wasFailed = radio.failed();
-			logLine("%lu radio: %s (faults %lu)\r\n", (unsigned long)ms, wasFailed ? "FAILED, restarting" : "back",
-				(unsigned long)radio.stats().faults);
+			const spirit1_stats_t& st = radio.stats();
+			if (wasFailed)
+				logLine("%lu radio: FAILED, restarting (faults %lu; state %u, op %u kind %u reg 0x%02X, MC_STATE0 0x%02X,"
+					" IRQ_STATUS0 0x%02X)\r\n", (unsigned long)ms, (unsigned long)st.faults, st.failState, st.failOp,
+					st.failOpKind, st.failAddr, st.failMc, st.failIrq0);
+			else
+				logLine("%lu radio: back (faults %lu)\r\n", (unsigned long)ms, (unsigned long)st.faults);
 		}
 		if (started) {
 #if ISS_SWEEP
@@ -255,10 +260,10 @@ int main() {
 			lastStats = ms;
 			const auto& s = sender.stats();
 			logLine("%lu stats: sent %lu (%lu in the last minute), skipped %lu, load fails %lu, latest %lu ticks late,"
-				" radio faults %lu, VCO lock fails %lu, log lines dropped %lu\r\n",
+				" radio faults %lu, VCO lock fails %lu, TX FIFO flags %lu, log lines dropped %lu\r\n",
 				(unsigned long)ms, (unsigned long)s.sent, (unsigned long)(s.sent - lastSent), (unsigned long)s.skipped,
 				(unsigned long)s.loadFails, (unsigned long)s.maxLateTicks, (unsigned long)radio.stats().faults,
-				(unsigned long)radio.stats().lockFails, (unsigned long)g_dropped);
+				(unsigned long)radio.stats().lockFails, (unsigned long)radio.stats().txFifoErrors, (unsigned long)g_dropped);
 			lastSent = s.sent;
 		}
 		logPump();

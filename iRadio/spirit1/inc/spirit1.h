@@ -114,6 +114,11 @@ typedef struct spirit1_stats_t {
 	uint32_t lockFails;      // LOCKWON more than 5 times while calibrating
 	uint8_t  partNumber, version;   // DEVICE_INFO1/0
 	uint8_t  vcoTx, vcoRx;   // the last calibration's words
+	uint32_t txFifoErrors;   // TX_FIFO_ERROR raised with TX_DATA_SENT (the packet went; counted, not a fault)
+	// the last fault: the state it was in (spirit1_state_t), the op being
+	// run (its index, kind and register: ops only), MC_STATE0 last read and
+	// IRQ_STATUS0 last read
+	uint8_t  failState, failOp, failOpKind, failAddr, failMc, failIrq0;
 } spirit1_stats_t;
 
 template <typename TTransport>

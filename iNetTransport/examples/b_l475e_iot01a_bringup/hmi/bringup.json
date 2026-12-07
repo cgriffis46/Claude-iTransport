@@ -1,0 +1,83 @@
+{
+  "name": "bringup",
+  "display": {"type": "ssd1306", "height": 64},
+  "refreshMs": 1000,
+  "samples": {
+    "sys.days": 0,
+    "sys.time": 4425,
+    "sys.heap": 9216,
+    "sys.heap_min": 7680,
+    "flash.boots": 12,
+    "flash.ok": true,
+    "flash.used_kb": 52,
+    "flash.ops": 18234,
+    "flash.fails": 0,
+    "wifi.link": true,
+    "wifi.rssi": -58,
+    "wifi.joins": 1,
+    "wifi.lost": 0,
+    "wifi.rx_kb": 214,
+    "wifi.tx_kb": 1730,
+    "web.requests": 388,
+    "web.errors": 0,
+    "web.active": 1,
+    "echo.conns": 3
+  },
+  "screens": [
+    {"id": "board",
+     "keys": {"down": "wifi", "right": "wifi"},
+     "items": [
+       {"at": [0, 0], "text": "B-L475E-IOT01A"},
+       {"at": [0, 1], "text": "Up"},
+       {"at": [7, 1], "value": "sys.days", "width": 3, "unit": "d"},
+       {"at": [13, 1], "time": "sys.time", "format": "hhmmss"},
+       {"at": [0, 2], "text": "Heap free"},
+       {"at": [15, 2], "value": "sys.heap", "width": 6},
+       {"at": [0, 3], "text": "Heap lowest"},
+       {"at": [15, 3], "value": "sys.heap_min", "width": 6},
+       {"at": [0, 4], "text": "Start number"},
+       {"at": [15, 4], "value": "flash.boots", "width": 6}
+     ]},
+    {"id": "wifi",
+     "keys": {"up": "board", "left": "board", "back": "board", "down": "flash", "right": "flash"},
+     "items": [
+       {"at": [0, 0], "text": "Wi-Fi ISM43362"},
+       {"at": [17, 0], "state": "wifi.link", "on": "  UP", "off": "DOWN"},
+       {"at": [0, 1], "text": "RSSI"},
+       {"at": [13, 1], "value": "wifi.rssi", "width": 4, "unit": " dBm"},
+       {"at": [0, 2], "text": "Joins"},
+       {"at": [15, 2], "value": "wifi.joins", "width": 6},
+       {"at": [0, 3], "text": "Links lost"},
+       {"at": [15, 3], "value": "wifi.lost", "width": 6},
+       {"at": [0, 4], "text": "Received"},
+       {"at": [11, 4], "value": "wifi.rx_kb", "width": 7, "unit": " KB"},
+       {"at": [0, 5], "text": "Sent"},
+       {"at": [11, 5], "value": "wifi.tx_kb", "width": 7, "unit": " KB"}
+     ]},
+    {"id": "flash",
+     "keys": {"up": "wifi", "left": "wifi", "back": "board", "down": "web", "right": "web"},
+     "items": [
+       {"at": [0, 0], "text": "QSPI flash"},
+       {"at": [17, 0], "state": "flash.ok", "on": "  OK", "off": "FAIL"},
+       {"at": [0, 1], "text": "LittleFS used"},
+       {"at": [14, 1], "value": "flash.used_kb", "width": 4, "unit": " KB"},
+       {"at": [0, 2], "text": "Operations"},
+       {"at": [11, 2], "value": "flash.ops", "width": 10},
+       {"at": [0, 3], "text": "Failed"},
+       {"at": [15, 3], "value": "flash.fails", "width": 6}
+     ]},
+    {"id": "web",
+     "keys": {"up": "flash", "left": "flash", "back": "board"},
+     "items": [
+       {"at": [0, 0], "text": "Web server"},
+       {"at": [0, 1], "text": "Requests"},
+       {"at": [11, 1], "value": "web.requests", "width": 10},
+       {"at": [0, 2], "text": "Errors"},
+       {"at": [15, 2], "value": "web.errors", "width": 6},
+       {"at": [0, 3], "text": "Clients now"},
+       {"at": [19, 3], "value": "web.active", "width": 2},
+       {"at": [0, 4], "text": "Echo connections"},
+       {"at": [17, 4], "value": "echo.conns", "width": 4}
+     ]}
+  ]
+}

@@ -32,9 +32,23 @@
 #define WIFI_WAKE_HIGH 0
 #endif
 
-/* Echo clients served at once. The module has four sockets. */
+/* The web HMI (web.cpp; CMake's WEB_HMI, on by default, not in the AWS
+ * build): the HMI page on port 80, WEB_CLIENTS connections at once. */
+#ifndef BRINGUP_WEB
+#define BRINGUP_WEB 0
+#endif
+#ifndef WEB_CLIENTS
+#define WEB_CLIENTS 2
+#endif
+
+/* Echo clients served at once. The module has four sockets: with the web
+ * HMI's two, one echo client and one spare. */
 #ifndef WIFI_ECHO_CLIENTS
+#if BRINGUP_WEB
+#define WIFI_ECHO_CLIENTS 1
+#else
 #define WIFI_ECHO_CLIENTS 3
+#endif
 #endif
 
 /* The AWS build (CMake builds it as b_l475e_iot01a_aws when MBEDTLS_DIR is

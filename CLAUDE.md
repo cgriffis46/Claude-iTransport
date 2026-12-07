@@ -1752,6 +1752,44 @@ datalogging.
   65 KB flash, 60.3 KB RAM (LittleFS 20.5 KB of code); 44 KB / 59.1 KB
   without LittleFS. Not run on the board.
 
+### iNetTransport: the web HMI on the QSPI flash (B-L475E-IOT01A)
+The owner's plan's next step (2026-12-07), in `examples/b_l475e_iot01a_bringup`:
+- `hmi/bringup.json` (SSD1306 128x64, four screens: board, Wi-Fi, flash, web;
+  19 tags). CMake runs iDisplay's `hmi_gen.py` on it; `tools/embed_pages.py`
+  (stdlib Python) turns the preview page (37.7 KB) and a gzipped copy (12 KB,
+  mtime 0) into `web_pages.cpp` (`kWebPages`, `HttpMemoryFiles::File`).
+- `Core/Src/web.cpp`: `web_install_pages()` reads each page back from LittleFS
+  (`/www`) and writes only those that differ (`HttpLittleFsFiles::writeFile()`,
+  read back again); a page that can't be written is removed (best effort:
+  removing needs programs too) and `web_start()` then serves the firmware's
+  pages only that run. `WebHmi` (net, tags, flash source injected): `GET /`
+  302 to `/hmi.html#live`; `GET /api/tags` passes the raw `names=` value
+  (copied out, 384 bytes at most, when other parameters follow; 414 past
+  that) to `writeTagsJson()` into a 1 KB buffer on the client's stack (500 if
+  it doesn't fit); the rest `HttpStaticFiles` over the flash, then the
+  firmware. xHttpServer: 2 clients (`WEB_CLIENTS`), 1 KB requests, 4 KB
+  stacks, 3 s idle timeout; daemon 1.5 KB. Plain HTTP, read only (the page's
+  Live mode never writes); no uploads (`HttpFileAdmin` needs WebAuth, which
+  wants HTTPS).
+- `bringup.cpp`: the tags are an `xTagTable` over 32-bit copies the bring-up
+  thread refreshes every 500 ms (from `xPortGetFreeHeapSize()`,
+  `flash_values()`, the module's stats, `web_stats()`, the echo count), so
+  client threads read them without a lock. Echo drops to 1 client with the
+  web HMI (`WIFI_ECHO_CLIENTS`); the heap is 64 KB (`BRINGUP_WEB`).
+  `flash.cpp`: LittleFS's lock is now an osMutex (`OsLock`), `flash_fs()`.
+  `syscalls.c` has `_open` (HttpFiles.cpp's stdio source pulls in fopen).
+- CMake `WEB_HMI` (default ON, Python 3 needed; not in the AWS build). 141 KB
+  flash, 79.0 KB RAM with LittleFS; 116 KB / 76.0 KB without; 69 KB / 60.3 KB
+  with it off (all with a network set: without `wifi_secrets.h` the linker
+  drops everything after the module step).
+- `BringupWeb_test` (iNetTransport, needs LITTLEFS_DIR and Python 3; 40
+  checks): web.cpp built as the firmware builds it (BRINGUP_LITTLEFS) on
+  test/stub + stub_cmsis, the real generated page, LittleFS on `SimQspiChip`,
+  `WebHmi` on SocketNetDevice asked by curl, `web_start()` with the chip
+  refusing programs, and every tag the JSON reads found in bringup.cpp's table.
+  Built with `--gc-sections` (xHmi.cpp is there for `formatNumber()` only).
+  10 deliberate breaks caught. Not run on the board.
+
 ## Debugging on hardware
 
 The owner captures with a Saleae logic analyser and sends the CSV
@@ -1872,8 +1910,9 @@ cmake -S iWeather -B build -DSENSOR_FW_BUILD_TESTS=ON \
       [-DLITTLEFS_DIR=<littlefs v2.9.3>]                          # rain and wind tests (wind uses itransport's headers)
 ```
 
-Last known results: iNetTransport 50 with MBEDTLS_DIR, LITTLEFS_DIR and
-STM32L4_HAL_DIR (2026-12-07: QspiNorFlash_test and QspiNorFlash_hal_test new),
+Last known results: iNetTransport 51 with MBEDTLS_DIR, LITTLEFS_DIR and
+STM32L4_HAL_DIR (2026-12-07: BringupWeb_test new). iNetTransport 50 with
+the same (2026-12-07: QspiNorFlash_test and QspiNorFlash_hal_test new),
 iWeather 6 with LITTLEFS_DIR and PLCTransport 9 against it (after
 LittleFsNor's change). iNetTransport 47 with MBEDTLS_DIR and no other dirs
 (2026-12-07: MbedTlsClient_test and xMqttTls_test new; 46 at ITRANSPORT_DEBUG
@@ -2163,6 +2202,9 @@ which records the commit in `SOURCE.txt`; fix bugs here, then sync.
 55. The B-L475E-IOT01A's QSPI flash: `iNorFlash`, `QspiNorFlash` on
     `iQspiBus`, `Stm32QspiBus` tested on ST's real HAL over a simulated
     QUADSPI, and LittleFS on the chip in the bring-up.
+56. The B-L475E-IOT01A's web HMI: iDisplay's HMI page for the bring-up's
+    panel, embedded in the firmware, kept on the QSPI flash and served with
+    its live tags by `xHttpServer`.
 
 ## Open items
 
@@ -2172,6 +2214,10 @@ which records the commit in `SOURCE.txt`; fix bugs here, then sync.
   is unknown (general knowledge says some balk). No mDNS responder yet.
   HTTPS has not run on an F207 or an ESP32: handshake time and RAM there
   are estimates.
+- The B-L475E-IOT01A web HMI: not run on the board. How fast the ISM43362
+  serves the page, how a browser's extra connections fare with two sockets,
+  and the heap's low point are unknown. Read only; uploads and edits need
+  HTTPS and WebAuth on the board (about 30 KB of heap a TLS connection).
 - Storage: `SpiNorFlash` and LittleFS have run only against
   `SimSpiNor`, and FatFs only on a RAM disk. No real chip, card, SDIO or
   CubeMX FATFS project yet. `SpiNorFlash` uses single SPI at 4 KB erase

@@ -270,6 +270,46 @@ if(SENSOR_FW_BUILD_TESTS)
         add_test(NAME StorageWeb_test COMMAND StorageWeb_test)
     endif()
 
+    # The B-L475E-IOT01A bring-up's web HMI (web.cpp) as the firmware builds
+    # it: the HMI page made by iDisplay's hmi_gen.py and embedded by its
+    # tools/embed_pages.py, installed on LittleFS on a simulated MX25R6435F,
+    # served on SocketNetDevice to curl. Needs LITTLEFS_DIR and Python 3.
+    find_package(Python3 COMPONENTS Interpreter)
+    if(UNIX AND NOT INET_SOCKETS_LWIP AND TARGET inet_littlefs AND Python3_Interpreter_FOUND)
+        set(L475_DIR ${CMAKE_CURRENT_SOURCE_DIR}/examples/b_l475e_iot01a_bringup)
+        set(IDISPLAY_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../iDisplay)
+        set(L475_HMI ${CMAKE_CURRENT_BINARY_DIR}/l475_hmi)
+        add_custom_command(OUTPUT ${L475_HMI}/bringup_preview.html
+            COMMAND Python3::Interpreter ${IDISPLAY_DIR}/hmi/tools/hmi_gen.py ${L475_DIR}/hmi/bringup.json
+                    --out-dir ${L475_HMI} --force
+            DEPENDS ${L475_DIR}/hmi/bringup.json ${IDISPLAY_DIR}/hmi/tools/hmi_gen.py
+                    ${IDISPLAY_DIR}/hmi/tools/hmi_render.js ${IDISPLAY_DIR}/hmi/tools/preview_template.html
+            VERBATIM)
+        add_custom_command(OUTPUT ${L475_HMI}/web_pages.cpp
+            COMMAND Python3::Interpreter ${L475_DIR}/tools/embed_pages.py ${L475_HMI}/web_pages.cpp
+                    /hmi.html=${L475_HMI}/bringup_preview.html --gzip
+            DEPENDS ${L475_HMI}/bringup_preview.html ${L475_DIR}/tools/embed_pages.py
+            VERBATIM)
+        add_executable(BringupWeb_test test/BringupWeb_test.cpp ${L475_DIR}/Core/Src/web.cpp
+            ${L475_HMI}/web_pages.cpp ${XNET_SOURCES} storage/src/QspiNorFlash.cpp
+            ${IDISPLAY_DIR}/hmi/src/xTagTable.cpp ${IDISPLAY_DIR}/hmi/src/xTagJson.cpp ${IDISPLAY_DIR}/hmi/src/xHmi.cpp)
+        target_include_directories(BringupWeb_test PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/test/stub_cmsis
+            ${CMAKE_CURRENT_SOURCE_DIR}/test/stub
+            ${CMAKE_CURRENT_SOURCE_DIR}/test/sim
+            ${CMAKE_CURRENT_SOURCE_DIR}/hw/freertos/inc
+            ${L475_DIR}/Core/Inc
+            ${IDISPLAY_DIR}/hmi/inc ${IDISPLAY_DIR}/gui/inc ${IDISPLAY_DIR}/inc)
+        target_compile_definitions(BringupWeb_test PRIVATE BRINGUP_LITTLEFS=1 BRINGUP_DIR="${L475_DIR}")
+        target_link_libraries(BringupWeb_test PRIVATE inet_littlefs inet_sockets inet_mqtt inet_http Threads::Threads)
+        # xHmi.cpp only for formatNumber(), as in the firmware: the rest
+        # (and what it calls in iDisplay's core) is dropped, not linked.
+        target_compile_options(BringupWeb_test PRIVATE -ffunction-sections -fdata-sections)
+        target_link_options(BringupWeb_test PRIVATE -Wl,--gc-sections)
+        add_test(NAME BringupWeb_test COMMAND BringupWeb_test)
+        set_tests_properties(BringupWeb_test PROPERTIES TIMEOUT 120)
+    endif()
+
     # The same over lwIP itself, built here for the PC.
     set(LWIP_DIR "" CACHE PATH "An lwIP source tree, to build Lwip_test")
     if(UNIX AND NOT LWIP_DIR STREQUAL "")

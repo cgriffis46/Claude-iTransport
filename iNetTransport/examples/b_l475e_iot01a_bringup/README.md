@@ -1,4 +1,4 @@
-# b_l475e_iot01a_bringup: the B-L475E-IOT01A's QSPI flash, Wi-Fi (and AWS IoT)
+# b_l475e_iot01a_bringup: the B-L475E-IOT01A's QSPI flash, Wi-Fi, web HMI (and AWS IoT)
 
 First the board's QSPI flash (a Macronix MX25R6435F, 8 MB, on QUADSPI): the
 chip's JEDEC ID, quad mode, high-performance mode at 40 MHz, then LittleFS
@@ -7,9 +7,17 @@ Then it brings up the board's Wi-Fi module (an Inventek ISM43362, eS-WiFi, on SP
 on FreeRTOS, one step at a time, and says on the log what each step found:
 the module (reset, prompt, firmware, MAC), joining the network, the address
 the module's own DHCP got, a DNS lookup, then the echo service on port 7 for
-`iNetTransport/tools/net_bringup.py`.
+`iNetTransport/tools/net_bringup.py` and the web HMI on port 80: iDisplay's
+HMI page for `hmi/bringup.json` (the board's uptime and heap, the Wi-Fi's
+link, RSSI and traffic, the flash's start count and use, the web server's
+own counters), served from LittleFS on the QSPI flash, its values live from
+`GET /api/tags`.
 
 ```
+WebHmi (web.cpp)          xHttpServer: / -> /hmi.html#live, /api/tags, the pages
+  -> HttpLittleFsFiles    (iNetTransport/storage: /www on LittleFS), then the firmware's copy
+  -> idisplay::xTagTable  (iDisplay/hmi: the values below), writeTagsJson()
+
 LittleFsNor               (iNetTransport/storage: LittleFS with static buffers)
   -> QspiNorFlash         (iNetTransport/storage: the chip's commands, an iNorFlash)
   -> Stm32QspiBus         (iNetTransport/hw/stm32: ST's HAL QSPI, interrupt-driven)
@@ -25,7 +33,9 @@ against a simulated module (`Ism43362_test`, `Stm32EsWifiSpiBus_test`), and
 ST's own es_wifi.c runs against the same simulation (`Ism43362Ref_test`).
 The flash's driver runs on the PC against a simulated MX25R6435F
 (`QspiNorFlash_test`), and with `Stm32QspiBus` on ST's real HAL QSPI driver
-over a simulated QUADSPI peripheral (`QspiNorFlash_hal_test`).
+over a simulated QUADSPI peripheral (`QspiNorFlash_hal_test`). The web HMI
+(`web.cpp`, with the real generated page) runs on the PC over LittleFS on that
+simulated chip and real sockets (`BringupWeb_test`).
 Inventek's command reference wasn't read: the commands, pins and SPI framing
 are from ST's es_wifi.c / es_wifi_io.c and Zephyr's eswifi driver.
 
@@ -44,11 +54,17 @@ cmake -S . -B build -G "Unix Makefiles" -DLITTLEFS_DIR=<littlefs v2.9.3>
 cmake --build build
 ```
 
-`build/b_l475e_iot01a_bringup.bin`: about 65 KB of flash, 60.3 KB of RAM
-(48 KB of it the FreeRTOS heap); LittleFS is 20.5 KB of that flash. Without
-`-DLITTLEFS_DIR` (the flash checked, no file system): about 44 KB of flash,
-59.1 KB of RAM. LittleFS: `git clone --branch v2.9.3
-https://github.com/littlefs-project/littlefs`.
+`build/b_l475e_iot01a_bringup.bin`: about 141 KB of flash, 79.0 KB of RAM
+(64 KB of it the FreeRTOS heap); the web HMI's pages are 49 KB of that flash
+(the page, 37.7 KB, and its gzipped copy, 12 KB), its code about 24 KB,
+LittleFS 20.5 KB. Without `-DLITTLEFS_DIR` (the flash checked, no file
+system, the pages served from the firmware): about 116 KB of flash, 76.0 KB
+of RAM. With `-DWEB_HMI=OFF` (no web server, three echo clients, the heap 48
+KB): about 69 KB of flash, 60.3 KB of RAM. LittleFS: `git clone --branch
+v2.9.3 https://github.com/littlefs-project/littlefs`. The web HMI needs
+Python 3 at build time (iDisplay's `hmi_gen.py` makes the page). These sizes
+are with a network set: without `wifi_secrets.h` the Wi-Fi steps after the
+module (and so the services and the web server) are dropped by the linker.
 
 Options: `-DWIFI_SSID=... -DWIFI_PASS=...` instead of the file;
 `-DWIFI_SPI_PRESCALER=SPI_BAUDRATEPRESCALER_32` for SPI3 at 2.5 MHz instead of
@@ -79,9 +95,13 @@ freed client thread's stack isn't cleared (`configHEAP_CLEAR_MEMORY_ON_FREE`).
 [    ....] [wifi] joined in ... ms, RSSI -50 dBm
 [    ....] [wifi] address 192.168.1.23/24, gateway 192.168.1.1, dns 192.168.1.1 (the module's DHCP)
 [    ....] [wifi] DNS: pool.ntp.org is ...
-[    ....] [wifi] services: echo :7, 3 clients at once
+[    ....] [wifi] services: echo :7, 1 clients at once
+[    ....] [web] /www/hmi.html: written to the flash (37703 B, ... ms)        (later starts: "on the flash already")
+[    ....] [web] /www/hmi.html.gz: written to the flash (12031 B, ... ms)
+[    ....] [web] HMI on http://192.168.1.23/ (-> /hmi.html#live), 2 clients at once; pages: 0 on the flash already, 2 written, 0 from the firmware
 [   10.0.] [stats] up 10 s, heap free ... (lowest ...)
 [   10.0.] [stats] flash: ... operations, 0 failed, 0 aborted, 0 HAL errors, 0 re-inits
+[   10.0.] [stats] web: ... connections, ... requests, 0 answered with errors, ... timeouts, 0 refused (no thread), 0 now
 ```
 
 The first start formats the chip's file system (LittleFS erases only what
@@ -93,8 +113,14 @@ without a network still shows them.
 3. From the PC, on the same network:
 
 ```
-python3 iNetTransport/tools/net_bringup.py 192.168.1.23 --wifi --clients 3
+python3 iNetTransport/tools/net_bringup.py 192.168.1.23 --wifi --clients 1
 ```
+
+and open `http://192.168.1.23/` in a browser: it goes on to the HMI page in
+Live mode, a 128x64 panel drawn as iDisplay draws it, four screens (board,
+Wi-Fi, flash, web) moved through with the page's keys, the values read every
+second. The page's Samples mode shows the JSON's made-up values instead. Edits
+on the page never reach the board (the preview never writes).
 
 When a step fails the log says what to look at. READY (PE1) never rising
 means the module isn't running; READY rising but nothing answered points at
@@ -213,7 +239,36 @@ name).
 - No Device Shadow, Jobs or OTA, no fleet provisioning, no key in secure
   storage (it's in flash, in the image).
 
+## The web HMI
+
+- The panel is `hmi/bringup.json` (an SSD1306 128x64 layout: the same JSON
+  would drive a real panel through `xHmi`). CMake runs iDisplay's
+  `hmi_gen.py` on it and `tools/embed_pages.py` turns the preview page (and a
+  gzipped copy) into `web_pages.cpp`, so the firmware carries the page.
+- At each start `web_install_pages()` compares the pages on the flash
+  (`/www/hmi.html`, `/www/hmi.html.gz`) with the firmware's and writes only
+  those that differ (whole, the old file replaced in one step, read back):
+  a new firmware brings its page along, a same one writes nothing. If one
+  can't be written, the firmware's pages are served for that run.
+- The server: `GET /` is a 302 to `/hmi.html#live`; `GET /api/tags?names=`
+  answers from an `xTagTable` of values the bring-up thread copies every half
+  second (32 bits each, so a client thread reads them whole); anything else
+  comes from the flash, then from the firmware's copy (gzipped to a browser
+  that takes it). Two connections at once (`-DWEB_CLIENTS`), each with a 4 KB
+  thread from the heap while connected; one echo client is left
+  (`-DWIFI_ECHO_CLIENTS`): the module has four sockets.
+- Plain HTTP and read only: nothing is written through it and no login is
+  asked for. Uploading pages (`HttpFileAdmin`) needs `WebAuth`, which wants
+  HTTPS: not in this firmware (mbedTLS's server would take about 30 KB of
+  heap a connection).
+- The AWS build has no web HMI.
+
 ## What isn't known
+
+- **The web HMI on the board**: never run there. How fast the module serves
+  a 12 KB page (each R0/S3 is a command), whether a browser's second
+  connection waits for a free socket gracefully, and the heap's low point
+  with two clients are unknown; the stats line logs the heap's lowest.
 
 - **The QSPI flash on the board**: never run there. The chip's commands,
   register bits, timings and the peripheral's settings are ST's (the BSP's

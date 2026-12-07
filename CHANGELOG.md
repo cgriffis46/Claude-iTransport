@@ -10,6 +10,33 @@ pull request, newest first.
 ### 2026-12-07
 
 #### Added
+- The B-L475E-IOT01A bring-up's web HMI
+  (`iNetTransport/examples/b_l475e_iot01a_bringup`, `Core/Src/web.cpp`):
+  iDisplay's HMI page for a new panel, `hmi/bringup.json` (the board's uptime
+  and heap, the Wi-Fi's link, RSSI and traffic, the flash's start count and
+  use, the web server's counters), served by `xHttpServer` on port 80 over the
+  ISM43362.
+  - The page is made at build time by `hmi_gen.py` and embedded with a gzipped
+    copy by the new `tools/embed_pages.py`.
+  - At each start the pages are written to LittleFS on the QSPI flash
+    (`/www`) where they differ from the firmware's, read back and compared;
+    if one can't be written, the firmware's copy is served that run.
+  - `GET /` redirects to `/hmi.html#live`. `GET /api/tags?names=` answers
+    with `idisplay::writeTagsJson()` over an `xTagTable` of values the
+    bring-up thread copies every half second. Everything else comes from the
+    flash, then the firmware.
+  - Plain HTTP and read only, two clients. The echo service drops to one
+    client (the module has four sockets) and the heap grows to 64 KB.
+  - CMake's `WEB_HMI` (on by default; needs Python 3) controls it. The AWS
+    build has no web HMI.
+  - LittleFS now has an osMutex lock, since the web server's threads use it
+    too.
+  - Sizes: 141 KB of flash and 79.0 KB of RAM with LittleFS.
+  - `BringupWeb_test` runs `web.cpp` with the real generated page over
+    LittleFS on the simulated MX25R6435F and real sockets, with curl, and
+    checks that every tag the JSON reads is in `bringup.cpp`'s table.
+    10 deliberate breaks were caught.
+  - Not run on the board.
 - `QspiNorFlash` (`iNetTransport/storage`): a NOR flash on a quad SPI
   controller, for the B-L475E-IOT01A's Macronix MX25R6435F (8 MB). It is
   platform-free, on the new `iQspiBus` (command, read, write, and the

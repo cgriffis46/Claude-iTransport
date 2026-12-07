@@ -16,6 +16,9 @@
 #   -DWIFI_SSID=... -DWIFI_PASS=...  the network (or Core/Inc/wifi_secrets.h)
 #   -DWIFI_SPI_PRESCALER=SPI_BAUDRATEPRESCALER_32   SPI3 slower (default /8, 10 MHz)
 #   -DWIFI_WAKE_HIGH=ON              WAKEUP (PB13) high, as Zephyr drives it (default low, ST's)
+#   -DWEB_HMI=OFF                    no web HMI (default on, not in the AWS build: the HMI page of
+#                                    hmi/bringup.json on port 80, from LittleFS with LITTLEFS_DIR;
+#                                    needs Python 3 at build time for iDisplay's hmi_gen.py)
 #   -DLITTLEFS_DIR=...               LittleFS 2.9 (git clone --branch v2.9.3
 #                                    https://github.com/littlefs-project/littlefs): the file system
 #                                    on the QSPI flash (without it: the flash only)
@@ -46,6 +49,7 @@ set(WIFI_SPI_PRESCALER "" CACHE STRING "SPI3 prescaler, e.g. SPI_BAUDRATEPRESCAL
 option(WIFI_WAKE_HIGH "WAKEUP (PB13) high while running, as Zephyr (default low, as ST)" OFF)
 set(MBEDTLS_DIR "" CACHE PATH "mbedTLS 3.6 source tree: builds b_l475e_iot01a_aws as well")
 set(LITTLEFS_DIR "" CACHE PATH "LittleFS 2.9 source tree: LittleFS on the QSPI flash")
+option(WEB_HMI "The web HMI on port 80 (the HMI page, from LittleFS with LITTLEFS_DIR)" ON)
 
 # --- ST's package ---------------------------------------------------------------
 set(STM32CUBE_L4_DIR "" CACHE PATH "STM32CubeL4 firmware package (STM32Cube_FW_L4_V1.x.y)")
@@ -141,6 +145,48 @@ if(NOT LITTLEFS_DIR STREQUAL "")
     set_source_files_properties("${LITTLEFS_DIR}/lfs.c" "${LITTLEFS_DIR}/lfs_util.c" PROPERTIES COMPILE_OPTIONS "-w")
 endif()
 
+# The web HMI: iDisplay's hmi_gen.py makes the HMI page of hmi/bringup.json,
+# tools/embed_pages.py turns it (and a gzipped copy) into web_pages.cpp; then
+# xHttpServer, the HTTP code, HttpLittleFsFiles and iDisplay's tag table and
+# tag JSON.
+set(WEB_SOURCES "")
+set(WEB_INCS "")
+if(WEB_HMI)
+    find_package(Python3 COMPONENTS Interpreter REQUIRED)
+    set(IDISPLAY "${REPO}/iDisplay")
+    set(HMI_OUT "${CMAKE_CURRENT_BINARY_DIR}/hmi_bringup")
+    add_custom_command(OUTPUT "${HMI_OUT}/bringup_preview.html"
+        COMMAND Python3::Interpreter "${IDISPLAY}/hmi/tools/hmi_gen.py" "${CMAKE_CURRENT_SOURCE_DIR}/hmi/bringup.json"
+                --out-dir "${HMI_OUT}" --force
+        DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/hmi/bringup.json" "${IDISPLAY}/hmi/tools/hmi_gen.py"
+                "${IDISPLAY}/hmi/tools/hmi_render.js" "${IDISPLAY}/hmi/tools/preview_template.html"
+                "${IDISPLAY}/src/Font5x7.cpp"
+        COMMENT "hmi_gen.py bringup"
+        VERBATIM)
+    add_custom_command(OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/web_pages.cpp"
+        COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/tools/embed_pages.py"
+                "${CMAKE_CURRENT_BINARY_DIR}/web_pages.cpp" "/hmi.html=${HMI_OUT}/bringup_preview.html" --gzip
+        DEPENDS "${HMI_OUT}/bringup_preview.html" "${CMAKE_CURRENT_SOURCE_DIR}/tools/embed_pages.py"
+        COMMENT "embed_pages.py: the HMI page into the firmware"
+        VERBATIM)
+    set(WEB_SOURCES
+        Core/Src/web.cpp
+        "${CMAKE_CURRENT_BINARY_DIR}/web_pages.cpp"
+        "${INET}/hw/freertos/src/xHttpServer.cpp"
+        "${INET}/http/src/HttpLexer.cpp"
+        "${INET}/http/src/HttpRequest.cpp"
+        "${INET}/http/src/HttpResponse.cpp"
+        "${INET}/http/src/HttpConnection.cpp"
+        "${INET}/http/src/HttpFiles.cpp"
+        "${IDISPLAY}/hmi/src/xTagTable.cpp"
+        "${IDISPLAY}/hmi/src/xTagJson.cpp"
+        "${IDISPLAY}/hmi/src/xHmi.cpp")   # formatNumber() (the rest is gc'd away)
+    if(NOT LITTLEFS_DIR STREQUAL "")
+        list(APPEND WEB_SOURCES "${INET}/storage/src/HttpLittleFsFiles.cpp")
+    endif()
+    set(WEB_INCS "${INET}/http/inc" "${IDISPLAY}/hmi/inc" "${IDISPLAY}/gui/inc" "${IDISPLAY}/inc")
+endif()
+
 set(INCS
     "${CMAKE_CURRENT_SOURCE_DIR}/Core/Inc"
     "${STM32_HAL_DIR}/Inc"
@@ -192,15 +238,16 @@ add_executable(b_l475e_iot01a_bringup
     "${INET}/hw/freertos/src/xClient.cpp"
     "${INET}/hw/freertos/src/xWifi.cpp"
     ${FLASH_SOURCES}
+    ${WEB_SOURCES}
     "${FREERTOS_DIR}/portable/MemMang/heap_4.c"   # per firmware: configTOTAL_HEAP_SIZE differs
     $<TARGET_OBJECTS:bringup_vendor>)
 set_source_files_properties("${FREERTOS_DIR}/portable/MemMang/heap_4.c" PROPERTIES COMPILE_OPTIONS "-w")
 set_target_properties(b_l475e_iot01a_bringup PROPERTIES SUFFIX ".elf" CXX_STANDARD 14 CXX_EXTENSIONS ON)
 target_include_directories(b_l475e_iot01a_bringup PRIVATE ${INCS}
     "${IT}/inc" "${IT}/hw/stm32/inc"
-    "${INET}/inc" "${INET}/hw/freertos/inc" "${INET}/hw/stm32/inc" "${INET}/ism43362/inc" ${FLASH_INCS}
+    "${INET}/inc" "${INET}/hw/freertos/inc" "${INET}/hw/stm32/inc" "${INET}/ism43362/inc" ${FLASH_INCS} ${WEB_INCS}
     "${L432}/Core/Inc")
-target_compile_definitions(b_l475e_iot01a_bringup PRIVATE ${DEFS})
+target_compile_definitions(b_l475e_iot01a_bringup PRIVATE ${DEFS} BRINGUP_WEB=$<BOOL:${WEB_HMI}>)
 target_compile_options(b_l475e_iot01a_bringup PRIVATE ${CPU_FLAGS} -Os -g -ffunction-sections -fdata-sections
     -Wall -Wextra $<$<COMPILE_LANGUAGE:CXX>:-fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit>)
 target_link_options(b_l475e_iot01a_bringup PRIVATE ${CPU_FLAGS} -T "${CMAKE_CURRENT_SOURCE_DIR}/STM32L475VGTX_FLASH.ld"

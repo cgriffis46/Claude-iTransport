@@ -59,7 +59,7 @@ pull request, newest first.
       `CsvDayLog` wrote, downloaded with curl.
     - 20 deliberate breaks caught (HttpDate 6, the log and its store 10, the
       web routes 4).
-  - Not run on the board.
+  - Not run on the board. ([#84](https://github.com/cgriffis46/Claude-iTransport/pull/84))
 - The B-L475E-IOT01A bring-up's web HMI
   (`iNetTransport/examples/b_l475e_iot01a_bringup`, `Core/Src/web.cpp`):
   iDisplay's HMI page for a new panel, `hmi/bringup.json` (the board's uptime

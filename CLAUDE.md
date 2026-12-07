@@ -1246,13 +1246,17 @@ ISM43362 scan.
   "AUTH" v1, LE, 85 bytes a user, SHA-256's first 8 bytes as a check, all or
   nothing, a table without an admin refused), `makeUser()`/`UserMaker`,
   `PasswordCheck` (unknown names against a stand-in at 20000 iterations;
-  `generation()` must not move), `Lockout` (3, 30 s doubling to 15 min, wraps),
+  `begin()` under the table's lock, `hash()` with no lock, `finish()` under
+  it again: refused only if that user's salt, iterations or hash changed or
+  the user went, `changed()` then; another user's change doesn't matter, and
+  the role is the entry's at `finish()`), `Lockout` (3, 30 s doubling to 15 min, wraps),
   `iUserStore` (Missing is the only "no users"; Failed must not be).
 - `loadUsers()`/`saveUsers()` (`iUserStore.h`): through a scratch buffer,
   wiped after; anything but Ok leaves the table empty. An empty table
   decodes Ok; xShell treats that as "no logins", not setup.
-- `auth_test` (163). 5.0 KB code (M4F, gnu++14 -Os). Used by `xShell`'s
-  logins (phase 2, see iDisplay's terminal); `WebAuth` not yet.
+- `auth_test` (172). 5.0 KB code (M4F, gnu++14 -Os). Used by `xShell`'s
+  logins (phase 2, see iDisplay's terminal) and `WebAuth`'s shared table
+  (phase 3, below).
 
 ### PLCTransport: its own repository now
 The PLC tag database (`PlcTagRegistry`), the CIP tag codec and TCP
@@ -1543,6 +1547,37 @@ the AP back only by a gesture at the box).
   - `WebPassword::makeUser()`: a fresh salt and the PBKDF2 hash.
   - PLCTransport (9/9 with MBEDTLS_DIR) and safeTransport (26/26) were
     run against these changes.
+- `WebAuth` on the shared table (phase 3 of the terminal login; the owner's
+  choice of one table for terminal and web): `Config::table` (iAuth's
+  `auth::UserTable`, the one `xShell` uses), `Config::tableLock`,
+  `Config::checkStep` (iterations a step, 1000).
+  - `setUsers()` refused; `Config::users`/`verify` unused. Roles are
+    WebRole's values (static_assert).
+  - A login: under WebAuth's lock and the table's, the counts are cleared
+    if the table's generation moved since the last login, and
+    `PasswordCheck::begin()`; the hash with no lock; `finish()` under the
+    table's lock. A right password for an entry changed meanwhile: 401
+    "users changed: log in again".
+  - A failure is charged only if the table didn't change during the check
+    (and still hasn't); a success clears the count of the user found again
+    by name (an index from the old table can name someone else once another
+    login has moved the counts on: the test caught that).
+  - A session holds the name, role, the hash's first 8 bytes and the table
+    generation; at each request, if the table moved, the user is looked up:
+    gone or a different hash ends the session (wiped), else the role is
+    taken (a promotion or demotion applies at once).
+  - Lock order: WebAuth's, then the table's; never the reverse.
+  - `inet_http` links `iauth`, found in `http/CMakeLists.txt` (`IAUTH_DIR`,
+    default `../../iAuth`): PLCTransport adds that folder alone.
+  - `WebAuthTable_test` (32; TSan, ASan/UBSan): its table lock can run a
+    hook before or after it's taken (a change during a check, another login
+    on another thread in between) and measures how long it's held (under a
+    tenth of a 20000-iteration login). 12 deliberate breaks, 11 caught; not
+    the re-check between the hash and the count (needs a login in that
+    window). 4.4 KB code (3.5 before), 2580 bytes a WebAuth (2212 before),
+    M4F gnu++14 -Os. PLCTransport 9/9 and safeTransport 27/27 against it.
+    Not run on a board; the bring-up's WebAuth (HTTPS) and the store are
+    phase 4.
 
 ### iNetTransport: UDP responder and NTP server
 - `iUdpResponder` (`iNetTransport/inc`): `respond(from, port, buf, len, cap,
@@ -2045,7 +2080,10 @@ cmake -S iWeather -B build -DSENSOR_FW_BUILD_TESTS=ON \
       [-DLITTLEFS_DIR=<littlefs v2.9.3>]                          # rain and wind tests (wind uses itransport's headers)
 ```
 
-Last known results: iDisplay 29 (2026-12-07, levels 0 and 3: shell_auth_test
+Last known results: iNetTransport 55 with MBEDTLS_DIR, LITTLEFS_DIR and
+STM32L4_HAL_DIR (2026-12-07: WebAuthTable_test new), iDisplay 29 at levels 0
+and 3, iAuth 1, PLCTransport 9 and safeTransport 27 (with PLCTransport and
+LITTLEFS_DIR) against it. iDisplay 29 (2026-12-07, levels 0 and 3: shell_auth_test
 and iAuth's auth_test new), iAuth 1. iNetTransport 53 with MBEDTLS_DIR, LITTLEFS_DIR and
 STM32L4_HAL_DIR (2026-12-07: HttpDate_test and CsvDayLog_test new), isensor
 47 with LPS22HB_REF_DIR (lps22hb_ref_test new), PLCTransport 9 against it. iNetTransport 51 with MBEDTLS_DIR, LITTLEFS_DIR and
@@ -2349,6 +2387,8 @@ which records the commit in `SOURCE.txt`; fix bugs here, then sync.
 58. Logins on the serial terminal: `iAuth` (PBKDF2 a step at a time, the
     user table and its blob, lockout) and `xShell`'s login, with the first
     admin made at the terminal on a new device.
+59. `WebAuth` on the same user table as the terminal: one set of users for
+    both, sessions that follow the table, the hash outside every lock.
 
 ## Open items
 

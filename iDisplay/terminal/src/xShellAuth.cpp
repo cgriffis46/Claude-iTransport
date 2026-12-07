@@ -245,10 +245,12 @@ void xShell::authCommand(char** word, uint8_t words, uint32_t nowMs) {
 
 void xShell::stepWork(uint32_t nowMs) {
     if (work_ == Work::Checking) {
-        lockTable();
-        const bool done = check_.step(*auth_.users, auth_.stepIterations);
-        unlockTable();
-        if (done) finishCheck(nowMs);
+        if (check_.hash(auth_.stepIterations)) {       // the hashing needs no table, so no lock
+            lockTable();
+            check_.finish(*auth_.users);
+            unlockTable();
+            finishCheck(nowMs);
+        }
     } else if (work_ == Work::Making) {
         if (maker_.step(auth_.stepIterations)) finishMake();
     }

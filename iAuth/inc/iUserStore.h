@@ -1,6 +1,7 @@
 #pragma once
 #include <stddef.h>
 #include <stdint.h>
+#include "UserTable.h"
 
 namespace auth {
 
@@ -24,5 +25,18 @@ public:
 protected:
     ~iUserStore() {}
 };
+
+// The table from the store, through scratch (at least UserTable::kMaxBlob
+// bytes; wiped afterwards):
+//   Ok       the stored table;
+//   Missing  nothing stored: the table cleared (first-user setup allowed);
+//   Failed   unreadable, too long or corrupt: the table cleared, and the
+//            caller must not offer first-user setup.
+// Never leaves a half-loaded or stale table behind.
+iUserStore::Load loadUsers(UserTable& table, iUserStore& store, uint8_t* scratch, size_t cap);
+
+// The table encoded through scratch (wiped afterwards) and saved: false
+// if scratch is too small or the store refuses.
+bool saveUsers(const UserTable& table, iUserStore& store, uint8_t* scratch, size_t cap);
 
 }  // namespace auth

@@ -33,7 +33,39 @@ pull request, newest first.
   `auth_test` (152 checks, ASan and UBSan) uses RFC 7914's PBKDF2-HMAC-SHA256
   vector and values from Python's hashlib. 9 deliberate breaks were caught.
   It compiles for Cortex-M4F, gnu++14 -Os, with no warnings (5.0 KB of code).
-  Nothing uses it yet.
+  `loadUsers()`/`saveUsers()` load and save the table through a scratch
+  buffer (wiped after); a corrupt or unreadable store leaves the table empty,
+  never half loaded.
+- Logins on the serial terminal (`xShell::setAuth()`, iDisplay's
+  `idisplay_terminal`, which now links iAuth through `IAUTH_DIR`). With
+  logins on, nothing runs until a user logs in, and the role replaces the
+  PINs: a viewer reads (help, tags, get, log), an operator also sets fields
+  with no level or the operator's, an admin also the engineer's fields and
+  manages users (`user list`, `user add <name> <role>`, `user del <name>`,
+  `user passwd <name>`). Everyone has `whoami`, `passwd` (the current password
+  first) and `logout`.
+  - A new device (nothing stored) asks at the terminal for its first admin's
+    name and password, typed twice: there is no password in the firmware. A
+    store that can't be read, or one with no users, refuses every login and
+    never offers that setup.
+  - Passwords are echoed as stars and wiped from the line, the receive ring
+    and the shell's buffers once used; only PBKDF2 hashes are kept.
+  - The hashing runs a few hundred iterations a `poll()`, so the shell's
+    thread never stalls; typing waits in the ring meanwhile.
+  - 3 wrong passwords lock logins out (30 s, doubling); 10 minutes without a
+    line logs out; a user removed while logged in is logged out at their next
+    command.
+  - Every change is saved at once; if the store refuses, the table is loaded
+    back from it. An optional lock guards the table for the web server to
+    share it later.
+
+  `shell_auth_test` (78 checks, also under ASan and UBSan; 14 deliberate
+  breaks caught) and `auth_test` (163) pass, with `shell_test` and the rest
+  of iDisplay's tests at `ITRANSPORT_DEBUG` 0 and 3. Compiled for
+  Cortex-M4F (gnu++14 -Os) with no warnings: the logins add 3.3 KB of code
+  plus iAuth, and the shell grows from 968 to 1976 bytes of RAM. Not run on
+  a board or in PuTTY yet; STM32_Static_Lib_Src's iDisplay projects will
+  need iAuth's sources at their next sync.
 - A data log on the B-L475E-IOT01A's QSPI flash
   (`iNetTransport/examples/b_l475e_iot01a_bringup`): the board's HTS221 and
   LPS22HB on I2C2, the time from an HTTP Date header, and a record a minute

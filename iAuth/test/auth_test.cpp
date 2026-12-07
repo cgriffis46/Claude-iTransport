@@ -11,6 +11,7 @@
 #include "PasswordCheck.h"
 #include "Pbkdf2.h"
 #include "UserTable.h"
+#include "iUserStore.h"
 
 using namespace auth;
 
@@ -320,6 +321,57 @@ static void testLockout() {
     CHECK(!z.locked(1));
 }
 
+struct MemStore : iUserStore {
+    uint8_t data[2000];
+    size_t len = 0;
+    Load mode = Load::Missing;      // what load() says when nothing is saved
+    bool refuse = false;
+    Load load(uint8_t* buf, size_t cap, size_t& n) override {
+        if (mode != Load::Ok) return mode;
+        if (len > cap) return Load::Failed;
+        memcpy(buf, data, len);
+        n = len;
+        return Load::Ok;
+    }
+    bool save(const uint8_t* buf, size_t n) override {
+        if (refuse || n > sizeof data) return false;
+        memcpy(data, buf, n);
+        len = n;
+        mode = Load::Ok;
+        return true;
+    }
+    bool erase() override { mode = Load::Missing; len = 0; return true; }
+};
+
+static bool allZero(const uint8_t* p, size_t n) { for (size_t i = 0; i < n; ++i) if (p[i]) return false; return true; }
+
+static void testStore() {
+    static uint8_t scratch[UserTable::kMaxBlob];
+    MemStore st;
+    UserTable t;
+    User a = {};
+    CHECK(makeUser("admin", Role::Admin, "password1", kMinIterations, [](uint8_t* o, size_t n, void*) { memset(o, 7, n); return true; }, nullptr, a));
+    t.add(a);
+    CHECK(loadUsers(t, st, scratch, sizeof scratch) == iUserStore::Load::Missing && t.empty());
+    t.add(a);
+    CHECK(saveUsers(t, st, scratch, sizeof scratch) && allZero(scratch, sizeof scratch));
+    CHECK(!saveUsers(t, st, scratch, 50));                 // too small to encode
+    st.refuse = true;
+    CHECK(!saveUsers(t, st, scratch, sizeof scratch));
+    st.refuse = false;
+    UserTable r;
+    CHECK(loadUsers(r, st, scratch, sizeof scratch) == iUserStore::Load::Ok && r.size() == 1 && r.find("admin"));
+    CHECK(allZero(scratch, sizeof scratch));
+    st.data[20] ^= 1;                                      // corrupt: refused and cleared
+    CHECK(loadUsers(r, st, scratch, sizeof scratch) == iUserStore::Load::Failed && r.empty());
+    st.data[20] ^= 1;
+    CHECK(loadUsers(r, st, scratch, 100) == iUserStore::Load::Failed && r.empty());    // too long for cap
+    CHECK(loadUsers(r, st, nullptr, 0) == iUserStore::Load::Failed);
+    st.mode = iUserStore::Load::Failed;
+    r.add(a);
+    CHECK(loadUsers(r, st, scratch, sizeof scratch) == iUserStore::Load::Failed && r.empty());
+}
+
 int main() {
     testPbkdf2();
     testRules();
@@ -328,6 +380,7 @@ int main() {
     testBlob();
     testPasswordCheck();
     testLockout();
+    testStore();
     printf("auth_test: %d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;
 }

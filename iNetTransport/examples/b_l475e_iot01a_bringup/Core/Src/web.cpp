@@ -10,8 +10,14 @@
  * (its edits change only the samples), so no login is asked for and nothing
  * secret is sent. Uploads (HttpFileAdmin) need WebAuth, which wants HTTPS:
  * not in this firmware.
+ *
+ * The data log's CSV files (datalog.cpp) are on the same file system, so
+ * /log/<name> downloads one like any page (while it grows: an append waits
+ * for the download to finish); /logs lists them.
  */
 
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include "cmsis_os2.h"
 #include "log.h"
@@ -19,7 +25,6 @@
 #include "xTagJson.h"
 #if BRINGUP_LITTLEFS
 #include "HttpLittleFsFiles.h"
-#include "LittleFsNor.h"
 #endif
 
 #if BRINGUP_LITTLEFS
@@ -85,8 +90,131 @@ WebHmi::WebHmi(xNetInterface &net, idisplay::iTagSource &tags, HttpFileSource *f
 	  server_(net, serverConfig(cfg)) {}
 
 bool WebHmi::begin() {
-	return server_.get("/", home, this) && server_.get("/api/tags", tagsHandler, &tags_) &&
-	       server_.get("/*", HttpStaticFiles::handler, &site_) && server_.begin();
+	bool ok = server_.get("/", home, this) && server_.get("/api/tags", tagsHandler, &tags_);
+	if (ok && cfg_.logs != nullptr) {
+		ok = server_.get("/logs", logsPage, this) && server_.get("/api/logs", logsJson, this);
+	}
+	return ok && server_.get("/*", HttpStaticFiles::handler, &site_) && server_.begin();
+}
+
+namespace {
+
+// The log's files as listDir() gives them, kept newest first: the dated
+// ("20261207.csv") by date, then the undated ("b00042.csv", records made
+// before the time was known) by start number. Only names of that form, so
+// nothing needs escaping in the page or the JSON.
+struct LogEntry {
+	char name[13];
+	uint32_t size;
+};
+struct LogList {
+	LogEntry e[WebHmi::kMaxListed];
+	size_t n = 0;
+	size_t more = 0;   // files left out (older than the last listed)
+	bool ok = false;
+};
+
+// "YYYYMMDD.csv" or "bNNNNN.csv" (CsvDayLog::fileName()'s).
+bool logName(const char *s) {
+	const bool undated = s[0] == 'b';
+	const size_t digits = undated ? 5 : 8, from = undated ? 1 : 0;
+	if (strlen(s) != from + digits + 4 || strcmp(s + from + digits, ".csv") != 0) return false;
+	for (size_t i = from; i < from + digits; ++i) {
+		if (s[i] < '0' || s[i] > '9') return false;
+	}
+	return true;
+}
+
+// true: a goes before b (newer).
+bool newer(const char *a, const char *b) {
+	const bool da = a[0] != 'b', db = b[0] != 'b';
+	if (da != db) return da;
+	return strcmp(a, b) > 0;
+}
+
+void addEntry(const char *name, size_t size, void *ctx) {
+	LogList &l = *static_cast<LogList *>(ctx);
+	if (!logName(name)) return;
+	size_t at = l.n;
+	while (at > 0 && newer(name, l.e[at - 1].name)) --at;
+	if (at == WebHmi::kMaxListed) {   // older than every one listed
+		++l.more;
+		return;
+	}
+	if (l.n == WebHmi::kMaxListed) {
+		++l.more;   // the oldest listed falls off
+	} else {
+		++l.n;
+	}
+	memmove(&l.e[at + 1], &l.e[at], (l.n - 1 - at) * sizeof l.e[0]);
+	memcpy(l.e[at].name, name, 13);
+	l.e[at].size = static_cast<uint32_t>(size);
+}
+
+void listLogs(const WebConfig &cfg, LogList &l) {
+	l.ok = cfg.logs->listDir(cfg.logDir, addEntry, &l);
+}
+
+// "2026-12-07" for a dated name, "start 42" for an undated one.
+void describe(const char *name, char *out) {
+	if (name[0] == 'b') {
+		unsigned long n = strtoul(name + 1, nullptr, 10);
+		snprintf(out, 24, "start %lu (no time)", n);
+	} else {
+		snprintf(out, 24, "%.4s-%.2s-%.2s", name, name + 4, name + 6);
+	}
+}
+
+} // namespace
+
+void WebHmi::logsPage(const HttpRequest &, HttpResponse &res, void *ctx) {
+	const WebConfig &cfg = static_cast<WebHmi *>(ctx)->cfg_;
+	LogList l;
+	listLogs(cfg, l);
+	if (!l.ok) {
+		res.status(503).send("text/plain", "the log's folder can't be read\n");
+		return;
+	}
+	res.header("Cache-Control", "no-store");
+	if (!res.begin("text/html; charset=utf-8")) return;
+	res.print("<!DOCTYPE html><html><head><meta charset=\"utf-8\"><meta name=\"viewport\" "
+	          "content=\"width=device-width\"><title>Data log</title><style>body{font-family:sans-serif;"
+	          "margin:1em}td,th{padding:.2em .8em;text-align:left}td.n{text-align:right}</style></head><body>"
+	          "<h1>Data log</h1><p>CSV files, a day each (UTC), newest first. <a href=\"/\">HMI</a></p>");
+	if (l.n == 0) {
+		res.print("<p>No files yet.</p>");
+	} else {
+		res.print("<table><tr><th>Day</th><th>File</th><th>Bytes</th></tr>");
+		for (size_t i = 0; i < l.n; ++i) {
+			char what[24];
+			describe(l.e[i].name, what);
+			res.printf("<tr><td>%s</td><td><a href=\"%s/%s\" download>%s</a></td><td class=\"n\">%lu</td></tr>", what,
+			           cfg.logDir, l.e[i].name, l.e[i].name, static_cast<unsigned long>(l.e[i].size));
+		}
+		res.print("</table>");
+	}
+	if (l.more > 0) res.printf("<p>%lu older file(s) not listed.</p>", static_cast<unsigned long>(l.more));
+	res.print("</body></html>\n");
+	res.end();
+}
+
+void WebHmi::logsJson(const HttpRequest &, HttpResponse &res, void *ctx) {
+	const WebConfig &cfg = static_cast<WebHmi *>(ctx)->cfg_;
+	LogList l;
+	listLogs(cfg, l);
+	if (!l.ok) {
+		res.status(503).send("text/plain", "the log's folder can't be read\n");
+		return;
+	}
+	res.header("Cache-Control", "no-store");
+	if (!res.begin("application/json")) return;
+	res.printf("{\"dir\":\"%s\",\"files\":[", cfg.logDir);
+	for (size_t i = 0; i < l.n; ++i) {
+		res.printf("%s{\"name\":\"%s\",\"size\":%lu}", i == 0 ? "" : ",", l.e[i].name,
+		           static_cast<unsigned long>(l.e[i].size));
+	}
+	res.printf("],\"more\":%lu}", static_cast<unsigned long>(l.more));
+	res.end();
 }
 
 void WebHmi::home(const HttpRequest &, HttpResponse &res, void *ctx) {
@@ -145,14 +273,13 @@ void daemon(void *arg) {
 
 } // namespace
 
-bool web_start(xNetInterface &net, idisplay::iTagSource &tags, LittleFsNor *fs, const WebConfig &cfg) {
+bool web_start(xNetInterface &net, idisplay::iTagSource &tags, HttpLittleFsFiles *files, const WebConfig &cfg) {
 	HttpFileSource *flash = nullptr;
 #if BRINGUP_LITTLEFS
-	if (fs != nullptr && fs->mounted()) {
-		static HttpLittleFsFiles files(*fs, cfg.root);
-		g_install = web_install_pages(files, cfg.pages, cfg.pageCount, cfg.root);
+	if (files != nullptr) {
+		g_install = web_install_pages(*files, cfg.pages, cfg.pageCount, cfg.root);
 		if (g_install.failed == 0) {
-			flash = &files;
+			flash = files;
 		} else {
 			// The flash takes no programs (or is full): an older page it
 			// still holds (removing it needs programs too) mustn't be served.
@@ -160,9 +287,11 @@ bool web_start(xNetInterface &net, idisplay::iTagSource &tags, LittleFsNor *fs, 
 		}
 	}
 #else
-	(void)fs;
+	(void)files;
 #endif
-	static WebHmi web(net, tags, flash, cfg);
+	WebConfig c = cfg;
+	if (flash == nullptr) c.logs = nullptr;   // its files wouldn't be served
+	static WebHmi web(net, tags, flash, c);
 	if (!web.begin()) {
 		log_printf("[web] the server's buffers don't fit in the FreeRTOS heap");
 		return false;

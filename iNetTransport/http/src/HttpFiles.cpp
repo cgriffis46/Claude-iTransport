@@ -98,6 +98,7 @@ const char* HttpStaticFiles::contentType(const char* path) {
         {".gif", "image/gif"},
         {".ico", "image/x-icon"},
         {".txt", "text/plain; charset=utf-8"},
+        {".csv", "text/csv; charset=utf-8"},   // RFC 4180
         {".woff2", "font/woff2"},
     };
     for (const auto& t : kTypes) {

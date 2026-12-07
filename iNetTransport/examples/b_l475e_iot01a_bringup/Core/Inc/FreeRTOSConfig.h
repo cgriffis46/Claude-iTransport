@@ -31,14 +31,16 @@ void vAssertCalled(const char *file, int line);
 #define configMINIMAL_STACK_SIZE                 ((uint16_t)128)
 #if defined(BRINGUP_AWS) && BRINGUP_AWS
 /* TLS to AWS: a connection's mbedTLS buffers and handshake (about 25 KB, more
- * at the peak), the certificates and key parsed, the MQTT thread's stack. */
-#define configTOTAL_HEAP_SIZE                    ((size_t)(76 * 1024))
+ * at the peak), the certificates and key parsed, the MQTT thread's stack;
+ * the sensors' (1 KB) and time's (2 KB) threads. */
+#define configTOTAL_HEAP_SIZE                    ((size_t)(80 * 1024))
 #elif defined(BRINGUP_WEB) && BRINGUP_WEB
 /* The web HMI: two client threads (4 KB stacks, while connected), their
- * request buffers and token queues, its daemon. */
-#define configTOTAL_HEAP_SIZE                    ((size_t)(64 * 1024))
+ * request buffers and token queues, its daemon; the sensors' (1 KB) and
+ * time's (2 KB) threads. */
+#define configTOTAL_HEAP_SIZE                    ((size_t)(68 * 1024))
 #else
-#define configTOTAL_HEAP_SIZE                    ((size_t)(48 * 1024))
+#define configTOTAL_HEAP_SIZE                    ((size_t)(52 * 1024))
 #endif
 /* heap_4 zeroes a block when it is freed: a client thread's stack (what
  * the connection's data passed through) doesn't rest in RAM after it

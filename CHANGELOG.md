@@ -20,13 +20,13 @@ pull request, newest first.
     write-enable checked before every write, every wait bounded.
   - `SimSpiFram` (test simulator) and `BlobStore_test` (70 checks: power
     cuts at every point of a FRAM save, and the QSPI flash's wear for a
-    blob saved every 10 s).
+    blob saved every 10 s). ([#89](https://github.com/cgriffis46/Claude-iTransport/pull/89))
 - The B-L475E-IOT01A bring-up's `-DPLC_RETAIN=ON` (off by default):
   retained tags restored at start, before anything else, and saved on
   LittleFS (`-DPLC_RETAIN_STORE=LITTLEFS`, at most every 10 s) or on an
   SPI FRAM on the Arduino header's SPI1 (`FRAM`, every change). Builds
   without new warnings; with it off the firmware is the same size as
-  before. Not run on the board.
+  before. Not run on the board. ([#89](https://github.com/cgriffis46/Claude-iTransport/pull/89))
 - A data log on the B-L475E-IOT01A's QSPI flash
   (`iNetTransport/examples/b_l475e_iot01a_bringup`): the board's HTS221 and
   LPS22HB on I2C2, the time from an HTTP Date header, and a record a minute

@@ -10,6 +10,32 @@ pull request, newest first.
 ### 2026-12-07
 
 #### Added
+- `WebAuth` on the device's shared user table (`Config::table`,
+  `Config::tableLock`, `Config::checkStep`): the web server logs in against
+  iAuth's `auth::UserTable`, the one the serial terminal's `xShell` uses, so
+  a user made or changed at the terminal works on both. `setUsers()` is
+  refused in this mode (the table is the only source). The PBKDF2 hash runs
+  a step at a time with no lock held, so logins don't wait on each other or
+  on the terminal. Sessions follow the table: a user removed or given a new
+  password loses their sessions at their next request; a new role applies
+  at once; a user added back with the same hash doesn't revive an ended
+  session. Failure counts are cleared when the table changes, and a login
+  only charges or clears the count of the user it was checked against, found
+  by name in the current table. A password changed while being checked
+  answers 401 "users changed: log in again". The lock order is WebAuth's,
+  then the table's. Without a table, WebAuth behaves as before (`WebUser`
+  and `Config::verify`). `inet_http` links iAuth; `http/CMakeLists.txt`
+  finds it (`IAUTH_DIR`, default `../../iAuth`), so PLCTransport, which adds
+  that folder alone, gets it too. `WebAuthTable_test` (32 checks; TSan,
+  ASan and UBSan clean): logins, sessions following the table, the lockout,
+  changes during a check with another login on another thread in between, the
+  lock order, and 6 threads logging in while another changes the table. 12
+  deliberate breaks, 11 caught (the one not caught: the re-check between the
+  hash's end and the count, which only matters if another login lands in that
+  window, and no hook reaches it). 4.4 KB of code (3.5 KB before) and 2580
+  bytes a `WebAuth` (2212 before: a session holds its user's name), M4F
+  gnu++14 -Os. PLCTransport (9 tests) and safeTransport (27) pass against it.
+  Not run on a board.
 - `iAuth/`, a new module ([#87](https://github.com/cgriffis46/Claude-iTransport/pull/87)): users and passwords for a device's ways in, to be
   shared by the serial terminal (`xShell`) and the web server (`WebAuth`), so
   one admin works on both. Platform-free: no RTOS, no heap, no mbedTLS
@@ -247,6 +273,13 @@ pull request, newest first.
   X-CUBE-AWS v3.0.0 wasn't used: it is for the B-U585I-IOT02A only. ([#81](https://github.com/cgriffis46/Claude-iTransport/pull/81))
 
 #### Changed
+- iAuth's `PasswordCheck` now hashes with no table: `hash(iterations)` runs
+  the PBKDF2 without a lock, `finish(table)` (under the table's lock) compares.
+  `step()` still does both. A check is refused only if that user's entry
+  (salt, iterations, hash) changed or the user went: changes to other users
+  no longer refuse it, and a role changed meanwhile is the one given.
+  `changed()` tells a right password for a changed entry from a wrong one.
+  `xShell` hashes outside its table lock. `auth_test` 172 checks.
 - The simulated ISS (`iRadio/examples/stm32/l475_davis_iss`) no longer makes
   up wind, rain, UV and solar unless asked: they go out as "no sensor" by
   default, beside the board's HTS221. A CMake level, `ISS_DEBUG` (0..3),

@@ -1880,6 +1880,61 @@ over the web), in `examples/b_l475e_iot01a_bringup`:
   - 20 deliberate breaks caught.
 - Not run on the board.
 
+### iNetTransport: blob stores, the SPI FRAM and retained PLC tags (B-L475E-IOT01A)
+Added 2026-12-07 for PLCTransport's retained tags (`PlcRetainSaver`); the
+owner's choice: an SPI FRAM, keeping LittleFS too.
+- `storage/inc/iBlobStore.h`: one blob, `load` (Ok/Missing/Failed), `save`
+  (all or nothing), `erase`.
+  - `LittleFsBlobStore` (`inet_littlefs`): writes `<path>.tmp`, then
+    `lfs_rename` over the path; makes parent folders; its own 256-byte
+    file buffer; holds the file system's lock. NOENT is Missing, any other
+    error Failed (`lastError()`).
+  - `NvRamBlobStore` (`inet_spinor`) on an `iNvRam`: two slots of
+    `slotBytes`, a 16-byte header each (NVB1, sequence, length, CRC-32C).
+    A save goes to the older slot, blob first and header last, then reads
+    it back. Load takes the newest valid slot (`fellBack()` if it had to
+    use the older one); Missing if neither has the magic, Failed if
+    neither is valid.
+  - Why CRC-32C and not CRC-32: PLCTransport's blob ends with its own
+    CRC-32, and a CRC-32 over data that ends with its own CRC-32 is the
+    same constant for every blob of that length. A header written before
+    its blob would then have passed. Found by a deliberate break; a test
+    keeps it.
+- `iNvRam` (size, read, write) and `SpiFram`: MB85RS / FM25V command set
+  (WREN, RDSR, WRSR, READ, WRITE, RDID; 2-byte addresses up to 64 KB, 3
+  above), the size from RDID (Adafruit_FRAM_SPI's table; Cypress parts
+  after their 0x7F continuation codes) or `Config::sizeBytes`. `begin()`
+  clears BP1/BP0/WPEN. Each write: WREN, WEL checked, WRITE. Every wait
+  bounded (`busTimeoutMs`, 200). `test/sim/SimSpiFram.h` simulates it
+  (WEL, block protection, WP, faults, a power cut after N bytes).
+- Wear on the QSPI flash (`BlobStore_test`, LittleFS on `SimQspiChip`):
+  a 200-byte blob is stored inline in metadata, 0.143 erases a save, the
+  metadata pair moving every `block_cycles` (500); a 600-byte one costs
+  1.036 erases a save. Spread over the partition, 100k cycles is 454 or
+  63 years at a save every 10 s, 45 or 6 years at one a second. The MX25R's
+  100k cycles is general knowledge.
+- The bring-up, `-DPLC_RETAIN=ON` (off by default; needs
+  `-DPLCTRANSPORT_DIR`, default `../../../../PLCTransport`):
+  - `retain.cpp`: Starts, RunSeconds, Setpoint (retained), Heartbeat
+    (Output, never retained; marking it retained is shown refused).
+    `retain_start()` right after `flash_start()`, before the clock, sensors,
+    log, Wi-Fi and servers; `retain_poll()` in the loop; a stats line.
+  - `-DPLC_RETAIN_STORE=LITTLEFS` (default): `/plc/retain.bin`, saved at
+    most every 10 s. `FRAM`: SPI1 on the Arduino header (D13 PA5 SCK, D12
+    PA6 MISO, D11 PA7 MOSI, D10 PA2 CS; AF5; 10 MHz mode 0; pins from
+    Zephyr's disco_l475_iot1 files), two 512-byte slots, every change
+    (looked for every 500 ms). LD1 shares PA5.
+  - `cxx_support.cpp`: `operator new`/`delete` on FreeRTOS's heap (the
+    registry allocates while tags are registered) and `abort()` as a
+    panic, which keeps newlib's `_kill`/`_getpid` out of the link.
+  - Sizes (xPack GCC 14.2.1, no new warnings): off 175944 text, 90184 B
+    RAM (unchanged); LITTLEFS 180796, 91272 B; FRAM 186808, 91144 B.
+- Tests: `BlobStore_test` (70 checks: both stores, SpiFram against the
+  simulator, a power cut at each of 322 points of FRAM saves, the wear
+  figures). 20 deliberate breaks caught.
+- Not run on the board; no FRAM has been attached; FRAM datasheets not
+  read (the commands and IDs are Adafruit's).
+
 ## Debugging on hardware
 
 The owner captures with a Saleae logic analyser and sends the CSV

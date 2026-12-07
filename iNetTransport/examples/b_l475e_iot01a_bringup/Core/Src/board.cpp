@@ -11,6 +11,9 @@
 #include "HttpDate.h"
 
 SPI_HandleTypeDef  hspi3;
+#if BRINGUP_RETAIN_FRAM
+SPI_HandleTypeDef  hspi1;
+#endif
 UART_HandleTypeDef huart1;
 RNG_HandleTypeDef  hrng;
 QSPI_HandleTypeDef hqspi;
@@ -189,6 +192,37 @@ static void spi3_init(void) {
 	hspi3.Init.NSSPMode = SPI_NSS_PULSE_DISABLE;
 	if (HAL_SPI_Init(&hspi3) != HAL_OK) Error_Handler();
 }
+
+#if BRINGUP_RETAIN_FRAM
+// The Arduino header's SPI (SPI1): an SPI FRAM for the retained PLC tags.
+// CS (D10, PA2) high before the pin becomes an output, so the chip never
+// sees a select it didn't get. 80 MHz / 8 = 10 MHz (MB85RS and FM25V parts
+// take 20 MHz or more: general knowledge). Only when called.
+int board_spi1_init(void) {
+	HAL_GPIO_WritePin(FRAM_CS_GPIO_Port, FRAM_CS_Pin, GPIO_PIN_SET);
+	GPIO_InitTypeDef g = {};
+	g.Mode = GPIO_MODE_OUTPUT_PP;
+	g.Pull = GPIO_PULLUP;
+	g.Speed = GPIO_SPEED_FREQ_MEDIUM;
+	g.Pin = FRAM_CS_Pin;
+	HAL_GPIO_Init(FRAM_CS_GPIO_Port, &g);
+	hspi1.Instance = SPI1;
+	hspi1.Init.Mode = SPI_MODE_MASTER;
+	hspi1.Init.Direction = SPI_DIRECTION_2LINES;
+	hspi1.Init.DataSize = SPI_DATASIZE_8BIT;
+	hspi1.Init.CLKPolarity = SPI_POLARITY_LOW;
+	hspi1.Init.CLKPhase = SPI_PHASE_1EDGE;
+	hspi1.Init.NSS = SPI_NSS_SOFT;
+	hspi1.Init.BaudRatePrescaler = SPI_BAUDRATEPRESCALER_8;
+	hspi1.Init.FirstBit = SPI_FIRSTBIT_MSB;
+	hspi1.Init.TIMode = SPI_TIMODE_DISABLE;
+	hspi1.Init.CRCCalculation = SPI_CRCCALCULATION_DISABLE;
+	hspi1.Init.CRCPolynomial = 7;
+	hspi1.Init.CRCLength = SPI_CRC_LENGTH_DATASIZE;
+	hspi1.Init.NSSPMode = SPI_NSS_PULSE_DISABLE;
+	return HAL_SPI_Init(&hspi1) == HAL_OK;
+}
+#endif
 
 uint32_t board_spi_hz(void) {
 	const uint32_t shift = (hspi3.Init.BaudRatePrescaler >> SPI_CR1_BR_Pos) + 1U; // /2 .. /256
@@ -378,6 +412,24 @@ extern "C" void HAL_MspInit(void) {
 }
 
 extern "C" void HAL_SPI_MspInit(SPI_HandleTypeDef *h) {
+#if BRINGUP_RETAIN_FRAM
+	if (h->Instance == SPI1) {   // the Arduino header: PA5 SCK, PA6 MISO, PA7 MOSI, AF5
+		__HAL_RCC_SPI1_CLK_ENABLE();
+		GPIO_InitTypeDef g = {};
+		g.Mode = GPIO_MODE_AF_PP;
+		g.Pull = GPIO_NOPULL;
+		g.Speed = GPIO_SPEED_FREQ_HIGH;
+		g.Alternate = GPIO_AF5_SPI1;
+		g.Pin = GPIO_PIN_5 | GPIO_PIN_7;
+		HAL_GPIO_Init(GPIOA, &g);
+		g.Pull = GPIO_PULLUP;   // MISO: a missing chip reads 0xFF, not noise
+		g.Pin = GPIO_PIN_6;
+		HAL_GPIO_Init(GPIOA, &g);
+		HAL_NVIC_SetPriority(SPI1_IRQn, kIrqPriority, 0);
+		HAL_NVIC_EnableIRQ(SPI1_IRQn);
+		return;
+	}
+#endif
 	if (h->Instance != SPI3) return;
 	__HAL_RCC_SPI3_CLK_ENABLE();
 	GPIO_InitTypeDef g = {};
@@ -444,6 +496,9 @@ extern "C" void HAL_QSPI_MspInit(QSPI_HandleTypeDef *h) {
 // ---- interrupt handlers ----
 
 extern "C" void SPI3_IRQHandler(void) { HAL_SPI_IRQHandler(&hspi3); }
+#if BRINGUP_RETAIN_FRAM
+extern "C" void SPI1_IRQHandler(void) { HAL_SPI_IRQHandler(&hspi1); }   // the FRAM, once board_spi1_init() ran
+#endif
 extern "C" void QUADSPI_IRQHandler(void) { HAL_QSPI_IRQHandler(&hqspi); }
 extern "C" void EXTI1_IRQHandler(void) { HAL_GPIO_EXTI_IRQHandler(WIFI_READY_Pin); }
 extern "C" void I2C2_EV_IRQHandler(void) { HAL_I2C_EV_IRQHandler(&hi2c2); }

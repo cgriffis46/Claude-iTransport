@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <cstring>
 #include <deque>
+#include <functional>
 #include <string>
 #include <vector>
 typedef uint32_t      TickType_t;
@@ -43,6 +44,9 @@ struct SimRtos {
     bool                    failQueueCreate = false;
     std::vector<TickType_t> sendWaits;      // what each xQueueSend was willing to wait
     TickType_t              ticks = 0;      // xTaskGetTickCount(); tests move it on
+    // Called inside xTaskCreate() with the new task's parameter, as a task of
+    // higher priority than its creator runs before xTaskCreate() returns.
+    std::function<void(void*)> onTaskCreate;
     void reset() { for (SimQueue* q : queues) delete q; *this = SimRtos(); }
 };
 inline SimRtos& simRtos() { static SimRtos s; return s; }

@@ -9,7 +9,9 @@
  *   3. a DNS lookup (D0). The module gives no time (no SNTP command is
  *      known), so there is none here;
  *   4. the echo service on port 7, WIFI_ECHO_CLIENTS clients at once, for
- *      iNetTransport/tools/net_bringup.py; or, in the AWS build
+ *      iNetTransport/tools/net_bringup.py, and with BRINGUP_WEB the web HMI
+ *      on port 80 (web.cpp: the HMI page from the QSPI flash, the values
+ *      below as its tags); or, in the AWS build
  *      (BRINGUP_AWS), AWS IoT Core over MQTT on mutual TLS (aws.cpp);
  *   5. a statistics line every STATS_PERIOD_MS.
  */
@@ -27,6 +29,10 @@
 #if BRINGUP_AWS
 #include "aws.h"
 #endif
+#if BRINGUP_WEB
+#include "web.h"
+#include "xTagTable.h"
+#endif
 #include "Stm32EsWifiSpiBus.h"
 #include "Ism43362.h"
 #include "xWifi.h"
@@ -37,6 +43,45 @@ Stm32EsWifiSpiBus *g_bus = nullptr;
 eswifi::Ism43362 *g_chip = nullptr;
 xWifi *g_wifi = nullptr;
 ServiceStats g_stats = {};
+
+#if BRINGUP_WEB
+// The web HMI's tags (hmi/bringup.json): copies the bring-up thread makes
+// every half second, each 32 bits or less, so a client thread reads each
+// whole without a lock.
+struct Values {
+	uint32_t days, time, heap, heapMin;
+	bool flashOk, link;
+	uint32_t boots, usedKb, flashOps, flashFails;
+	int32_t rssi;
+	uint32_t joins, lost, rxKb, txKb;
+	uint32_t requests, errors, active, echoConns;
+};
+Values g_v = {};
+
+using idisplay::xTagTable;
+const xTagTable::Entry kTags[] = {
+	xTagTable::var("sys.days", g_v.days),
+	xTagTable::var("sys.time", g_v.time),
+	xTagTable::var("sys.heap", g_v.heap),
+	xTagTable::var("sys.heap_min", g_v.heapMin),
+	xTagTable::var("flash.ok", g_v.flashOk),
+	xTagTable::var("flash.boots", g_v.boots),
+	xTagTable::var("flash.used_kb", g_v.usedKb),
+	xTagTable::var("flash.ops", g_v.flashOps),
+	xTagTable::var("flash.fails", g_v.flashFails),
+	xTagTable::var("wifi.link", g_v.link),
+	xTagTable::var("wifi.rssi", g_v.rssi),
+	xTagTable::var("wifi.joins", g_v.joins),
+	xTagTable::var("wifi.lost", g_v.lost),
+	xTagTable::var("wifi.rx_kb", g_v.rxKb),
+	xTagTable::var("wifi.tx_kb", g_v.txKb),
+	xTagTable::var("web.requests", g_v.requests),
+	xTagTable::var("web.errors", g_v.errors),
+	xTagTable::var("web.active", g_v.active),
+	xTagTable::var("echo.conns", g_v.echoConns),
+};
+xTagTable g_tags(kTags, sizeof kTags / sizeof kTags[0]);
+#endif
 
 const char *ipStr(const IpAddress &a, char *buf) {
 	snprintf(buf, 16, "%u.%u.%u.%u", a.b[0], a.b[1], a.b[2], a.b[3]);
@@ -184,8 +229,48 @@ void wifiStart() {
 #else
 	services_start(wifi, "wifi", g_stats, SERVICE_ECHO, WIFI_ECHO_CLIENTS);
 	log_printf("[wifi] services: echo :7, %u clients at once", static_cast<unsigned>(WIFI_ECHO_CLIENTS));
+#if BRINGUP_WEB
+	WebConfig wc;
+	wc.clients = WEB_CLIENTS;
+	if (web_start(wifi, g_tags, flash_fs(), wc)) {
+		const WebInstall in = web_install_result();
+		log_printf("[web] HMI on http://%s/ (-> %s), %u clients at once; pages: %u on the flash already, %u written, "
+		           "%u from the firmware", ipStr(wifi.address().ip, a), wc.home, static_cast<unsigned>(wc.clients),
+		           in.same, in.written, flash_fs() == nullptr ? static_cast<unsigned>(wc.pageCount) : in.failed);
+	}
+#endif
 #endif
 }
+
+#if BRINGUP_WEB
+void updateValues(uint32_t upMs) {
+	const uint32_t s = upMs / 1000;
+	g_v.days = s / 86400;
+	g_v.time = s % 86400;
+	g_v.heap = static_cast<uint32_t>(xPortGetFreeHeapSize());
+	g_v.heapMin = static_cast<uint32_t>(xPortGetMinimumEverFreeHeapSize());
+	const FlashValues f = flash_values();
+	g_v.flashOk = f.ok;
+	g_v.boots = f.boots;
+	g_v.usedKb = f.usedKb;
+	g_v.flashOps = f.operations;
+	g_v.flashFails = f.failures;
+	if (g_chip != nullptr && g_wifi != nullptr) {
+		const eswifi::Stats w = g_chip->stats();
+		g_v.link = g_wifi->linkUp();
+		g_v.rssi = g_chip->rssi();
+		g_v.joins = w.joins;
+		g_v.lost = w.linkLosses;
+		g_v.rxKb = w.rxBytes / 1024;
+		g_v.txKb = w.txBytes / 1024;
+	}
+	const xHttpServer::Stats h = web_stats();
+	g_v.requests = h.requests;
+	g_v.errors = h.errors;
+	g_v.active = h.active;
+	g_v.echoConns = g_stats.connections;
+}
+#endif
 
 
 void statsLine(uint32_t upMs) {
@@ -205,6 +290,13 @@ void statsLine(uint32_t upMs) {
 	aws_stats();
 	return;
 #endif
+#if BRINGUP_WEB
+	const xHttpServer::Stats h = web_stats();
+	log_printf("[stats] web: %lu connections, %lu requests, %lu answered with errors, %lu timeouts, %lu refused "
+	           "(no thread), %u now", static_cast<unsigned long>(h.accepted), static_cast<unsigned long>(h.requests),
+	           static_cast<unsigned long>(h.errors), static_cast<unsigned long>(h.timeouts),
+	           static_cast<unsigned long>(h.spawnFailures), static_cast<unsigned>(h.active));
+#endif
 	log_printf("[stats] wifi: stack used, most: client threads %lu of %lu B, listeners %lu of %lu B",
 	           static_cast<unsigned long>(g_stats.clientStackPeak.load()), static_cast<unsigned long>(SERVICE_CLIENT_STACK),
 	           static_cast<unsigned long>(g_stats.listenerStackPeak.load()), static_cast<unsigned long>(SERVICE_LISTENER_STACK));
@@ -212,7 +304,8 @@ void statsLine(uint32_t upMs) {
 
 void bringupThread(void *) {
 	log_printf("%s", "");
-	log_printf("=== iNetTransport bring-up: B-L475E-IOT01A QSPI flash + Wi-Fi (ISM43362)%s ===", BRINGUP_AWS ? " + AWS IoT" : "");
+	log_printf("=== iNetTransport bring-up: B-L475E-IOT01A QSPI flash + Wi-Fi (ISM43362)%s ===",
+	           BRINGUP_AWS ? " + AWS IoT" : BRINGUP_WEB ? " + web HMI" : "");
 	log_printf("SYSCLK %lu MHz, LSE %s, reset cause: %s", static_cast<unsigned long>(HAL_RCC_GetSysClockFreq() / 1000000),
 	           board_lse_ok() ? "running (MSI trimmed)" : "not running (MSI untrimmed)", board_reset_cause());
 
@@ -226,6 +319,9 @@ void bringupThread(void *) {
 		osDelay(500);
 		HAL_GPIO_TogglePin(LED_GPIO_Port, LED_Pin);
 		const uint32_t now = osKernelGetTickCount();
+#if BRINGUP_WEB
+		updateValues(now - t0);
+#endif
 		if (now - lastStats >= STATS_PERIOD_MS) {
 			lastStats = now;
 			statsLine(now - t0);

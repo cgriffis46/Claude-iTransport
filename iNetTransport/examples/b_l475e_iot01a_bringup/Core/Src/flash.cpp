@@ -2,7 +2,9 @@
  * flash.cpp — the B-L475E-IOT01A's QSPI flash (the Macronix MX25R6435F, 8
  * MB, on QUADSPI) brought up: QspiNorFlash over Stm32QspiBus, then, when the
  * firmware is built with LITTLEFS_DIR (BRINGUP_LITTLEFS), LittleFS on the
- * whole chip with a boot counter in "boot.cnt".
+ * whole chip with a boot counter in "boot.cnt". The web server (web.cpp)
+ * serves its pages from the same file system, from its client threads: every
+ * LittleFS call holds the file system's lock (an osMutex here).
  *
  * The flash's waits yield with osDelay(1): the bring-up thread sleeps a tick
  * while the peripheral works (a status poll, an erase), so a 4 KB erase
@@ -27,8 +29,36 @@ namespace {
 
 Stm32QspiBus *g_bus = nullptr;
 QspiNorFlash *g_flash = nullptr;
+uint32_t g_boots = 0;
+uint32_t g_usedKb = 0;
 #if BRINGUP_LITTLEFS
 LittleFsNor *g_fs = nullptr;
+
+// LittleFS's lock on a CMSIS-RTOS2 mutex. Held only around file system
+// calls, whose flash waits all have timeouts, so lock() waits without one.
+class OsLock : public iLock {
+public:
+	bool begin() {
+		osMutexAttr_t a = {};
+		a.name = "lfs";
+		a.attr_bits = osMutexPrioInherit;
+		m_ = osMutexNew(&a);
+		return m_ != nullptr;
+	}
+	void lock() override { osMutexAcquire(m_, osWaitForever); }
+	void unlock() override { osMutexRelease(m_); }
+
+private:
+	osMutexId_t m_ = nullptr;
+};
+OsLock g_lock;
+
+// LittleFS's blocks in use, in KB (lfs_fs_size() walks the file system).
+void measureUsed(LittleFsNor &fs) {
+	iLockGuard g(fs.lock());
+	const lfs_ssize_t used = lfs_fs_size(fs.lfs());
+	if (used >= 0) g_usedKb = static_cast<uint32_t>(used) * fs.blockSize() / 1024;
+}
 #endif
 
 void yieldTick(void *) { osDelay(1); }
@@ -62,6 +92,7 @@ int openFile(lfs_t *lfs, lfs_file_t *f, const char *name, int flags) {
 
 // boot.cnt: four bytes, the number of starts, one more each time.
 void bootCount(LittleFsNor &fs) {
+	iLockGuard g(fs.lock());
 	lfs_t *lfs = fs.lfs();
 	lfs_file_t f;
 	uint32_t n = 0;
@@ -77,6 +108,7 @@ void bootCount(LittleFsNor &fs) {
 	          lfs_file_write(lfs, &f, &n, sizeof n) == static_cast<lfs_ssize_t>(sizeof n);
 	err = lfs_file_close(lfs, &f);   // the data reaches the flash here
 	if (ok && err == 0) {
+		g_boots = n;
 		log_printf("[flash] boot.cnt: start number %lu", static_cast<unsigned long>(n));
 	} else {
 		log_printf("[flash] boot.cnt: write failed (close %d)", err);
@@ -116,7 +148,12 @@ void flash_start() {
 	           static_cast<unsigned long>(osKernelGetTickCount() - t0));
 
 #if BRINGUP_LITTLEFS
-	LittleFsNor::Config fc;   // the whole chip; one thread, so no lock
+	if (!g_lock.begin()) {
+		log_printf("[flash] no mutex for LittleFS (FreeRTOS heap): no file system");
+		return;
+	}
+	LittleFsNor::Config fc;   // the whole chip
+	fc.lock = &g_lock;
 	static LittleFsNor fs(flash, fc);
 	t0 = osKernelGetTickCount();
 	if (!fs.mount()) {
@@ -124,20 +161,49 @@ void flash_start() {
 		return;
 	}
 	g_fs = &fs;
-	const lfs_ssize_t used = lfs_fs_size(fs.lfs());
+	lfs_ssize_t used;
+	{
+		iLockGuard g(fs.lock());
+		used = lfs_fs_size(fs.lfs());
+	}
 	log_printf("[flash] LittleFS mounted in %lu ms (%lu erases, %lu programs: a first start formats): "
 	           "%ld of %lu blocks of %lu B in use",
 	           static_cast<unsigned long>(osKernelGetTickCount() - t0), static_cast<unsigned long>(fs.erases()),
 	           static_cast<unsigned long>(fs.programs()), static_cast<long>(used),
 	           static_cast<unsigned long>(fs.blockCount()), static_cast<unsigned long>(fs.blockSize()));
 	bootCount(fs);
+	measureUsed(fs);
 #else
 	log_printf("[flash] built without LITTLEFS_DIR: no file system");
 #endif
 }
 
+LittleFsNor *flash_fs() {
+#if BRINGUP_LITTLEFS
+	return g_fs;
+#else
+	return nullptr;
+#endif
+}
+
+FlashValues flash_values() {
+	FlashValues v = {};
+	v.ok = g_flash != nullptr;
+	v.boots = g_boots;
+	v.usedKb = g_usedKb;
+	if (g_bus != nullptr) {
+		const Stm32QspiBus::Stats s = g_bus->stats();
+		v.operations = s.operations;
+		v.failures = s.failures;
+	}
+	return v;
+}
+
 void flash_stats() {
 	if (g_bus == nullptr) return;
+#if BRINGUP_LITTLEFS
+	if (g_fs != nullptr) measureUsed(*g_fs);
+#endif
 	const Stm32QspiBus::Stats s = g_bus->stats();
 	log_printf("[stats] flash: %lu operations, %lu failed, %lu aborted, %lu HAL errors, %lu re-inits%s",
 	           static_cast<unsigned long>(s.operations), static_cast<unsigned long>(s.failures),

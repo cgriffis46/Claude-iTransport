@@ -213,6 +213,7 @@ pull request, newest first.
   `esp32_onewire_test` checks both; its FreeRTOS stand-in can run a hook
   inside `xTaskCreate()`, as a higher priority task would run, and has
   `vQueueDelete()`.
+  ([#85](https://github.com/cgriffis46/Claude-iTransport/pull/85))
 
 ### 2026-12-06
 

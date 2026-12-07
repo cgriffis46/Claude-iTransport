@@ -977,11 +977,12 @@ GNSS receivers on a UART (`iTransport`): `nmea/` holds what they share,
   "no sensor" until a reading and after a failure; wind, rain, UV and solar
   made up (`ISS_FIXED_WEATHER`/`ISS_SWEEP` make all of it up). 37 KB flash,
   no warnings. On the board (2026-12-06) the Vue showed 83 F / 25 % outside
-  for 83.5 F / 24.8 % sent. A long run (the owner's log, 2026-12-07, about
-  6.9 h): 9749 packets, none skipped, no radio faults or VCO failures, no log
-  lines dropped, 9746 TX FIFO flags (one a packet, as known), interval 2.561 s
-  (station 1), the HTS221 at 28.8 C / 24.8 % after 24,960 readings with no
-  stale restarts.
+  for 83.5 F / 24.8 % sent. A long run (the owner's logs, 2026-12-07, to
+  60,840 s, about 16.9 h): 23,756 packets, none skipped, no load fails, radio
+  faults or VCO lock failures, no log lines dropped, a TX FIFO flag with every
+  packet (as known), 23 a minute at 2.561 s (station 1), the latest 16 RTC
+  ticks (~1 ms) late; the HTS221 60,840 readings with no stale restarts
+  (28.4-29.1 C, 24.8-36.0 % RH).
 - `test/sim/SimAir.h`: the air and a `Radio` base any simulated chip
   derives from (frequency within BW/8, SF, BW, LDRO, two-byte sync word
   and I/Q must match). `test/sim/SimSX126x.h`: an SX1262 as an SPI slave

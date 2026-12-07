@@ -25,7 +25,7 @@ pull request, newest first.
   a connection peaks at about 31 KB on a 64-bit PC, and once the key's first
   two uses have made its own values (RSA blinding, 1.8 KB), a connection gives
   back all it took. The test certificates are made by
-  `tls/test/make_tls_client_certs.sh` (`TlsClientCerts.h`, test only).
+  `tls/test/make_tls_client_certs.sh` (`TlsClientCerts.h`, test only). ([#81](https://github.com/cgriffis46/Claude-iTransport/pull/81))
 - TLS in `xMqttClient`: `Config::tls` (an `iTlsSession`, not owned),
   `tlsHandshakeMs`, `tlsRecordMs`, `Stats::tlsFailures`. Each connection starts
   with a handshake (made before the session is shared, so publishers aren't
@@ -37,10 +37,10 @@ pull request, newest first.
   front of `SimMqttBroker`: connect, subscribe, QoS 0/1 both ways, a 900 byte
   message, 200 publishes from another thread while 60 messages come in (also
   clean under ThreadSanitizer), reconnects with a new handshake, and nothing
-  reaching the broker after any refusal.
+  reaching the broker after any refusal. ([#81](https://github.com/cgriffis46/Claude-iTransport/pull/81))
 - `MbedTlsServer::Config::clientCaPem`: mutual TLS, every client must present
-  a certificate from these authorities.
-- `iTlsSession::pending()`: decrypted bytes waiting for `read()`.
+  a certificate from these authorities. ([#81](https://github.com/cgriffis46/Claude-iTransport/pull/81))
+- `iTlsSession::pending()`: decrypted bytes waiting for `read()`. ([#81](https://github.com/cgriffis46/Claude-iTransport/pull/81))
 - The B-L475E-IOT01A AWS build (`iNetTransport/examples/b_l475e_iot01a_bringup`,
   `b_l475e_iot01a_aws`, with `-DMBEDTLS_DIR`): the Wi-Fi bring-up's steps, then
   AWS IoT Core on MQTT over mutual TLS (`Core/Src/aws.cpp`): the status
@@ -54,18 +54,18 @@ pull request, newest first.
   console (thing, certificate, policy, endpoint). Built with xPack GCC 14
   against ST's L4 HAL, FreeRTOS 10.3.1 and mbedTLS 3.6.2: 138 KB flash, 90.9
   KB RAM (76 KB heap), no warnings. Not run on the board or against AWS.
-  X-CUBE-AWS v3.0.0 wasn't used: it is for the B-U585I-IOT02A only.
+  X-CUBE-AWS v3.0.0 wasn't used: it is for the B-U585I-IOT02A only. ([#81](https://github.com/cgriffis46/Claude-iTransport/pull/81))
 
 #### Changed
 - `tls/config/inet_mbedtls_config.h`: the client side (`MBEDTLS_SSL_CLI_C`),
   ECDHE with RSA certificates (`MBEDTLS_RSA_C`, PKCS#1 v1.5 and v2.1, the
   ECDHE-RSA AES-GCM and ChaCha20 suites) and ALPN, for AWS IoT Core's RSA
-  endpoints. Still TLS 1.2 only; no certificate dates checked without a clock.
+  endpoints. Still TLS 1.2 only; no certificate dates checked without a clock. ([#81](https://github.com/cgriffis46/Claude-iTransport/pull/81))
 - `xMqttClient` makes the TCP connection without holding the session's mutex
-  (nobody else uses the connection until it is up).
+  (nobody else uses the connection until it is up). ([#81](https://github.com/cgriffis46/Claude-iTransport/pull/81))
 - The B-L475E-IOT01A bring-up: the PLL's Q output divides by 4 (40 MHz, for
   the RNG; unused before), and heap_4.c is compiled per firmware, since the
-  AWS build's heap is bigger.
+  AWS build's heap is bigger. ([#81](https://github.com/cgriffis46/Claude-iTransport/pull/81))
 
 ### 2026-12-06
 

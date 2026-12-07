@@ -978,8 +978,11 @@ GNSS receivers on a UART (`iTransport`): `nmea/` holds what they share,
   temperature and humidity are the board's HTS221 (`hts221<L475I2CTransport>`:
   I2CTransport with the HAL's _IT calls, no RTOS, `Stm32I2CItCallbacks.cpp`;
   I2C2 PB10/PB11 AF4, timing 0x00702681 from an 80 MHz PCLK1, ST's BSP),
-  "no sensor" until a reading and after a failure; wind, rain, UV and solar
-  made up (`ISS_FIXED_WEATHER`/`ISS_SWEEP` make all of it up). 37 KB flash,
+  "no sensor" until a reading and after a failure. Wind, rain, UV and solar
+  are "no sensor" unless `ISS_DEBUG` (CMake, 0..3) makes them up: 1 wind,
+  rain, UV, solar; 2 also fixed temperature, humidity and wind; 3 the sweep
+  (since 2026-12-07; before that they were always made up, and
+  `ISS_FIXED_WEATHER`/`ISS_SWEEP` were levels 2 and 3). 37 KB flash,
   no warnings. On the board (2026-12-06) the Vue showed 83 F / 25 % outside
   for 83.5 F / 24.8 % sent. A long run (the owner's logs, 2026-12-07, to
   60,840 s, about 16.9 h): 23,756 packets, none skipped, no load fails, radio

@@ -191,6 +191,14 @@ pull request, newest first.
   X-CUBE-AWS v3.0.0 wasn't used: it is for the B-U585I-IOT02A only. ([#81](https://github.com/cgriffis46/Claude-iTransport/pull/81))
 
 #### Changed
+- The simulated ISS (`iRadio/examples/stm32/l475_davis_iss`) no longer makes
+  up wind, rain, UV and solar unless asked: they go out as "no sensor" by
+  default, beside the board's HTS221. A CMake level, `ISS_DEBUG` (0..3),
+  makes them up for testing a console: 1 wind turning, a rain tip every 3
+  minutes, UV and solar; 2 that with fixed temperature, humidity and wind; 3
+  that with the 5 minute sweep. `ISS_FIXED_WEATHER` and `ISS_SWEEP` are gone
+  (CMake stops if either is ON). Built with xPack GCC 14 at each level with
+  no warnings (36.6 to 37.0 KB of flash); not run on the board.
 - `LittleFsNor` takes any `iNorFlash` (was `SpiNorFlash`), so it runs on the
   QSPI flash too. It no longer includes `SpiNorFlash.h`, so code that uses
   `SpiNorFlash` includes it itself (iWeather's `rain_log_test` does now). ([#82](https://github.com/cgriffis46/Claude-iTransport/pull/82))

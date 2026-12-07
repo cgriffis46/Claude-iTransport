@@ -8,8 +8,13 @@
 #
 # Options:
 #   -DISS_TX_ID=1..8          the transmitter ID the console listens for (default 1)
-#   -DISS_SWEEP=ON            30/50/70/90 F, 20/40/60/80 % RH, 5/10/15/20 mph, 5 minutes each, repeated
-#   -DISS_FIXED_WEATHER=ON    fixed values (50.0 F, 30 % RH, 10 mph from 90 degrees), to check a console
+#   -DISS_DEBUG=0..3          made-up weather, to test a console (default 0: none; the board
+#                             has no anemometer, rain gauge, UV or solar sensor, so they go
+#                             out as "no sensor"):
+#                             1  wind 2..18 mph turning, a rain tip every 3 minutes, UV, solar
+#                             2  fixed: 50.0 F, 30 % RH, 10 mph from 90 degrees (+ level 1's rest)
+#                             3  sweep: 30/50/70/90 F, 20/40/60/80 % RH, 5/10/15/20 mph,
+#                                5 minutes each, repeated (+ level 1's rain, UV, solar)
 #   -DSTM32CUBE_L4_DIR=...    the STM32Cube_FW_L4_V1.x.y folder (default: the newest in
 #                             ~/STM32Cube/Repository), or its parts one by one:
 #   -DSTM32_HAL_DIR=...       stm32l4xx_hal_driver (Inc/, Src/)
@@ -26,8 +31,15 @@ endif()
 project(l475_davis_iss C CXX ASM)
 
 set(ISS_TX_ID 1 CACHE STRING "Davis transmitter ID, 1..8")
-option(ISS_SWEEP "Step through 30/50/70/90 F, 20/40/60/80 % RH, 5/10/15/20 mph, 5 minutes each" OFF)
-option(ISS_FIXED_WEATHER "Send fixed weather (50.0 F, 30 % RH, 10 mph from 90 degrees)" OFF)
+set(ISS_DEBUG 0 CACHE STRING "Made-up weather: 0 none, 1 wind/rain/UV/solar, 2 fixed, 3 sweep")
+set_property(CACHE ISS_DEBUG PROPERTY STRINGS 0 1 2 3)
+if(NOT ISS_DEBUG MATCHES "^[0-3]$")
+    message(FATAL_ERROR "ISS_DEBUG is 0..3, not \"${ISS_DEBUG}\"")
+endif()
+if(ISS_SWEEP OR ISS_FIXED_WEATHER)
+    message(FATAL_ERROR "ISS_SWEEP and ISS_FIXED_WEATHER are gone: use -DISS_DEBUG=3 (sweep) or -DISS_DEBUG=2 (fixed), "
+        "and remove them from the cache (-UISS_SWEEP -UISS_FIXED_WEATHER)")
+endif()
 
 # --- ST's package ---------------------------------------------------------------
 set(STM32CUBE_L4_DIR "" CACHE PATH "STM32CubeL4 firmware package (STM32Cube_FW_L4_V1.x.y)")
@@ -72,7 +84,7 @@ set(IT "${REPO}/iTransport/itransport")
 set(IR "${REPO}/iRadio")
 
 set(CPU_FLAGS -mcpu=cortex-m4 -mthumb -mfpu=fpv4-sp-d16 -mfloat-abi=hard)
-set(DEFS USE_HAL_DRIVER STM32L475xx ITRANSPORT_DEBUG=0 ISS_TX_ID=${ISS_TX_ID} ISS_FIXED_WEATHER=$<BOOL:${ISS_FIXED_WEATHER}> ISS_SWEEP=$<BOOL:${ISS_SWEEP}>)
+set(DEFS USE_HAL_DRIVER STM32L475xx ITRANSPORT_DEBUG=0 ISS_TX_ID=${ISS_TX_ID} ISS_DEBUG=${ISS_DEBUG})
 set(INCS
     "${CMAKE_CURRENT_SOURCE_DIR}/Core/Inc"
     "${STM32_HAL_DIR}/Inc"

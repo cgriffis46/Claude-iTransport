@@ -10,6 +10,23 @@ pull request, newest first.
 ### 2026-12-07
 
 #### Added
+- Storage for PLCTransport's retained tags (`iNetTransport/storage`):
+  - `iBlobStore` (load, save all or nothing, erase), with
+    `LittleFsBlobStore` (a temporary file renamed over the old one) and
+    `NvRamBlobStore` (two slots with a sequence number and CRC-32C, the
+    blob written before its header, read back after).
+  - `iNvRam` and `SpiFram`, a driver for SPI FRAMs (Fujitsu MB85RS,
+    Cypress FM25V): the size from the device ID, block protection cleared,
+    write-enable checked before every write, every wait bounded.
+  - `SimSpiFram` (test simulator) and `BlobStore_test` (70 checks: power
+    cuts at every point of a FRAM save, and the QSPI flash's wear for a
+    blob saved every 10 s).
+- The B-L475E-IOT01A bring-up's `-DPLC_RETAIN=ON` (off by default):
+  retained tags restored at start, before anything else, and saved on
+  LittleFS (`-DPLC_RETAIN_STORE=LITTLEFS`, at most every 10 s) or on an
+  SPI FRAM on the Arduino header's SPI1 (`FRAM`, every change). Builds
+  without new warnings; with it off the firmware is the same size as
+  before. Not run on the board.
 - A data log on the B-L475E-IOT01A's QSPI flash
   (`iNetTransport/examples/b_l475e_iot01a_bringup`): the board's HTS221 and
   LPS22HB on I2C2, the time from an HTTP Date header, and a record a minute

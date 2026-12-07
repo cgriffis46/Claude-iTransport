@@ -26,6 +26,13 @@
 #                                    on the QSPI flash (without it: the flash only)
 #   -DMBEDTLS_DIR=...                mbedTLS 3.6 (git clone --branch mbedtls-3.6.2
 #                                    https://github.com/Mbed-TLS/mbedtls): the AWS build too
+#   -DPLC_RETAIN=ON                  retained PLC tags (PLCTransport's PlcTagRegistry, PlcRetainSaver;
+#                                    Core/Src/retain.cpp), restored at each start; needs PLCTRANSPORT_DIR
+#   -DPLCTRANSPORT_DIR=...           a PLCTransport clone (default ../../../../PLCTransport, next to
+#                                    this repository's clone)
+#   -DPLC_RETAIN_STORE=LITTLEFS|FRAM where: /plc/retain.bin on LittleFS on the QSPI flash (needs
+#                                    LITTLEFS_DIR; the default) or an SPI FRAM on the Arduino header
+#                                    (SPI1: D13 SCK, D12 MISO, D11 MOSI, D10 CS)
 #   -DSTM32CUBE_L4_DIR=...           the STM32Cube_FW_L4_V1.x.y folder (default: the newest in
 #                                    ~/STM32Cube/Repository), or its parts one by one:
 #   -DSTM32_HAL_DIR=...              stm32l4xx_hal_driver (Inc/, Src/)
@@ -52,6 +59,10 @@ option(WIFI_WAKE_HIGH "WAKEUP (PB13) high while running, as Zephyr (default low,
 set(MBEDTLS_DIR "" CACHE PATH "mbedTLS 3.6 source tree: builds b_l475e_iot01a_aws as well")
 set(LITTLEFS_DIR "" CACHE PATH "LittleFS 2.9 source tree: LittleFS on the QSPI flash")
 option(WEB_HMI "The web HMI on port 80 (the HMI page, from LittleFS with LITTLEFS_DIR)" ON)
+option(PLC_RETAIN "Retained PLC tags (PLCTransport), restored at each start" OFF)
+set(PLCTRANSPORT_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../../../PLCTransport" CACHE PATH "A PLCTransport clone, for PLC_RETAIN")
+set(PLC_RETAIN_STORE "LITTLEFS" CACHE STRING "Where retained tags live: LITTLEFS (the QSPI flash) or FRAM (SPI1)")
+set_property(CACHE PLC_RETAIN_STORE PROPERTY STRINGS LITTLEFS FRAM)
 
 # --- ST's package ---------------------------------------------------------------
 set(STM32CUBE_L4_DIR "" CACHE PATH "STM32CubeL4 firmware package (STM32Cube_FW_L4_V1.x.y)")
@@ -210,6 +221,41 @@ if(WEB_HMI)
     set(WEB_INCS "${INET}/http/inc" "${IDISPLAY}/hmi/inc" "${IDISPLAY}/gui/inc" "${IDISPLAY}/inc")
 endif()
 
+# Retained PLC tags: PLCTransport's registry and saver, on LittleFS or an SPI FRAM.
+set(RETAIN_SOURCES "")
+set(RETAIN_INCS "")
+set(RETAIN_DEFS "")
+if(PLC_RETAIN)
+    if(NOT EXISTS "${PLCTRANSPORT_DIR}/inc/PlcRetainSaver.h")
+        message(FATAL_ERROR "PLC_RETAIN: no PLCTransport with PlcRetainSaver.h at \"${PLCTRANSPORT_DIR}\": give -DPLCTRANSPORT_DIR")
+    endif()
+    # cxx_support.cpp: operator new on FreeRTOS's heap (the registry allocates while tags are
+    # registered), and libstdc++'s __throw_*() as panics, so newlib's abort() stays out
+    set(RETAIN_SOURCES Core/Src/retain.cpp Core/Src/cxx_support.cpp "${PLCTRANSPORT_DIR}/src/PlcRetainCodec.cpp")
+    set(RETAIN_INCS "${PLCTRANSPORT_DIR}/inc")
+    # PlcTagRegistry's lock: a CMSIS-RTOS2 mutex (the toolchain has no std::mutex).
+    set(RETAIN_DEFS BRINGUP_RETAIN=1 PLC_MUTEX_USE_CMSIS_RTOS2)
+    if(PLC_RETAIN_STORE STREQUAL "FRAM")
+        list(APPEND RETAIN_SOURCES
+            "${INET}/storage/src/SpiFram.cpp"
+            "${INET}/storage/src/NvRamBlobStore.cpp"
+            "${IT}/src/SpiBlockTransport.cpp"
+            "${IT}/hw/stm32/src/Stm32HalSpiBlockTransport.cpp")
+        list(APPEND RETAIN_INCS "${IT}/hw/freertos/inc")
+        list(APPEND RETAIN_DEFS BRINGUP_RETAIN_FRAM=1)
+        message(STATUS "Retained PLC tags: on an SPI FRAM (SPI1, the Arduino header)")
+    elseif(PLC_RETAIN_STORE STREQUAL "LITTLEFS")
+        if(LITTLEFS_DIR STREQUAL "")
+            message(FATAL_ERROR "PLC_RETAIN_STORE=LITTLEFS needs LITTLEFS_DIR (or use FRAM)")
+        endif()
+        list(APPEND RETAIN_SOURCES "${INET}/storage/src/LittleFsBlobStore.cpp")
+        list(APPEND RETAIN_DEFS BRINGUP_RETAIN_FRAM=0)
+        message(STATUS "Retained PLC tags: on LittleFS (/plc/retain.bin)")
+    else()
+        message(FATAL_ERROR "PLC_RETAIN_STORE: LITTLEFS or FRAM, not \"${PLC_RETAIN_STORE}\"")
+    endif()
+endif()
+
 set(INCS
     "${CMAKE_CURRENT_SOURCE_DIR}/Core/Inc"
     "${STM32_HAL_DIR}/Inc"
@@ -264,6 +310,7 @@ add_executable(b_l475e_iot01a_bringup
     ${FLASH_SOURCES}
     ${TIME_SENSOR_SOURCES}
     ${WEB_SOURCES}
+    ${RETAIN_SOURCES}
     "${FREERTOS_DIR}/portable/MemMang/heap_4.c"   # per firmware: configTOTAL_HEAP_SIZE differs
     $<TARGET_OBJECTS:bringup_vendor>)
 set_source_files_properties("${FREERTOS_DIR}/portable/MemMang/heap_4.c" PROPERTIES COMPILE_OPTIONS "-w")
@@ -271,8 +318,8 @@ set_target_properties(b_l475e_iot01a_bringup PROPERTIES SUFFIX ".elf" CXX_STANDA
 target_include_directories(b_l475e_iot01a_bringup PRIVATE ${INCS}
     "${IT}/inc" "${IT}/hw/stm32/inc"
     "${INET}/inc" "${INET}/hw/freertos/inc" "${INET}/hw/stm32/inc" "${INET}/ism43362/inc" ${FLASH_INCS} ${TIME_SENSOR_INCS} ${WEB_INCS}
-    "${L432}/Core/Inc")
-target_compile_definitions(b_l475e_iot01a_bringup PRIVATE ${DEFS} BRINGUP_WEB=$<BOOL:${WEB_HMI}> ${LOG_DEFS})
+    ${RETAIN_INCS} "${L432}/Core/Inc")
+target_compile_definitions(b_l475e_iot01a_bringup PRIVATE ${DEFS} BRINGUP_WEB=$<BOOL:${WEB_HMI}> ${LOG_DEFS} ${RETAIN_DEFS})
 target_compile_options(b_l475e_iot01a_bringup PRIVATE ${CPU_FLAGS} -Os -g -ffunction-sections -fdata-sections
     -Wall -Wextra $<$<COMPILE_LANGUAGE:CXX>:-fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit>)
 target_link_options(b_l475e_iot01a_bringup PRIVATE ${CPU_FLAGS} -T "${CMAKE_CURRENT_SOURCE_DIR}/STM32L475VGTX_FLASH.ld"

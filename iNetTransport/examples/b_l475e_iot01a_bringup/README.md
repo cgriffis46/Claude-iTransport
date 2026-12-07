@@ -196,6 +196,52 @@ to download (`/log/20261207.csv`); `/api/logs` is the same as JSON.
 - The AWS build has the time and the sensors (on its stats line), no data log
   (no web HMI to download it from).
 
+## Retained PLC tags (`-DPLC_RETAIN=ON`)
+
+PLCTransport's retained tags (like IEC 61131-3 `VAR RETAIN`): a few tags
+whose values outlive a reset or a power cut. Off by default. Needs a
+PLCTransport checkout (`-DPLCTRANSPORT_DIR=...`, by default
+`../../../../PLCTransport`, beside Claude-iTransport).
+
+```
+cmake -S . -B build -G "Unix Makefiles" -DLITTLEFS_DIR=<littlefs v2.9.3> \
+      -DPLC_RETAIN=ON -DPLC_RETAIN_STORE=LITTLEFS   # or FRAM
+```
+
+The tags: `Starts` (one more each start), `RunSeconds` (seconds powered,
+over all starts), `Setpoint` (21.5 the first time), all retained, and
+`Heartbeat` (LD2), an output, which is never retained: an output or a
+command marked retained is refused. They are restored right after the
+flash step, before the clock, the sensors, Wi-Fi and the servers start.
+
+- `LITTLEFS` (default): `/plc/retain.bin` on the QSPI flash, written as a
+  temporary file renamed over the old one, at most every 10 s, for the
+  flash's erase cycles (about 0.14 erases a save for this blob; see
+  CLAUDE.md for the figures).
+- `FRAM`: an SPI FRAM (Fujitsu MB85RS or Cypress FM25V, 3.3 V) on the
+  Arduino header, saved at every change (looked for every 500 ms):
+
+  | FRAM | Arduino | L475 |
+  |---|---|---|
+  | SCK | D13 | PA5 (LD1 flickers with it) |
+  | MISO (SO) | D12 | PA6 |
+  | MOSI (SI) | D11 | PA7 |
+  | CS | D10 | PA2 |
+  | VCC, WP, HOLD | 3V3 | |
+  | GND | GND | |
+
+  SPI1, mode 0, 10 MHz. The pins come from Zephyr's disco_l475_iot1 board
+  files. Tie WP and HOLD high (or to the breakout's pull-ups).
+
+What it promises: the values as of the last save. Nothing detects a power
+failure, so a cut loses what changed since then (up to about 11 s of
+`RunSeconds` on LittleFS, 500 ms on the FRAM). A store that fails or a
+corrupt blob is logged ("STORE FAILED" or "CORRUPT"), the start-up values
+are used, and the next save replaces it.
+
+Sizes: about 181 KB of flash and 91.3 KB of RAM with `LITTLEFS`, 187 KB
+and 91.1 KB with `FRAM` (C++'s `operator new` goes to the FreeRTOS heap).
+
 ## The AWS build: AWS IoT Core over MQTT and mutual TLS
 
 With `-DMBEDTLS_DIR=<mbedTLS 3.6 source>` CMake also builds
@@ -334,6 +380,10 @@ name).
 - The AWS build has no web HMI.
 
 ## What isn't known
+
+- **Retained tags on the board**: never run there, and no FRAM has been
+  attached. The FRAM commands and device IDs are Adafruit_FRAM_SPI's (the
+  datasheets weren't read); SPI1's AF5 on PA5..PA7 is general knowledge.
 
 - **The time, the sensors and the data log on the board**: never run there.
   Whether `TIME_URL` answers through the module (and how its Date is),

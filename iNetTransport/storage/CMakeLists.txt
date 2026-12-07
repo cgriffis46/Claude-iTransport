@@ -14,6 +14,13 @@
 #   HttpLittleFsFiles  its files served (HttpFileSource) and uploaded
 #                      (HttpFileStore), and a log's files (iLogStore).
 #                      With LITTLEFS_DIR (inet_littlefs).
+#   iBlobStore         one blob kept whole (load, save, erase), all or
+#                      nothing: PLCTransport's retained tags.
+#   SpiFram            an SPI FRAM (MB85RS, FM25V) as an iNvRam (byte-
+#                      addressable, no erase); NvRamBlobStore an iBlobStore
+#                      in two slots on one. In inet_spinor.
+#   LittleFsBlobStore  an iBlobStore as a file on LittleFS (a temporary file
+#                      renamed over it); in inet_littlefs.
 #   CsvDayLog          a data log in daily CSV files on an iLogStore,
 #                      oldest removed when space runs low; in inet_spinor.
 #   HttpFatFsFiles     the same on FatFs, for an SD card. The application
@@ -34,6 +41,12 @@ add_library(inet_spinor STATIC
     inc/QspiNorFlash.h
     inc/iLogStore.h
     inc/CsvDayLog.h
+    inc/iBlobStore.h
+    inc/iNvRam.h
+    inc/SpiFram.h
+    inc/NvRamBlobStore.h
+    src/SpiFram.cpp
+    src/NvRamBlobStore.cpp
     src/SpiNorFlash.cpp
     src/QspiNorFlash.cpp
     src/CsvDayLog.cpp
@@ -57,8 +70,10 @@ if(NOT LITTLEFS_DIR STREQUAL "")
     add_library(inet_littlefs STATIC
         inc/LittleFsNor.h
         inc/HttpLittleFsFiles.h
+        inc/LittleFsBlobStore.h
         src/LittleFsNor.cpp
         src/HttpLittleFsFiles.cpp
+        src/LittleFsBlobStore.cpp
     )
     target_link_libraries(inet_littlefs PUBLIC inet_spinor littlefs_inet inet_http)
     set_target_properties(inet_littlefs PROPERTIES ARCHIVE_OUTPUT_DIRECTORY ${INET_LIB_DIR})
@@ -80,6 +95,12 @@ if(NOT LITTLEFS_DIR STREQUAL "")
         target_link_libraries(CsvDayLog_test PRIVATE inet_littlefs)
         add_test(NAME CsvDayLog_test COMMAND CsvDayLog_test)
         set_tests_properties(CsvDayLog_test PROPERTIES TIMEOUT 300)
+
+        add_executable(BlobStore_test test/BlobStore_test.cpp)
+        target_include_directories(BlobStore_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../test/sim)
+        target_link_libraries(BlobStore_test PRIVATE inet_littlefs)
+        add_test(NAME BlobStore_test COMMAND BlobStore_test)
+        set_tests_properties(BlobStore_test PROPERTIES TIMEOUT 300)
 
         # Stm32QspiBus on ST's real HAL QSPI driver over a simulated QUADSPI
         # whose registers are trapped (SIGSEGV + single step): x86-64 Linux

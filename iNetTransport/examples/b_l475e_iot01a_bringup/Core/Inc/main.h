@@ -14,6 +14,9 @@
  *     WAKEUP PB13                            virtual COM port, 115200 8N1
  *     READY PE1    (CMD/DATA READY,     LED2: PB14
  *                   EXTI1 rising)
+ *
+ *   MX25R6435F QSPI flash (QUADSPI, AF10; ST's BSP stm32l475e_iot01_qspi.c)
+ *     CLK PE10, NCS PE11, IO0..IO3 PE12..PE15
  */
 #ifndef MAIN_H
 #define MAIN_H
@@ -46,6 +49,7 @@ extern "C" {
 extern SPI_HandleTypeDef  hspi3;    /* ISM43362, 16-bit words */
 extern UART_HandleTypeDef huart1;   /* log */
 extern RNG_HandleTypeDef  hrng;     /* TLS entropy (the AWS build) */
+extern QSPI_HandleTypeDef hqspi;    /* MX25R6435F */
 
 void Error_Handler(void);
 

@@ -31,6 +31,13 @@
  *   - send: S2 (timeout) once, then "S3=nnnn\r" and the data in one
  *     chip-select window; "-1" in the answer fails the socket;
  *   - close: P6=0 (client) or P5=0 (server);
+ *   - scan: as ST's ES_WIFI_ListAccessPoints, by the firmware's version
+ *     (I?): before 3.5.2.5 one F0 answers every network, a line each
+ *     ("#001,"SSID",MAC,RSSI,rate,type,security,band,channel"); from
+ *     3.5.2.5 "F0=2" answers the first and each MR the next, until OK.
+ *     Fields are taken from the end, so an SSID with commas is read whole
+ *     (ST's strtok isn't); F0's answer cut short at the buffer keeps the
+ *     whole lines that came;
  *   - DNS: D0. No time from the module: requestTime() says false (no
  *     SNTP command was found in ST's or Zephyr's code).
  *  R1, R2 and S2 are sent again only when the value or the socket
@@ -78,6 +85,8 @@ struct Param {
 	uint32_t linkPollMs = 5000;      // CS and CR while joined
 	uint32_t rejoinMs = 10000;       // a failed or lost join is tried again; 0 never
 	uint32_t restartBackoffMs = 1000;
+	uint32_t scanTimeoutMs = 10000;  // F0 / F0=2: the module scans before it answers
+	uint8_t  scanMode = 0;           // 0 by the firmware (ST's), 1 one F0, 2 F0=2 and MR
 	bool     readyIrq = true;        // the bus wakes the driver (esSetWake); false: poll() asks for 1 ms
 };
 
@@ -107,6 +116,7 @@ public:
 	bool requestTime(const char*) override { return false; }
 
 	// iWifiDevice
+	bool scan(WifiNetwork* out, uint8_t max) override;
 	void join(const char* ssid, const char* passphrase) override;
 	void leave() override;
 	int8_t rssi() const override { return _linkUp ? _rssi : 0; }
@@ -126,7 +136,7 @@ private:
 		None, Prompt, Info, Mac, SetSsid, SetPass, SetSec, SetDhcp, Join, Settings, Leave,
 		LinkState, Rssi, Messages, Select, Stop, SetType, SetLocalPort, SetRemoteIp,
 		SetRemotePort, SetBacklog, Start, Peer, SetReadLen, SetReadWait, Read, SetSendWait,
-		Send, Dns
+		Send, Dns, ScanAll, ScanFirst, ScanNext
 	};
 	enum class Res : uint8_t { Ok, Error, Other };
 	enum class Phase : uint8_t { WaitReady, Writing, WaitAnswer, Reading };
@@ -163,6 +173,9 @@ private:
 
 	uint32_t idle(uint32_t nowMs);
 	bool nextJoin(uint32_t nowMs);
+	void scanLine(const char* line, size_t len);
+	void scanDone(int count);
+	bool scanEach() const;
 	bool nextSockReq(uint8_t s, uint32_t nowMs);
 	bool nextSend(uint8_t s, uint32_t nowMs);
 	bool nextRead(uint8_t s, uint32_t nowMs);
@@ -186,6 +199,7 @@ private:
 	static void wakeThunk(void* ctx);
 
 	static bool parseMac(const char* s, MacAddress& m);
+	static void addNetwork(WifiNetwork* out, uint8_t max, uint8_t& count, const WifiNetwork& n);
 
 	Param          _p;
 	iEsWifiBus&    _bus;
@@ -217,6 +231,15 @@ private:
 	uint32_t _nextLink = 0;
 	uint8_t  _linkStep = 0;
 	uint32_t _nextMsg = 0;
+
+	// Scan.
+	bool         _scanReq = false;
+	bool         _scanBusy = false;
+	bool         _scanNext = false;  // an MR for the next network is due
+	WifiNetwork* _scanOut = nullptr;
+	uint8_t      _scanMax = 0;
+	uint8_t      _scanCount = 0;
+	uint8_t      _scanSteps = 0;     // F0=2/MR answers taken (a module that never says OK is stopped)
 
 	// DNS.
 	bool     _dnsReq = false;

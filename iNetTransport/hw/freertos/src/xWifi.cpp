@@ -30,11 +30,54 @@ void xWifi::leave(uint32_t timeoutMs) {
     xEventGroupWaitBits(events_, kIfLinkDown, pdFALSE, pdFALSE, toTicks(timeoutMs));
 }
 
+xWifi::~xWifi() {
+    if (scanMutex_) vSemaphoreDelete(scanMutex_);
+}
+
+int xWifi::scan(WifiNetwork* out, size_t max, uint32_t timeoutMs) {
+    if (events_ == nullptr || scanMutex_ == nullptr) return -1;   // begin() first
+    if (xSemaphoreTake(scanMutex_, toTicks(timeoutMs)) != pdTRUE) return -1;
+    Msg m;
+    m.op = Op::Scan;
+    m.id = ++scanSeq_;
+    if (m.id == 0) m.id = ++scanSeq_;    // 0 is no answer yet
+    xEventGroupClearBits(events_, kIfScanned);
+    int n = -1;
+    if (post(m, timeoutMs) && waitAnswer(kIfScanned, scanId_, m.id, timeoutMs)) {
+        taskENTER_CRITICAL();
+        n = scanCount_;
+        taskEXIT_CRITICAL();
+        // Ours and over: nothing writes scan_ until our next request.
+        for (int i = 0; i < n && static_cast<size_t>(i) < max && out != nullptr; ++i) out[i] = scan_[i];
+    }
+    xSemaphoreGive(scanMutex_);
+    return n;
+}
+
 // Driver thread. The device copies the strings before returning.
 void xWifi::handleOther(const Msg& m) {
     switch (m.op) {
     case Op::Join:  wifi_.join(ssid_, pass_); break;
     case Op::Leave: wifi_.leave(); break;
+    case Op::Scan:
+        if (wifi_.scan(scan_, kMaxScan)) {
+            activeScanId_ = m.id;
+        } else {                         // refused: answered at once, for this request only
+            taskENTER_CRITICAL();
+            scanId_ = m.id;
+            scanCount_ = -1;
+            taskEXIT_CRITICAL();
+            xEventGroupSetBits(events_, kIfScanned);
+        }
+        break;
     default: break;
     }
+}
+
+void xWifi::scanned(int count) {
+    taskENTER_CRITICAL();
+    scanId_ = activeScanId_;
+    scanCount_ = count;
+    taskEXIT_CRITICAL();
+    xEventGroupSetBits(events_, kIfScanned);
 }

@@ -198,7 +198,7 @@ pull request, newest first.
   minutes, UV and solar; 2 that with fixed temperature, humidity and wind; 3
   that with the 5 minute sweep. `ISS_FIXED_WEATHER` and `ISS_SWEEP` are gone
   (CMake stops if either is ON). Built with xPack GCC 14 at each level with
-  no warnings (36.6 to 37.0 KB of flash); not run on the board.
+  no warnings (36.6 to 37.0 KB of flash); not run on the board. ([#86](https://github.com/cgriffis46/Claude-iTransport/pull/86))
 - `LittleFsNor` takes any `iNorFlash` (was `SpiNorFlash`), so it runs on the
   QSPI flash too. It no longer includes `SpiNorFlash.h`, so code that uses
   `SpiNorFlash` includes it itself (iWeather's `rain_log_test` does now). ([#82](https://github.com/cgriffis46/Claude-iTransport/pull/82))

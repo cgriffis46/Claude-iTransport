@@ -1,5 +1,6 @@
 #include "xShell.h"
 #include <math.h>
+#include <stdio.h>
 #include <string.h>
 #include "xFormat.h"
 
@@ -30,7 +31,15 @@ static const char* const kHelpAuth[] = {
     "user add <name> <role> a user: viewer, operator or admin (admin)",
     "user del <name>       remove a user (admin)",
     "user passwd <name>    set a user's password (admin)",
+    // The rest only with setWifi().
+    "wifi                  the stored network and the link (admin)",
+    "wifi scan             the networks in range (admin)",
+    "wifi join <n>         join the n-th of the scan (admin)",
+    "wifi join             join a network by its SSID (admin)",
+    "wifi forget           remove the stored network (admin)",
+    "wifi setup            a screen to pick or type one (admin)",
 };
+static const uint16_t kHelpWifiLines = 6;
 static const uint16_t kHelpAuthLines = sizeof kHelpAuth / sizeof kHelpAuth[0];
 
 static const char* levelName(xHmiLevel l) {
@@ -118,6 +127,7 @@ void xShell::onByteReceived(uint8_t b) {
 }
 
 void xShell::poll(uint32_t nowMs) {
+    nowMs_ = nowMs;
     if (authOn()) {
         // A login, or a dialogue half answered, ends after idleLogoutMs
         // without a line.
@@ -126,6 +136,7 @@ void xShell::poll(uint32_t nowMs) {
             lineLen_ = 0;
             auth::wipe(line_, sizeof line_);
             listing_ = Listing::None;
+            if (screen_ != Screen::Off) screenClose();
             emit("\r\n");
             if (loggedIn_) logout("logged out (idle)");
             else { cancel(); emitLine("timed out"); }
@@ -149,9 +160,23 @@ void xShell::poll(uint32_t nowMs) {
         const uint8_t b = rx_[tail];
         rx_[tail] = 0;              // a typed password doesn't stay in the ring
         rxTail_.store((uint16_t)((tail + 1) % kRx), std::memory_order_release);
-        input(b, nowMs);
+        if (screen_ != Screen::Off) screenInput(b, nowMs);
+        else input(b, nowMs);
         if (work_ != Work::None) break;     // the rest waits for the hash
     }
+    if (screen_ != Screen::Off) {
+        if (esc_ == 1 && nowMs - escAt_ >= kEscMs) { esc_ = 0; screenKey('E', nowMs); }   // a lone Esc
+        if (screen_ != Screen::Off && nowMs - statusAt_ >= kStatusMs) {
+            statusAt_ = nowMs;
+            char st[80];
+            statusLine(st, sizeof st);
+            uint32_t h = 2166136261u;
+            for (const char* c = st; *c; ++c) h = (h ^ (uint8_t)*c) * 16777619u;
+            if (h != statusSig_) redraw_ = true;
+        }
+    }
+    pollScan(nowMs);
+    if (screen_ != Screen::Off && redraw_ && listing_ == Listing::None) screenDraw();
     listMore();
     send();
 }
@@ -164,6 +189,8 @@ void xShell::prompt() {
         case Ask::OldPassword: emit("current password: "); return;
         case Ask::NewPassword: emit(purpose_ == Purpose::Setup ? "password: " : "new password: "); return;
         case Ask::Again:       emit("again: "); return;
+        case Ask::WifiSsid:    emit("SSID: "); return;
+        case Ask::WifiPass:    emit("Wi-Fi password (empty: open): "); return;
         case Ask::Command:     emit(who_); emit("> "); return;
         }
         return;
@@ -205,7 +232,7 @@ void xShell::input(uint8_t b, uint32_t nowMs) {
     line_[lineLen_++] = (char)b;
     // A PIN or a password is echoed as stars.
     const bool secret = (lineLen_ > 4 && strncmp(line_, "pin ", 4) == 0) ||
-        (authOn() && ask_ != Ask::Command && ask_ != Ask::Name);
+        (authOn() && ask_ != Ask::Command && ask_ != Ask::Name && ask_ != Ask::WifiSsid);
     const char echo[2] = {secret ? '*' : (char)b, 0};
     emit(echo);
 }
@@ -254,9 +281,24 @@ void xShell::send() {
 // Writes the next lines of a listing while there is room for them.
 void xShell::listMore() {
     while (listing_ != Listing::None && room() >= 160 + 8) {
+        if (listing_ == Listing::WifiWait) {
+            if (scanRunning_) return;
+            if (netFound_ < 0) { listing_ = Listing::None; emitLine("scan failed"); prompt(); return; }
+            if (netFound_ == 0) { listing_ = Listing::None; emitLine("no networks found"); prompt(); return; }
+            listing_ = Listing::Wifi; listAt_ = 0; listEnd_ = netCount_;
+            emitLine(" n  SSID                              dBm   ch  security");
+            continue;
+        }
         if (listAt_ >= listEnd_) {
+            const Listing was = listing_;
             listing_ = Listing::None;
-            prompt();
+            if (was == Listing::Wifi && netFound_ > netCount_) {
+                char n[8];
+                snprintf(n, sizeof n, "%d", netFound_ - netCount_);
+                emitLine("(", n, " more, weaker)");
+            }
+            if (was == Listing::Screen) emit("\x1b[J");     // below the screen cleared
+            else prompt();
             return;
         }
         const uint16_t i = listAt_++;
@@ -267,6 +309,16 @@ void xShell::listMore() {
             break;
         case Listing::Users:
             if (userLine(i, line, sizeof line)) emitLine(line);
+            break;
+        case Listing::Wifi:
+            netLine(i, line, sizeof line, false);
+            emitLine(line);
+            break;
+        case Listing::Screen:
+            if (screenLine(i, line, sizeof line)) {
+                append(line, sizeof line, "\x1b[K");    // the rest of the row cleared
+                emitLine(line);
+            }
             break;
         case Listing::Tags:
             if (tagLine(i, line, sizeof line)) emitLine(line);
@@ -387,7 +439,8 @@ void xShell::execute(char* line, uint32_t nowMs) {
         return;
     }
     if (strcmp(cmd, "help") == 0) {
-        listing_ = Listing::Help; listAt_ = 0; listEnd_ = authOn() ? kHelpAuthLines : kHelpLines;
+        listing_ = Listing::Help; listAt_ = 0;
+        listEnd_ = authOn() ? (uint16_t)(kHelpAuthLines - (wifi_ ? 0 : kHelpWifiLines)) : kHelpLines;
     } else if (strcmp(cmd, "tags") == 0) {
         listing_ = Listing::Tags; listAt_ = 0; listEnd_ = hmi_.layout().tagCount;
     } else if (strcmp(cmd, "get") == 0 && words == 2) {

@@ -134,6 +134,7 @@ add_library(idisplay_terminal STATIC
     terminal/src/xLogScreen.cpp
     terminal/src/xShell.cpp
     terminal/src/xShellAuth.cpp
+    terminal/src/xShellWifi.cpp
 )
 target_include_directories(idisplay_terminal PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/terminal/inc)
 target_link_libraries(idisplay_terminal PUBLIC idisplay_hmi sensor_transport iauth)

@@ -36,6 +36,9 @@ public:
     struct Config {
         const char*   certPem = nullptr;    // the device's certificate, then any intermediates (PEM)
         const char*   keyPem = nullptr;     // its private key (PEM, unencrypted)
+        // Mutual TLS: when set, every client must present a certificate
+        // issued by one of these authorities (PEM), or the handshake fails.
+        const char*   clientCaPem = nullptr;
         uint8_t       sessions = 2;         // at most this many TLS connections at once (<= kMaxSessions)
         uint32_t      ticketLifetimeS = 86400;
         Lock*         lock = nullptr;       // needed when sessions run on more than one thread
@@ -74,6 +77,7 @@ private:
         int32_t read(uint8_t* buf, size_t len, uint32_t timeoutMs) override;
         int32_t write(const uint8_t* buf, size_t len, uint32_t timeoutMs) override;
         void    close() override;
+        size_t  pending() const override { return open ? mbedtls_ssl_get_bytes_avail(&ssl) : 0; }
 
         MbedTlsServer*      server = nullptr;
         mbedtls_ssl_context ssl;
@@ -99,6 +103,7 @@ private:
     mbedtls_entropy_context  entropy_;
     mbedtls_ctr_drbg_context drbg_;
     mbedtls_x509_crt         cert_;
+    mbedtls_x509_crt         clientCa_;
     mbedtls_pk_context       key_;
     mbedtls_ssl_config       conf_;
     mbedtls_ssl_ticket_context ticket_;

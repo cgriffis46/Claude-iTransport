@@ -8,6 +8,7 @@
 #include "message_buffer.h"
 #include "task.h"
 #include "MqttClient.h"
+#include "iTls.h"
 #include "xClient.h"
 #include "xNetInterface.h"
 
@@ -46,7 +47,16 @@ struct MqttMessage {
 // messages wait in a FreeRTOS message buffer for receive() — or, with
 // setCallback(), go to a function on the MQTT thread instead.
 //
-// The protocol is MqttClient's (mqtt/): QoS 0 and 1, no TLS.
+// The protocol is MqttClient's (mqtt/): QoS 0 and 1.
+//
+// TLS (AWS IoT Core, port 8883): give Config::tls a TLS session
+// (tls/MbedTlsClient, owned by the caller, used only by this client).
+// Each connection then starts with a handshake, and every byte goes
+// through the session. A TLS session can't be read by one thread while
+// another writes, so with TLS the MQTT thread waits for bytes on the
+// connection without the session's mutex (xClient::waitReadable) and
+// reads them under it; a publisher may wait for a record's read to finish
+// (at most Config::tlsRecordMs).
 class xMqttClient : private MqttClient::Listener {
 public:
     struct Config {
@@ -59,10 +69,14 @@ public:
         uint32_t    connectTimeoutMs = 10000;
         uint32_t    reconnectMinMs = 1000;   // backoff after a failed or lost connection,
         uint32_t    reconnectMaxMs = 30000;  // doubling up to this
+        iTlsSession* tls = nullptr;          // TLS on every connection (see above); not owned
+        uint32_t    tlsHandshakeMs = 15000;  // per wait for the server during a handshake
+        uint32_t    tlsRecordMs = 2000;      // the rest of a record, once its first bytes are in
     };
 
     struct Stats {
         uint32_t connects, disconnects, refused, published, received, dropped;
+        uint32_t tlsFailures;   // handshakes that failed (the server, its certificate, or ours)
     };
 
     // Called on the MQTT thread for each message, instead of queueing it
@@ -129,12 +143,29 @@ private:
     void flushLocked();      // MqttClient's output to the socket
     void closeLocked();      // the TCP connection is over; the MQTT thread only
     void backoff();
+    bool connectTransport(const IpAddress& ip);   // TCP, and the TLS handshake
+    int32_t readLocked(uint8_t* buf, size_t len, uint32_t timeoutMs);
+    int32_t writeLocked(const uint8_t* buf, size_t len, uint32_t timeoutMs);
+
+    // The TLS session's way to the connection.
+    class SocketIo : public TlsIo {
+    public:
+        explicit SocketIo(xClient& c) : c_(c) {}
+        int32_t recv(uint8_t* buf, size_t len, uint32_t timeoutMs) override { return c_.read(buf, len, timeoutMs); }
+        int32_t send(const uint8_t* buf, size_t len, uint32_t timeoutMs) override {
+            return c_.write(buf, len, timeoutMs);
+        }
+
+    private:
+        xClient& c_;
+    };
     bool waitAck(uint8_t slot, uint32_t gen, uint32_t timeoutMs);
     static uint32_t nowMs();
 
     xNetInterface& net_;
     Config         cfg_;
     xClient        client_;
+    SocketIo       io_{client_};
     MqttClient*    core_ = nullptr;
     alignas(MqttClient) unsigned char coreMem_[sizeof(MqttClient)];
 
@@ -171,5 +202,5 @@ private:
     std::atomic<bool> stopping_{false};
 
     std::atomic<uint32_t> stConnects_{0}, stDisconnects_{0}, stRefused_{0}, stPublished_{0}, stReceived_{0},
-                          stDropped_{0};
+                          stDropped_{0}, stTlsFailures_{0};
 };

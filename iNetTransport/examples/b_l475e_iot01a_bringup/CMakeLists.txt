@@ -7,10 +7,16 @@
 #   cmake --build build
 #   -> build/b_l475e_iot01a_bringup.bin (drag it onto the board's DIS_L4IOT drive), .elf, .hex, .map
 #
+# With -DMBEDTLS_DIR=<mbedTLS 3.6 source> it also builds b_l475e_iot01a_aws:
+# the same steps, then AWS IoT Core over MQTT on mutual TLS instead of the
+# echo service (Core/Src/aws.cpp; the thing in Core/Inc/aws_secrets.h).
+#
 # Options:
 #   -DWIFI_SSID=... -DWIFI_PASS=...  the network (or Core/Inc/wifi_secrets.h)
 #   -DWIFI_SPI_PRESCALER=SPI_BAUDRATEPRESCALER_32   SPI3 slower (default /8, 10 MHz)
 #   -DWIFI_WAKE_HIGH=ON              WAKEUP (PB13) high, as Zephyr drives it (default low, ST's)
+#   -DMBEDTLS_DIR=...                mbedTLS 3.6 (git clone --branch mbedtls-3.6.2
+#                                    https://github.com/Mbed-TLS/mbedtls): the AWS build too
 #   -DSTM32CUBE_L4_DIR=...           the STM32Cube_FW_L4_V1.x.y folder (default: the newest in
 #                                    ~/STM32Cube/Repository), or its parts one by one:
 #   -DSTM32_HAL_DIR=...              stm32l4xx_hal_driver (Inc/, Src/)
@@ -34,6 +40,7 @@ set(WIFI_SSID "" CACHE STRING "Wi-Fi network to join (or Core/Inc/wifi_secrets.h
 set(WIFI_PASS "" CACHE STRING "Its passphrase")
 set(WIFI_SPI_PRESCALER "" CACHE STRING "SPI3 prescaler, e.g. SPI_BAUDRATEPRESCALER_32 (empty: config.h's /8, 10 MHz)")
 option(WIFI_WAKE_HIGH "WAKEUP (PB13) high while running, as Zephyr (default low, as ST)" OFF)
+set(MBEDTLS_DIR "" CACHE PATH "mbedTLS 3.6 source tree: builds b_l475e_iot01a_aws as well")
 
 # --- ST's package ---------------------------------------------------------------
 set(STM32CUBE_L4_DIR "" CACHE PATH "STM32CubeL4 firmware package (STM32Cube_FW_L4_V1.x.y)")
@@ -123,7 +130,7 @@ set(INCS
 
 # --- ST's HAL, CMSIS and FreeRTOS, built as they come --------------------------------
 set(HAL_MODULES hal hal_cortex hal_dma hal_dma_ex hal_exti hal_flash hal_flash_ex hal_flash_ramfunc
-                hal_gpio hal_pwr hal_pwr_ex hal_rcc hal_rcc_ex hal_spi hal_spi_ex hal_uart hal_uart_ex)
+                hal_gpio hal_pwr hal_pwr_ex hal_rcc hal_rcc_ex hal_rng hal_spi hal_spi_ex hal_uart hal_uart_ex)
 set(VENDOR_SOURCES
     "${STM32_DEVICE_DIR}/Source/Templates/system_stm32l4xx.c"
     "${STM32_DEVICE_DIR}/Source/Templates/gcc/startup_stm32l475xx.s"
@@ -134,7 +141,6 @@ set(VENDOR_SOURCES
     "${FREERTOS_DIR}/event_groups.c"
     "${FREERTOS_DIR}/stream_buffer.c"
     "${FREERTOS_DIR}/portable/GCC/ARM_CM4F/port.c"
-    "${FREERTOS_DIR}/portable/MemMang/heap_4.c"
     "${FREERTOS_DIR}/CMSIS_RTOS_V2/cmsis_os2.c")
 foreach(_m ${HAL_MODULES})
     list(APPEND VENDOR_SOURCES "${STM32_HAL_DIR}/Src/stm32l4xx_${_m}.c")
@@ -162,7 +168,9 @@ add_executable(b_l475e_iot01a_bringup
     "${INET}/hw/freertos/src/xNetInterface.cpp"
     "${INET}/hw/freertos/src/xClient.cpp"
     "${INET}/hw/freertos/src/xWifi.cpp"
+    "${FREERTOS_DIR}/portable/MemMang/heap_4.c"   # per firmware: configTOTAL_HEAP_SIZE differs
     $<TARGET_OBJECTS:bringup_vendor>)
+set_source_files_properties("${FREERTOS_DIR}/portable/MemMang/heap_4.c" PROPERTIES COMPILE_OPTIONS "-w")
 set_target_properties(b_l475e_iot01a_bringup PROPERTIES SUFFIX ".elf" CXX_STANDARD 14 CXX_EXTENSIONS ON)
 target_include_directories(b_l475e_iot01a_bringup PRIVATE ${INCS}
     "${IT}/inc" "${IT}/hw/stm32/inc"
@@ -179,3 +187,60 @@ add_custom_command(TARGET b_l475e_iot01a_bringup POST_BUILD
     COMMAND ${CMAKE_OBJCOPY} -O binary b_l475e_iot01a_bringup.elf b_l475e_iot01a_bringup.bin
     COMMAND ${CMAKE_OBJCOPY} -O ihex b_l475e_iot01a_bringup.elf b_l475e_iot01a_bringup.hex
     COMMAND ${CMAKE_SIZE} b_l475e_iot01a_bringup.elf)
+
+# --- the AWS build: the same steps, then AWS IoT Core on MQTT over mutual TLS ------
+if(NOT MBEDTLS_DIR STREQUAL "")
+    if(NOT EXISTS "${MBEDTLS_DIR}/include/mbedtls/ssl.h")
+        message(FATAL_ERROR "mbedTLS not found at \"${MBEDTLS_DIR}\" (an mbedTLS 3.6 source tree)")
+    endif()
+    message(STATUS "mbedTLS: ${MBEDTLS_DIR} (the AWS build)")
+    # mbedTLS with iNetTransport's configuration; entropy only from the RNG
+    # (mbedtls_hardware_poll(), iNetTransport/hw/stm32/src/TlsStm32Rng.cpp).
+    set(TLS_DEFS "MBEDTLS_CONFIG_FILE=\"inet_mbedtls_config.h\"" INET_TLS_HARDWARE_RNG)
+    set(TLS_INCS "${MBEDTLS_DIR}/include" "${INET}/tls/config")
+    file(GLOB MBEDTLS_SOURCES "${MBEDTLS_DIR}/library/*.c")
+    add_library(aws_mbedtls OBJECT ${MBEDTLS_SOURCES})
+    target_include_directories(aws_mbedtls PRIVATE ${TLS_INCS} "${MBEDTLS_DIR}/library")
+    target_compile_definitions(aws_mbedtls PRIVATE ${TLS_DEFS})
+    target_compile_options(aws_mbedtls PRIVATE ${CPU_FLAGS} -Os -g -ffunction-sections -fdata-sections -w)
+
+    add_executable(b_l475e_iot01a_aws
+        Core/Src/main.cpp
+        Core/Src/board.cpp
+        Core/Src/it.cpp
+        Core/Src/log.cpp
+        Core/Src/bringup.cpp
+        Core/Src/aws.cpp
+        Core/Src/syscalls.c
+        Core/Src/sysmem.c
+        "${IT}/src/BusTransport.cpp"
+        "${IT}/hw/stm32/src/Stm32SpiItCallbacks.cpp"
+        "${INET}/hw/stm32/src/Stm32EsWifiSpiBus.cpp"
+        "${INET}/hw/stm32/src/TlsStm32Rng.cpp"
+        "${INET}/ism43362/src/Ism43362.cpp"
+        "${INET}/hw/freertos/src/xNetInterface.cpp"
+        "${INET}/hw/freertos/src/xClient.cpp"
+        "${INET}/hw/freertos/src/xWifi.cpp"
+        "${INET}/hw/freertos/src/xMqttClient.cpp"
+        "${INET}/mqtt/src/MqttClient.cpp"
+        "${INET}/tls/src/MbedTlsClient.cpp"
+        "${FREERTOS_DIR}/portable/MemMang/heap_4.c"
+        $<TARGET_OBJECTS:bringup_vendor>
+        $<TARGET_OBJECTS:aws_mbedtls>)
+    set_target_properties(b_l475e_iot01a_aws PROPERTIES SUFFIX ".elf" CXX_STANDARD 14 CXX_EXTENSIONS ON)
+    target_include_directories(b_l475e_iot01a_aws PRIVATE ${INCS}
+        "${IT}/inc" "${IT}/hw/stm32/inc"
+        "${INET}/inc" "${INET}/hw/freertos/inc" "${INET}/hw/stm32/inc" "${INET}/ism43362/inc"
+        "${INET}/mqtt/inc" "${INET}/tls/inc" ${TLS_INCS}
+        "${L432}/Core/Inc")
+    target_compile_definitions(b_l475e_iot01a_aws PRIVATE ${DEFS} ${TLS_DEFS} BRINGUP_AWS=1)
+    target_compile_options(b_l475e_iot01a_aws PRIVATE ${CPU_FLAGS} -Os -g -ffunction-sections -fdata-sections
+        -Wall -Wextra $<$<COMPILE_LANGUAGE:CXX>:-fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit>)
+    target_link_options(b_l475e_iot01a_aws PRIVATE ${CPU_FLAGS} -T "${CMAKE_CURRENT_SOURCE_DIR}/STM32L475VGTX_FLASH.ld"
+        --specs=nano.specs --specs=nosys.specs -Wl,--gc-sections -Wl,-Map=b_l475e_iot01a_aws.map
+        -Wl,--print-memory-usage)
+    add_custom_command(TARGET b_l475e_iot01a_aws POST_BUILD
+        COMMAND ${CMAKE_OBJCOPY} -O binary b_l475e_iot01a_aws.elf b_l475e_iot01a_aws.bin
+        COMMAND ${CMAKE_OBJCOPY} -O ihex b_l475e_iot01a_aws.elf b_l475e_iot01a_aws.hex
+        COMMAND ${CMAKE_SIZE} b_l475e_iot01a_aws.elf)
+endif()

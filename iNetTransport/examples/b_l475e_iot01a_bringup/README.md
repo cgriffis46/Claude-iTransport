@@ -1,4 +1,4 @@
-# b_l475e_iot01a_bringup: the B-L475E-IOT01A's Wi-Fi
+# b_l475e_iot01a_bringup: the B-L475E-IOT01A's Wi-Fi (and AWS IoT)
 
 Brings up the board's Wi-Fi module (an Inventek ISM43362, eS-WiFi, on SPI3)
 on FreeRTOS, one step at a time, and says on the log what each step found:
@@ -76,6 +76,119 @@ python3 iNetTransport/tools/net_bringup.py 192.168.1.23 --wifi --clients 3
 When a step fails the log says what to look at. READY (PE1) never rising
 means the module isn't running; READY rising but nothing answered points at
 SPI3 or its speed.
+
+## The AWS build: AWS IoT Core over MQTT and mutual TLS
+
+With `-DMBEDTLS_DIR=<mbedTLS 3.6 source>` CMake also builds
+`b_l475e_iot01a_aws.bin`: the same steps up to DNS, then, instead of the echo
+service, an MQTT connection to AWS IoT Core on port 8883 with the thing's
+certificate:
+
+```
+xMqttClient    (iNetTransport/hw/freertos: the session, reconnects, QoS 1)
+  -> MbedTlsClient (iNetTransport/tls: mbedTLS 3.6 on the L475, TLS 1.2)
+  -> xClient on xWifi -> eswifi::Ism43362 (a plain TCP socket on the module)
+```
+
+It publishes `{"seq":..,"uptime_s":..,"rssi_dbm":..,"heap_free":..,"heap_lowest":..}`
+to `dt/<thing>/status` every 30 s (QoS 1), and logs what arrives on
+`cmd/<thing>/#`. Entropy comes from the L475's RNG (clocked from the PLL's Q
+output, 40 MHz). X-CUBE-AWS (v3.0.0, in cgriffis46/Claude-AWS-Interface) wasn't
+used: it is for the B-U585I-IOT02A only (TF-M, the MXCHIP module); the L475
+was v1.x's board. Our own MQTT client and mbedTLS do the job here.
+
+### In the AWS IoT console
+
+1. **Things -> Create thing**, a name (e.g. `b-l475e-iot01a-1`): it is also
+   the MQTT client id.
+2. **A certificate**: "Auto-generate" gives an RSA 2048 key and its
+   certificate (download both: the key can't be downloaded later), or sign a
+   CSR for an EC P-256 key made on your PC
+   (`openssl ecparam -name prime256v1 -genkey -noout | openssl pkcs8 -topk8 -nocrypt`).
+   Activate it.
+3. **A policy** on the certificate. At least (the form is general knowledge
+   of AWS IoT policies; `REGION`, `ACCOUNT`, `THING` yours):
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    { "Effect": "Allow", "Action": "iot:Connect",
+      "Resource": "arn:aws:iot:REGION:ACCOUNT:client/${iot:Connection.Thing.ThingName}" },
+    { "Effect": "Allow", "Action": "iot:Publish",
+      "Resource": "arn:aws:iot:REGION:ACCOUNT:topic/dt/THING/*" },
+    { "Effect": "Allow", "Action": "iot:Subscribe",
+      "Resource": "arn:aws:iot:REGION:ACCOUNT:topicfilter/cmd/THING/*" },
+    { "Effect": "Allow", "Action": "iot:Receive",
+      "Resource": "arn:aws:iot:REGION:ACCOUNT:topic/cmd/THING/*" }
+  ]
+}
+```
+
+4. **Settings -> Device data endpoint**: `xxxx-ats.iot.<region>.amazonaws.com`.
+
+### Build and run
+
+1. Copy `Core/Inc/aws_secrets.h.example` to `Core/Inc/aws_secrets.h`
+   (git-ignored) and put in the endpoint, the thing's name, its certificate and
+   its key (each PEM line a C string ending in `\n`). The Wi-Fi network as
+   above. The key ends up in the `.bin` in the clear: keep the file to
+   yourself, and revoke the certificate if the board is lost.
+2. Build:
+
+```
+cmake -S . -B build -G "Unix Makefiles" -DMBEDTLS_DIR=<mbedtls-3.6.2>
+cmake --build build
+```
+
+`build/b_l475e_iot01a_aws.bin`: about 138 KB of flash, 90.9 KB of RAM (76 KB
+of it the FreeRTOS heap), measured with a throwaway certificate and key.
+
+3. Flash it as above. After the DNS line the log says:
+
+```
+[aws] certificates and key parsed (... ms), heap free ...
+[aws] connecting to xxxx-ats.iot.us-east-1.amazonaws.com:8883 as "b-l475e-iot01a-1"; publishing dt/b-l475e-iot01a-1/status every 30 s, listening on cmd/b-l475e-iot01a-1/#
+[aws] connected to ... (... ms since start, connection 1, ALPN none), heap free ... (lowest ...)
+[aws] published dt/b-l475e-iot01a-1/status: {"seq":1,...} (... ms)
+[stats] aws: connected, connects 1, drops 0, TLS failures 0 (handshakes 1), published 1, received 0, mqtt stack free ... B
+```
+
+4. In the console's **MQTT test client**, subscribe to `dt/#` to see the
+   status, and publish to `cmd/<thing>/hello`: the board logs it.
+
+When the handshake fails, the log says why. "Doesn't chain to aws_root_ca.h"
+or "isn't for <endpoint>" points at the endpoint; "AWS refused us" at the
+thing's certificate (registered? active?). A connection that is made and
+dropped at once is usually the policy (the client id must be the thing's
+name).
+
+### What the AWS build doesn't know
+
+- **Not run against AWS**, nor on the board. On the PC: MbedTlsClient against
+  OpenSSL's s_server with an AWS-shaped chain (an RSA root, an intermediate,
+  an RSA server certificate; EC and RSA client keys; ALPN), and xMqttClient
+  over TLS through the simulated W5500 to an mbedTLS server in front of a
+  simulated broker (`MbedTlsClient_test`, `xMqttTls_test`).
+- **No clock**: the certificates' dates aren't checked (mbedTLS without
+  `MBEDTLS_HAVE_TIME_DATE`). The chain, the signatures and the name are.
+- **Heap**: a connection took at most 31 KB of mbedTLS heap on a 64-bit PC
+  (less on the M4), plus 4 KB for the parsed certificates and key. That the
+  76 KB heap is enough on the board (with the module's socket buffers, the
+  threads and the MQTT buffers) is an estimate: the log shows the lowest
+  free heap. A TLS allocation that doesn't fit fails the handshake (retried
+  later) rather than stopping the board.
+- **Stack**: the handshake runs on the MQTT thread (6 KB). mbedTLS's largest
+  frames are about 1.1 KB (GCC's `-fstack-usage`); the call chains weren't
+  added up. The stats line shows what is left.
+- **Time to connect**: an RSA 2048 signature, RSA checks of the chain and an
+  ECDHE on an 80 MHz M4 take a few seconds at a guess; the handshake allows
+  15 s for each of the endpoint's answers.
+- The Amazon root certificates (`Core/Inc/aws_root_ca.h`) come from Ubuntu's
+  ca-certificates, not from amazontrust.com (unreachable here): compare their
+  fingerprints with AWS's.
+- No Device Shadow, Jobs or OTA, no fleet provisioning, no key in secure
+  storage (it's in flash, in the image).
 
 ## What isn't known
 

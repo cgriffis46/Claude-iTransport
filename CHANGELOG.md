@@ -10,6 +10,35 @@ pull request, newest first.
 ### 2026-12-07
 
 #### Added
+- A Wi-Fi scan for the B-L475E-IOT01A's ISM43362: `iWifiDevice::scan()`
+  (`WifiNetwork`: SSID, BSSID, RSSI, channel, `WifiSecurity`) answered
+  through `iNetDeviceHost::scanned()`, and `xWifi::scan(out, max,
+  timeoutMs)`. `eswifi::Ism43362` follows ST's `ES_WIFI_ListAccessPoints`:
+  firmware 3.5.2.5 and later `F0=2` then `MR` a network at a time (`scanMode`
+  to force either), older `F0` in one answer, read whole even when it's
+  longer than the buffer. The fields after the SSID are taken from the end
+  of each line, so an SSID with commas or quotes is read whole; hidden
+  networks are left out; strongest first. The scan holds the module from its
+  first command to its last; one asked during a join waits for it.
+  `SimIsm43362` answers both ways; `Ism43362_test` (now 259 checks) and
+  `Ism43362Ref_test` (48, ST's `ES_WIFI_ListAccessPoints` in both modes on
+  the same simulator); `xNet_test` covers `xWifi::scan()` (copied results,
+  -1 refused or timed out, a late answer not taken by the next scan). 8
+  deliberate breaks caught. About 1.2 KB of code (M4F, -Os). The `F0=2`/`MR`
+  answer's exact text, timings and how WPA3 is named are inferred from ST's
+  code (Inventek's manual not read); not run on a module.
+- `LittleFsBlob` (`iNetTransport/storage`): one small file on LittleFS
+  saved whole: a 12 byte header (length, CRC-32) and the data written to
+  `<path>.new`, then renamed over the old file (atomic in LittleFS). `load()`
+  is Missing only when no file is there; anything unreadable is Failed.
+  `LittleFsUserStore.h` keeps iAuth's user table in one (`/etc/users`), and
+  `WifiSettings` (`iNetTransport/inc`) is the stored network (SSID,
+  passphrase, auto-join; WPA2's passphrase rules), kept the same way. The
+  passphrase is stored in the clear: the module needs it to join.
+  `LittleFsBlob_test` (75 checks) on the simulated MX25R6435F: damaged
+  files, paths, a full file system, a power cut at every program and erase
+  of a save (the old file or the new one, never Failed), the user table
+  through `loadUsers()`/`saveUsers()`. 11 deliberate breaks caught.
 - `WebAuth` on the device's shared user table ([#88](https://github.com/cgriffis46/Claude-iTransport/pull/88); `Config::table`,
   `Config::tableLock`, `Config::checkStep`): the web server logs in against
   iAuth's `auth::UserTable`, the one the serial terminal's `xShell` uses, so

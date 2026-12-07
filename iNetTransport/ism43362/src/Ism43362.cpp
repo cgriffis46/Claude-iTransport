@@ -9,6 +9,7 @@ namespace {
 const char kOk[] = "\r\nOK\r\n> ";       // ST's AT_OK_STRING: every good answer ends so
 const uint16_t kOkLen = sizeof(kOk) - 1;
 const uint8_t kPad = 0x15;               // answers are padded with NAK
+const uint8_t kScanMaxSteps = 64;        // F0=2/MR answers at most in one scan
 
 const void* findBytes(const void* hay, size_t n, const char* needle) {
 	const size_t m = strlen(needle);
@@ -107,6 +108,99 @@ void Ism43362::leave() {
 	_wantJoin = false;
 	_joinNow = false;
 	_leaveReq = true;
+}
+
+bool Ism43362::scan(WifiNetwork* out, uint8_t max) {
+	if (!_ready || _scanReq || _scanBusy || out == nullptr || max == 0) return false;
+	_scanOut = out;
+	_scanMax = max;
+	_scanCount = 0;
+	_scanSteps = 0;
+	_scanNext = false;
+	_scanReq = true;
+	return true;
+}
+
+// ST's ES_WIFI_ListAccessPoints: F0=2 and MR from firmware 3.5.2.5 (its
+// UPDATED_SCAN_PARAMETERS_FW_REV), the version read from I?'s field as ST's
+// AT_ParseFWRev does ("C3.5.2.5.STM": the first character skipped).
+bool Ism43362::scanEach() const {
+	if (_p.scanMode == 1) return false;
+	if (_p.scanMode == 2) return true;
+	uint32_t v[4] = {0, 0, 0, 0};
+	const char* c = _fw[0] ? _fw + 1 : _fw;
+	for (int i = 0; i < 4 && *c; ++i) {
+		parseU(c, v[i]);
+		while (*c && *c != '.') ++c;
+		if (*c == '.') ++c;
+	}
+	const uint32_t n = (v[0] & 0xFF) << 24 | (v[1] & 0xFF) << 16 | (v[2] & 0xFF) << 8 | (v[3] & 0xFF);
+	return n >= 0x03050205u;
+}
+
+void Ism43362::addNetwork(WifiNetwork* out, uint8_t max, uint8_t& count, const WifiNetwork& n) {
+	uint8_t at = count;
+	while (at > 0 && out[at - 1].rssi < n.rssi) --at;   // strongest first; equals keep their order
+	if (at >= max) return;                               // weaker than all kept
+	const uint8_t last = count < max ? count : static_cast<uint8_t>(max - 1);
+	for (uint8_t i = last; i > at; --i) out[i] = out[i - 1];
+	out[at] = n;
+	if (count < max) ++count;
+}
+
+// One line of F0's answer: #001,"SSID",MAC,RSSI,rate,type,security,band,channel.
+// The fields after the SSID are taken from the end, so commas or quotes in
+// the SSID can't shift them. Hidden networks (no SSID) and lines that don't
+// parse are left out.
+void Ism43362::scanLine(const char* line, size_t len) {
+	if (len < 2 || line[0] != '#' || _scanOut == nullptr) return;
+	char b[160];
+	if (len >= sizeof b) return;
+	memcpy(b, line, len);
+	b[len] = 0;
+	char* f[7];   // from the end: channel, band, security, type, rate, RSSI, MAC; each NUL-ended
+	char* e = b + len;
+	for (int k = 0; k < 7; ++k) {
+		char* c = e;
+		while (c > b && c[-1] != ',') --c;
+		if (c == b) return;
+		f[k] = c;
+		c[-1] = 0;
+		e = c - 1;
+	}
+	char* name = strchr(b, ',');   // after the index
+	if (name == nullptr) return;
+	++name;
+	size_t n = strlen(name);
+	if (n >= 2 && name[0] == '"' && name[n - 1] == '"') { ++name; n -= 2; }
+	if (n == 0 || n > 32) return;
+	WifiNetwork w;
+	memcpy(w.ssid, name, n);
+	w.ssid[n] = 0;
+	if (!parseMac(f[6], w.bssid)) return;
+	const char* r = f[5];
+	const bool neg = *r == '-';
+	uint32_t v = 0;
+	if (!parseU(neg ? r + 1 : r, v) || v > 127) return;
+	w.rssi = static_cast<int8_t>(neg ? -static_cast<int32_t>(v) : static_cast<int32_t>(v));
+	uint32_t ch = 0;
+	if (!parseU(f[0], ch) || ch > 255) return;
+	w.channel = static_cast<uint8_t>(ch);
+	const char* sec = f[2];   // ST's ParseSecurity, WPA3 added (general knowledge)
+	if (strstr(sec, "WPA3")) w.security = WifiSecurity::Wpa3;
+	else if (strstr(sec, "WPA WPA2")) w.security = WifiSecurity::WpaWpa2;
+	else if (strstr(sec, "WPA2")) w.security = WifiSecurity::Wpa2;
+	else if (strstr(sec, "WPA")) w.security = WifiSecurity::Wpa;
+	else if (strstr(sec, "WEP")) w.security = WifiSecurity::Wep;
+	else if (strstr(sec, "Open")) w.security = WifiSecurity::Open;
+	else w.security = WifiSecurity::Unknown;
+	addNetwork(_scanOut, _scanMax, _scanCount, w);
+}
+
+void Ism43362::scanDone(int count) {
+	_scanReq = _scanBusy = _scanNext = false;
+	_scanOut = nullptr;
+	if (_host) _host->scanned(count);
 }
 
 bool Ism43362::resolve(const char* name) {
@@ -293,7 +387,8 @@ uint32_t Ism43362::runCommand(uint32_t nowMs) {
 			if (nowMs - _cmdStart >= _p.readyTimeoutMs) return fault(nowMs, true);
 			return waitFor(nowMs, _cmdStart, _p.readyTimeoutMs);
 		}
-		if (_bus.esFailed() || _bus.esReadTruncated()) return fault(nowMs, false);
+		// F0's answer may be longer than the buffer: the whole lines read count.
+		if (_bus.esFailed() || (_bus.esReadTruncated() && _op != Op::ScanAll)) return fault(nowMs, false);
 		_rxLen = _bus.esReadLength();
 		if (_rxLen > kRxBuf) _rxLen = kRxBuf;
 		const Res r = classify();
@@ -347,6 +442,7 @@ uint32_t Ism43362::fault(uint32_t nowMs, bool timeout) {
 		_dnsBusy = false;
 		if (_host) _host->resolved(false, IpAddress());
 	}
+	if (_scanReq || _scanBusy) scanDone(-1);
 	if (_wantJoin) {
 		_joinNow = true;
 		_nextJoin = nowMs;
@@ -597,6 +693,35 @@ void Ism43362::finish(Res r, uint32_t nowMs) {
 		} else {
 			sockFail(static_cast<uint8_t>(si), nowMs);
 		}
+		break;
+
+	case Op::ScanAll: {
+		if (r == Res::Error) { scanDone(-1); break; }
+		// Ok: every line. Other: cut at the buffer, so only lines that end.
+		const char* p = _body;
+		const char* end = _body + _bodyLen;
+		while (p < end) {
+			const char* nl = static_cast<const char*>(findBytes(p, static_cast<size_t>(end - p), "\r\n"));
+			if (nl == nullptr) {
+				if (r == Res::Ok) scanLine(p, static_cast<size_t>(end - p));
+				break;
+			}
+			scanLine(p, static_cast<size_t>(nl - p));
+			p = nl + 2;
+		}
+		scanDone(_scanCount);
+		break;
+	}
+
+	case Op::ScanFirst:
+	case Op::ScanNext:
+		// One network an answer, MR for the next; OK ends it (ST takes nothing
+		// from that answer), ERROR fails it.
+		if (r == Res::Ok) { scanDone(_scanCount); break; }
+		if (r == Res::Error) { scanDone(-1); break; }
+		scanLine(_body, strcspn(_body, "\r\n"));
+		if (++_scanSteps >= kScanMaxSteps) scanDone(_scanCount);   // a module that never says OK
+		else _scanNext = true;
 		break;
 
 	case Op::Dns: {
@@ -860,6 +985,14 @@ uint32_t Ism43362::idle(uint32_t nowMs) {
 		return 0;
 	}
 
+	// A scan holds the module from its first command to its last (each MR
+	// is the next network, so nothing else may ask in between).
+	if (_scanNext) {
+		_scanNext = false;
+		text(Op::ScanNext, _p.cmdTimeoutMs, nowMs, "MR\r");
+		return 0;
+	}
+
 	if (_leaveReq) {
 		_joining = false;
 		_joinStep = 0;
@@ -875,6 +1008,14 @@ uint32_t Ism43362::idle(uint32_t nowMs) {
 	if (!_linkUp && _wantJoin && (_joining || (_joinNow && due(nowMs, _nextJoin)))) {
 		if (!_joining) { _joining = true; _joinStep = 0; }
 		nextJoin(nowMs);
+		return 0;
+	}
+
+	if (_scanReq) {   // a join under way returned above
+		_scanReq = false;
+		_scanBusy = true;
+		if (scanEach()) text(Op::ScanFirst, _p.scanTimeoutMs, nowMs, "F0=2\r");
+		else text(Op::ScanAll, _p.scanTimeoutMs, nowMs, "F0\r");
 		return 0;
 	}
 

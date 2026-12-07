@@ -28,3 +28,17 @@ if(SENSOR_FW_BUILD_TESTS)
     target_link_libraries(lps35hw_test PRIVATE lps35hw_sensor)
     add_test(NAME lps35hw_test COMMAND lps35hw_test)
 endif()
+
+# The LPS22HB (the B-L475E-IOT01A's) through this driver, against ST's own
+# LPS22HB driver on the same simulated chip.
+#   LPS22HB_REF_DIR: git clone https://github.com/STMicroelectronics/lps22hb-pid
+set(LPS22HB_REF_DIR "" CACHE PATH "A clone of STMicroelectronics/lps22hb-pid, for lps22hb_ref_test")
+if(SENSOR_FW_BUILD_TESTS AND NOT LPS22HB_REF_DIR STREQUAL "")
+    enable_language(C)
+    add_library(lps22hb_st_ref STATIC "${LPS22HB_REF_DIR}/lps22hb_reg.c")
+    target_include_directories(lps22hb_st_ref PUBLIC "${LPS22HB_REF_DIR}")
+    target_compile_options(lps22hb_st_ref PRIVATE -w)
+    add_executable(lps22hb_ref_test test/lps22hb_ref_test.cpp)
+    target_link_libraries(lps22hb_ref_test PRIVATE lps35hw_sensor lps22hb_st_ref m)
+    add_test(NAME lps22hb_ref_test COMMAND lps22hb_ref_test)
+endif()

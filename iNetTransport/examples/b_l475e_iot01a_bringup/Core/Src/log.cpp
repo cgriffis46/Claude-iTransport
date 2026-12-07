@@ -7,6 +7,7 @@
 #include "main.h"
 #include "cmsis_os2.h"
 #include "log.h"
+#include "CsvDayLog.h"
 
 static osMutexId_t s_mutex = nullptr;
 static char s_buf[256];
@@ -50,4 +51,11 @@ void panic(const char *msg) {
 		HAL_GPIO_TogglePin(LED_GPIO_Port, LED_Pin);
 		for (volatile uint32_t i = 0; i < 300000; ++i) {}
 	}
+}
+
+const char *log_num(float v, unsigned decimals, char *buf) {
+	if (CsvDayLog::formatNumber(v, static_cast<uint8_t>(decimals), buf) == 0) {
+		buf[0] = '-', buf[1] = '-', buf[2] = '\0';
+	}
+	return buf;
 }

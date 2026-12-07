@@ -1,4 +1,4 @@
-# b_l475e_iot01a_bringup: the B-L475E-IOT01A's QSPI flash, Wi-Fi, web HMI (and AWS IoT)
+# b_l475e_iot01a_bringup: the B-L475E-IOT01A's QSPI flash, Wi-Fi, web HMI, data log (and AWS IoT)
 
 First the board's QSPI flash (a Macronix MX25R6435F, 8 MB, on QUADSPI): the
 chip's JEDEC ID, quad mode, high-performance mode at 40 MHz, then LittleFS
@@ -11,10 +11,18 @@ the module's own DHCP got, a DNS lookup, then the echo service on port 7 for
 HMI page for `hmi/bringup.json` (the board's uptime and heap, the Wi-Fi's
 link, RSSI and traffic, the flash's start count and use, the web server's
 own counters), served from LittleFS on the QSPI flash, its values live from
-`GET /api/tags`.
+`GET /api/tags`. Alongside: the board's HTS221 (temperature, humidity) and
+LPS22HB (pressure) on I2C2, the RTC set from the Date header of an HTTP answer
+(the module gives no time), and a data log, a record a minute in a CSV file a
+day on the flash, listed at `/logs` and downloaded from the board.
 
 ```
-WebHmi (web.cpp)          xHttpServer: / -> /hmi.html#live, /api/tags, the pages
+CsvDayLog (datalog.cpp)   (iNetTransport/storage: /www/log/YYYYMMDD.csv, old days removed)
+  -> HttpLittleFsFiles    (an iLogStore: appends wait while a file is downloaded)
+hts221, lps35hw           (isensor, on Stm32HalI2CTransport: I2C2, interrupts)
+xHttpClient + HttpDate    (clock.cpp: GET TIME_URL, its Date header sets the RTC)
+
+WebHmi (web.cpp)          xHttpServer: / -> /hmi.html#live, /api/tags, /logs, /api/logs, the pages
   -> HttpLittleFsFiles    (iNetTransport/storage: /www on LittleFS), then the firmware's copy
   -> idisplay::xTagTable  (iDisplay/hmi: the values below), writeTagsJson()
 
@@ -35,7 +43,11 @@ The flash's driver runs on the PC against a simulated MX25R6435F
 (`QspiNorFlash_test`), and with `Stm32QspiBus` on ST's real HAL QSPI driver
 over a simulated QUADSPI peripheral (`QspiNorFlash_hal_test`). The web HMI
 (`web.cpp`, with the real generated page) runs on the PC over LittleFS on that
-simulated chip and real sockets (`BringupWeb_test`).
+simulated chip and real sockets (`BringupWeb_test`), with the log's routes
+and a file `CsvDayLog` wrote. The log (`CsvDayLog_test`), the Date parser
+(`HttpDate_test`) and the LPS22HB on `lps35hw` (isensor's
+`lps22hb_ref_test`, against ST's own driver) are tested on the PC; the
+sensor thread, the RTC and the time thread only built.
 Inventek's command reference wasn't read: the commands, pins and SPI framing
 are from ST's es_wifi.c / es_wifi_io.c and Zephyr's eswifi driver.
 
@@ -54,13 +66,13 @@ cmake -S . -B build -G "Unix Makefiles" -DLITTLEFS_DIR=<littlefs v2.9.3>
 cmake --build build
 ```
 
-`build/b_l475e_iot01a_bringup.bin`: about 141 KB of flash, 79.0 KB of RAM
-(64 KB of it the FreeRTOS heap); the web HMI's pages are 49 KB of that flash
-(the page, 37.7 KB, and its gzipped copy, 12 KB), its code about 24 KB,
-LittleFS 20.5 KB. Without `-DLITTLEFS_DIR` (the flash checked, no file
-system, the pages served from the firmware): about 116 KB of flash, 76.0 KB
-of RAM. With `-DWEB_HMI=OFF` (no web server, three echo clients, the heap 48
-KB): about 69 KB of flash, 60.3 KB of RAM. LittleFS: `git clone --branch
+`build/b_l475e_iot01a_bringup.bin`: about 176 KB of flash, 90.2 KB of RAM
+(68 KB of it the FreeRTOS heap); the web HMI's pages are about 55 KB of that
+flash (the page and its gzipped copy), LittleFS 20.5 KB. Without
+`-DLITTLEFS_DIR` (the flash checked, no file system, no data log, the pages
+served from the firmware): about 146 KB of flash, 83.6 KB of RAM. With
+`-DWEB_HMI=OFF` (no web server and no data log, three echo clients, the heap
+52 KB): about 96 KB of flash, 67.1 KB of RAM. LittleFS: `git clone --branch
 v2.9.3 https://github.com/littlefs-project/littlefs`. The web HMI needs
 Python 3 at build time (iDisplay's `hmi_gen.py` makes the page). These sizes
 are with a network set: without `wifi_secrets.h` the Wi-Fi steps after the
@@ -89,6 +101,10 @@ freed client thread's stack isn't cleared (`configHEAP_CLEAR_MEMORY_ON_FREE`).
 [    0.0..] [flash] JEDEC ID C22817, 8192 KB, quad I/O, high performance, 40 MHz, 1 status write(s), ready in ... ms
 [    ....] [flash] LittleFS mounted in ... ms (... erases, ... programs: a first start formats): ... of 2048 blocks of 4096 B in use
 [    ....] [flash] boot.cnt: start number 1
+[    ....] [time] RTC on the LSE, not set: the time comes from http://www.google.com/generate_204 once the network is up
+[    ....] [log] a record every 60 s into /www/log (a CSV file a day, UTC+0 s), 10 records an append
+[    ....] [sensors] HTS221: 22.4 C, 41.0 %RH
+[    ....] [sensors] LPS22HB: 1013.27 hPa, 23.1 C
 [    0.011] [wifi] ISM43362 on SPI3 at 10000 kHz, 16-bit words: CS PE0, RSTN PE8, WAKEUP PB13 low, READY PE1
 [    0.6..] [wifi] module ready in ... ms: firmware (I?'s field), MAC ..:..:..:..:..:..
 [    ....] [wifi] joining "your-network"...
@@ -99,8 +115,13 @@ freed client thread's stack isn't cleared (`configHEAP_CLEAR_MEMORY_ON_FREE`).
 [    ....] [web] /www/hmi.html: written to the flash (37703 B, ... ms)        (later starts: "on the flash already")
 [    ....] [web] /www/hmi.html.gz: written to the flash (12031 B, ... ms)
 [    ....] [web] HMI on http://192.168.1.23/ (-> /hmi.html#live), 2 clients at once; pages: 0 on the flash already, 2 written, 0 from the firmware
-[   10.0.] [stats] up 10 s, heap free ... (lowest ...)
+[    ....] [web] the data log: http://192.168.1.23/logs
+[    ....] [time] RTC set from http://www.google.com/generate_204: Mon, 07 Dec 2026 12:34:56 GMT (... ms)
+[   10.0.] [stats] up 10 s, heap free ... (lowest ...), this thread's stack ... B never used
 [   10.0.] [stats] flash: ... operations, 0 failed, 0 aborted, 0 HAL errors, 0 re-inits
+[   10.0.] [stats] time: Mon, 07 Dec 2026 12:35:02 GMT, 1 syncs, 0 failed, last moved 0 s
+[   10.0.] [stats] sensors: HTS221 ok 22.4 C 41.0 %RH (9 readings), LPS22HB ok 1013.27 hPa 23.1 C (9)
+[   10.0.] [stats] log: 0 records written, 0 waiting, 0 dropped, 0 appends (0 busy, 0 failed, 0 full), 0 files removed, 0 KB free, last (none yet)
 [   10.0.] [stats] web: ... connections, ... requests, 0 answered with errors, ... timeouts, 0 refused (no thread), 0 now
 ```
 
@@ -117,14 +138,63 @@ python3 iNetTransport/tools/net_bringup.py 192.168.1.23 --wifi --clients 1
 ```
 
 and open `http://192.168.1.23/` in a browser: it goes on to the HMI page in
-Live mode, a 128x64 panel drawn as iDisplay draws it, four screens (board,
-Wi-Fi, flash, web) moved through with the page's keys, the values read every
+Live mode, a 128x64 panel drawn as iDisplay draws it, six screens (board,
+Wi-Fi, flash, web, sensors, data log) moved through with the page's keys, the values read every
 second. The page's Samples mode shows the JSON's made-up values instead. Edits
 on the page never reach the board (the preview never writes).
 
 When a step fails the log says what to look at. READY (PE1) never rising
 means the module isn't running; READY rising but nothing answered points at
 SPI3 or its speed.
+
+`http://192.168.1.23/logs` lists the log's files, newest first, each a link
+to download (`/log/20261207.csv`); `/api/logs` is the same as JSON.
+
+## The time, the sensors and the data log
+
+- **The time** (`clock.cpp`): the RTC on the LSE (32.768 kHz; the LSI's
+  32 kHz, about 1 % off, if the crystal didn't start), kept through a reset.
+  The ISM43362 has no SNTP command, so a thread GETs `TIME_URL` (default
+  Google's `generate_204`, plain HTTP, no body) with `xHttpClient` and takes
+  the answer's `Date` header (RFC 9110: a server with a clock sends one;
+  `httpdate::parse()` reads all three of HTTP's date forms). At once, then
+  every 6 hours (`TIME_SYNC_MS`; every minute until the first). Good to about
+  a second; a date before 2026 is refused. Nothing proves the answer genuine
+  (plain HTTP): fine for dating records, not for security. Any server with a
+  clock will do: `-DTIME_URL="\"http://192.168.1.10/\""` for one on the LAN.
+  RTC backup register 0 holds a mark that the time was set from a server, so
+  an RTC still at its reset date isn't taken for the time.
+- **The sensors** (`sensors.cpp`): the HTS221 (0x5F) and LPS22HB (0x5D) on
+  I2C2 (PB10/PB11), through isensor's `hts221` and `lps35hw` (the LPS22HB has
+  the LPS35HW's registers) on `Stm32HalI2CTransport`, one thread running both
+  state machines. A reading over 5 s old counts as none (NAN, an empty CSV
+  field). Both sit on the board beside the MCU and the module: they read the
+  board's air, a degree or more warm.
+- **The data log** (`datalog.cpp`, with LittleFS and the web HMI): every
+  minute (`LOG_PERIOD_MS`) a record, written 10 at a time
+  (`LOG_FLUSH_RECORDS`; or after 10 min) so the flash sees few writes and a
+  power cut loses at most those. Files in `/www/log`:
+
+  ```
+  20261207.csv    utc,boot,uptime_s,t_c,rh_pct,p_hpa,lps_t_c,heap,rssi
+                  2026-12-07T12:34:00Z,42,3600,22.41,41.0,1013.27,23.12,21344,-52
+  b00042.csv      the records of start 42 made before the time was known (utc empty)
+  ```
+
+  A day is UTC (`-DLOG_DAY_OFFSET_S=-21600` for a fixed offset; no daylight
+  saving). An append is all or nothing (LittleFS commits a file only when its
+  write succeeded). While a file is being downloaded its append waits and is
+  tried every 5 s; up to 32 records wait in RAM, then the newest are dropped
+  and counted. When less than 512 KB is free (`LOG_MIN_FREE_KB`; checked
+  hourly, LittleFS's count walks the file system) the oldest files go: other
+  starts' undated files first, then the oldest days; never the file being
+  written. At 9 columns a record is about 70 bytes, 100 KB a day: the 8 MB
+  chip holds about 80 days.
+- Sizes: the three add about 35 KB of flash (LittleFS's appends, the HTTP
+  client, the HAL's I2C and RTC drivers) and 11 KB of RAM (the log's buffers,
+  the two threads' stacks in the heap, now 68 KB).
+- The AWS build has the time and the sensors (on its stats line), no data log
+  (no web HMI to download it from).
 
 ## The AWS build: AWS IoT Core over MQTT and mutual TLS
 
@@ -265,6 +335,15 @@ name).
 
 ## What isn't known
 
+- **The time, the sensors and the data log on the board**: never run there.
+  Whether `TIME_URL` answers through the module (and how its Date is),
+  whether the LSE starts, the sensors' addresses (0x5F, 0x5D: ST's BSP), how
+  long an append and the hourly free-space walk hold LittleFS's lock (the
+  web server waits on it meanwhile), and the bring-up thread's stack use with
+  the log (3 KB; the stats line says what's left) are unknown.
+- A browser setting the time was considered and left out: it would be an
+  unauthenticated write over plain HTTP.
+
 - **The web HMI on the board**: never run there. How fast the module serves
   a 12 KB page (each R0/S3 is a command), whether a browser's second
   connection waits for a free socket gracefully, and the heap's low point
@@ -288,8 +367,8 @@ name).
 - **Reading**: a word at a time while READY stays high, 0x0000 sent (Zephyr
   sends nothing, ST its buffer's old bytes); how fast READY falls after the
   last word, and whether MOSI matters while reading, weren't checked.
-- **Time**: the module gives none (no SNTP command was found), so there is
-  no time on the log.
+- **Time**: the module gives none (no SNTP command was found): it comes from
+  an HTTP Date header instead (above).
 - The other SPI3 devices: the SPIRIT1 (SPSGRF) is shut down (SDN high) and
   the SPBTLE-RF held in reset, both deselected, so neither drives MISO.
   Sharing SPI3 with them (the simulated ISS merged in) needs a bus mutex and

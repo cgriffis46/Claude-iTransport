@@ -12,7 +12,10 @@
 #                      STM32 QUADSPI side (compiled by the application).
 #   LittleFsNor        LittleFS on it, with static buffers (LFS_NO_MALLOC);
 #   HttpLittleFsFiles  its files served (HttpFileSource) and uploaded
-#                      (HttpFileStore). With LITTLEFS_DIR (inet_littlefs).
+#                      (HttpFileStore), and a log's files (iLogStore).
+#                      With LITTLEFS_DIR (inet_littlefs).
+#   CsvDayLog          a data log in daily CSV files on an iLogStore,
+#                      oldest removed when space runs low; in inet_spinor.
 #   HttpFatFsFiles     the same on FatFs, for an SD card. The application
 #                      builds FatFs (CubeMX's FATFS middleware, its
 #                      ffconf.h, its diskio for the card); this is just
@@ -29,11 +32,14 @@ add_library(inet_spinor STATIC
     inc/iQspiBus.h
     inc/SpiNorFlash.h
     inc/QspiNorFlash.h
+    inc/iLogStore.h
+    inc/CsvDayLog.h
     src/SpiNorFlash.cpp
     src/QspiNorFlash.cpp
+    src/CsvDayLog.cpp
 )
 target_include_directories(inet_spinor PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/inc)
-target_link_libraries(inet_spinor PUBLIC sensor_transport inet_core)
+target_link_libraries(inet_spinor PUBLIC sensor_transport inet_core inet_http)   # inet_http: HttpDate
 target_compile_features(inet_spinor PUBLIC cxx_std_17)
 set_target_properties(inet_spinor PROPERTIES ARCHIVE_OUTPUT_DIRECTORY ${INET_LIB_DIR})
 
@@ -68,6 +74,12 @@ if(NOT LITTLEFS_DIR STREQUAL "")
         target_include_directories(QspiNorFlash_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../test/sim)
         target_link_libraries(QspiNorFlash_test PRIVATE inet_littlefs)
         add_test(NAME QspiNorFlash_test COMMAND QspiNorFlash_test)
+
+        add_executable(CsvDayLog_test test/CsvDayLog_test.cpp)
+        target_include_directories(CsvDayLog_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../test/sim)
+        target_link_libraries(CsvDayLog_test PRIVATE inet_littlefs)
+        add_test(NAME CsvDayLog_test COMMAND CsvDayLog_test)
+        set_tests_properties(CsvDayLog_test PROPERTIES TIMEOUT 300)
 
         # Stm32QspiBus on ST's real HAL QSPI driver over a simulated QUADSPI
         # whose registers are trapped (SIGSEGV + single step): x86-64 Linux

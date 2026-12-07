@@ -10,6 +10,56 @@ pull request, newest first.
 ### 2026-12-07
 
 #### Added
+- A data log on the B-L475E-IOT01A's QSPI flash
+  (`iNetTransport/examples/b_l475e_iot01a_bringup`): the board's HTS221 and
+  LPS22HB on I2C2, the time from an HTTP Date header, and a record a minute
+  in a CSV file a day, listed and downloaded from the board's web server.
+  - `CsvDayLog` (`iNetTransport/storage`): records wait in RAM and go 10 to an
+    append (or after 10 minutes) into `<dir>/YYYYMMDD.csv`, or into
+    `bNNNNN.csv` for the start's records made before the time was known. The
+    header is `utc,boot,uptime_s,<columns>`; NAN is an empty field. When the
+    free space falls under a minimum, the oldest files go: other starts'
+    undated files first, then the oldest days, never the file being written.
+    Nothing is allocated.
+  - `iLogStore` (append, list, remove, space), implemented by
+    `HttpLittleFsFiles`. An append is all or nothing (LittleFS v2.9 commits
+    no file whose write failed). An append to a file open for a download
+    answers Busy and is retried. A full file system answers NoSpace, even
+    when a folder can't be made.
+  - `httpdate` (`iNetTransport/http`, `HttpDate.h`): HTTP's three date forms
+    parsed (IMF-fixdate, RFC 850, asctime), an IMF-fixdate written, and
+    Hinnant's civil-date arithmetic, 1970 to 2106.
+  - `HttpFiles`: `.csv` is served as `text/csv`.
+  - In the bring-up:
+    - `clock.cpp`: the RTC on the LSE, set by a thread that GETs `TIME_URL`
+      (Google's `generate_204` by default) with `xHttpClient` every 6 hours.
+    - `sensors.cpp`: isensor's `hts221` and `lps35hw` on
+      `Stm32HalI2CTransport`, in one thread.
+    - `datalog.cpp`: the log in `/www/log`, 9 columns.
+    - `web.cpp`: `GET /logs` (a page) and `/api/logs` (JSON) list the files,
+      newest first, 40 at most; each downloads from `/log/<name>`.
+    - Two new HMI screens (sensors, data log) and their tags.
+    - The bring-up thread's unused stack and the time, sensors and log on the
+      stats line.
+    - The heap grows to 68 KB (80 KB in the AWS build, which has the time and
+      sensors but no log).
+    - Sizes: 176 KB of flash and 90.2 KB of RAM.
+  - A browser setting the time was considered and left out: it would be an
+    unauthenticated write over plain HTTP.
+  - `lps22hb_ref_test` (isensor, `-DLPS22HB_REF_DIR=<ST's lps22hb-pid>`): ST's
+    LPS22HB driver and `lps35hw` on the same simulated chip. The LPS22HB needs
+    no driver of its own.
+  - Tests:
+    - `HttpDate_test`: every day from 1970 to 2106 against timegm and
+      strftime, plus 200,000 random seconds in each form.
+    - `CsvDayLog_test`: in RAM and on LittleFS on the simulated MX25R6435F,
+      including a full file system and a power cut at every flash operation
+      of an append.
+    - `BringupWeb_test` (57 checks, was 40): the log's routes and a file
+      `CsvDayLog` wrote, downloaded with curl.
+    - 20 deliberate breaks caught (HttpDate 6, the log and its store 10, the
+      web routes 4).
+  - Not run on the board. ([#84](https://github.com/cgriffis46/Claude-iTransport/pull/84))
 - The B-L475E-IOT01A bring-up's web HMI
   (`iNetTransport/examples/b_l475e_iot01a_bringup`, `Core/Src/web.cpp`):
   iDisplay's HMI page for a new panel, `hmi/bringup.json` (the board's uptime

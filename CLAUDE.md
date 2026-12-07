@@ -1783,12 +1783,95 @@ The owner's plan's next step (2026-12-07), in `examples/b_l475e_iot01a_bringup`:
   with it off (all with a network set: without `wifi_secrets.h` the linker
   drops everything after the module step).
 - `BringupWeb_test` (iNetTransport, needs LITTLEFS_DIR and Python 3; 40
-  checks): web.cpp built as the firmware builds it (BRINGUP_LITTLEFS) on
+  checks, 57 with the data log's below): web.cpp built as the firmware builds it (BRINGUP_LITTLEFS) on
   test/stub + stub_cmsis, the real generated page, LittleFS on `SimQspiChip`,
   `WebHmi` on SocketNetDevice asked by curl, `web_start()` with the chip
   refusing programs, and every tag the JSON reads found in bringup.cpp's table.
   Built with `--gc-sections` (xHmi.cpp is there for `formatNumber()` only).
   10 deliberate breaks caught. Not run on the board.
+
+### iNetTransport: the data log, sensors and time (B-L475E-IOT01A)
+The owner's plan's next step (2026-12-07; their choices: the HTS221 and
+LPS22HB, the RTC set from an HTTP Date header, daily CSV files downloaded
+over the web), in `examples/b_l475e_iot01a_bringup`:
+- `storage/inc/iLogStore.h`: append (with a prefix for a new or empty file),
+  list a folder, remove, space; `Result` Ok/Busy/NoSpace/Failed.
+  `HttpLittleFsFiles` implements it, under its root (so a log under /www is
+  served):
+  - `appendLog()` opens, writes and closes under the lock, in the upload
+    slot.
+  - It is all or nothing: LittleFS v2.9 sets `LFS_F_ERRED` on a failed write
+    and then commits nothing.
+  - Busy while the file is open for reading or held. The allocator doesn't
+    protect blocks of read-only open files, so they must never be written.
+  - Folders are made with `lfs_mkdir`, keeping its error, so a full file
+    system answers NoSpace there too.
+- `storage/CsvDayLog` (in `inet_spinor`; storage from `CsvDayLogBuffers<RECORDS,
+  COLUMNS, TEXT>`, nothing allocated, one thread):
+  - `add(nowMs, utc, values)` (utc 0: unknown); `poll()` writes what is due:
+    `flushRecords` (10), the oldest `flushMs` (10 min) old, or
+    `requestFlush()`. One append per file, as many lines as the text buffer
+    holds.
+  - Files `<dir>/YYYYMMDD.csv` (UTC + `dayOffsetS`), or `bNNNNN.csv` (the
+    start's number) without a time. The header is
+    `utc,boot,uptime_s,<names>` with CRLF. Fields are
+    `2026-12-07T12:34:00Z`, the boot, uptime s (64-bit ms inside, so it
+    passes 49.7 days); values have fixed decimals, rounded half away from
+    zero, with no `-0`. NAN, infinities and |x| x 10^d >= 1e15 are empty.
+  - Busy/NoSpace/Failed hold off `retryMs` (5 s); a full queue drops the
+    newest (counted).
+  - Free space is looked at at start, every `spaceCheckMs` (1 h: `lfs_fs_size`
+    walks the file system), after NoSpace, and `retryMs` after removing.
+  - Under `minFreeBytes` the oldest go, at most `maxDeletes` a check: other
+    starts' undated files (the start furthest back, mod 65536) first, then
+    days. Never the pending file, the last written, this start's undated
+    file, or names not the log's.
+- `http/HttpDate` (namespace `httpdate`): `parse()` reads IMF-fixdate, RFC
+  850 (2-digit years: 00-69 20xx) and asctime, case-insensitive, trimmed,
+  weekday not checked, :60 taken as :59, 1970..2106-02-07 06:28:15.
+  `format()` writes IMF-fixdate. Hinnant's `daysFromCivil`/`civilFromDays`,
+  `weekday()`. From RFC 9110 section 5.6.7 (general knowledge, not re-read
+  here). GCC defines `unix` as a macro in gnu modes: never name a variable
+  that.
+- The bring-up:
+  - `clock.cpp`: the RTC on the LSE (LSI fallback; prescalers 127/255 or
+    127/249). Backup register DR0 holds 0x7C10C5E7 once set from a server.
+    A thread (2 KB) GETs `TIME_URL` with `xHttpClient` (keep-alive off: four
+    sockets), takes the `Date` header, refuses anything before
+    `TIME_MIN_UTC` (2026), writes the RTC under a mutex and logs the step.
+    At once, then every 6 h (every minute until the first).
+  - `sensors.cpp`: I2C2 (PB10/PB11 AF4, timing 0x00702681, ST's BSP), a
+    CMSIS mutex, and plain `hts221` (1 Hz) and `lps35hw` (one-shot, a
+    second) on `Stm32HalI2CTransport` in one thread (1 KB) every 10 ms.
+    Stale after 5 s.
+  - `datalog.cpp`: `CsvDayLogBuffers<32, 6>` on `flash_files()` (flash.cpp's
+    one `HttpLittleFsFiles` on /www, shared with the web server), `/log`, a
+    record every `LOG_PERIOD_MS` (60 s; t_c, rh_pct, p_hpa, lps_t_c, heap,
+    rssi), polled from the bring-up thread. Built when LittleFS and the web
+    HMI are both on (`BRINGUP_LOG`).
+  - `web.cpp`: `WebConfig::logs`/`logDir`. `GET /logs` (HTML) and
+    `/api/logs` (`{"dir","files":[{"name","size"}],"more"}`), newest first:
+    days, then undated by start. Only CsvDayLog's names, so nothing needs
+    escaping. At most `kMaxListed` (40); the rest are counted. No log routes
+    when the flash's pages aren't served. `web_start()` takes the
+    `HttpLittleFsFiles*`.
+  - `flash.cpp` no longer walks the file system each stats line:
+    `flash_note_free()` takes the log's figure.
+  - `log_num()` formats floats (newlib-nano's printf has no `%f`).
+  - The heap is 68 KB (web), 80 KB (AWS), 52 KB (neither).
+  - Sizes: 176 KB of flash and 90.2 KB of RAM; the AWS build 94.4 KB of RAM.
+- `lps35hw` is the LPS22HB's driver too (same registers; WHO_AM_I 0xB1):
+  `lps22hb_ref_test` (`-DLPS22HB_REF_DIR=<ST's lps22hb-pid>`, 11 checks, 4
+  breaks caught) runs ST's driver against the same simulated chip.
+- Tests:
+  - `HttpDate_test`.
+  - `CsvDayLog_test`: in RAM (`MemStore`), and on LittleFS on `SimQspiChip`.
+    The LittleFS part covers 40 days in a 64-block partition, a full file
+    system, and power cuts at each of an append's flash operations (old or
+    new, never partial).
+  - `BringupWeb_test` (now 57).
+  - 20 deliberate breaks caught.
+- Not run on the board.
 
 ## Debugging on hardware
 
@@ -1910,7 +1993,9 @@ cmake -S iWeather -B build -DSENSOR_FW_BUILD_TESTS=ON \
       [-DLITTLEFS_DIR=<littlefs v2.9.3>]                          # rain and wind tests (wind uses itransport's headers)
 ```
 
-Last known results: iNetTransport 51 with MBEDTLS_DIR, LITTLEFS_DIR and
+Last known results: iNetTransport 53 with MBEDTLS_DIR, LITTLEFS_DIR and
+STM32L4_HAL_DIR (2026-12-07: HttpDate_test and CsvDayLog_test new), isensor
+47 with LPS22HB_REF_DIR (lps22hb_ref_test new), PLCTransport 9 against it. iNetTransport 51 with MBEDTLS_DIR, LITTLEFS_DIR and
 STM32L4_HAL_DIR (2026-12-07: BringupWeb_test new). iNetTransport 50 with
 the same (2026-12-07: QspiNorFlash_test and QspiNorFlash_hal_test new),
 iWeather 6 with LITTLEFS_DIR and PLCTransport 9 against it (after
@@ -2205,6 +2290,9 @@ which records the commit in `SOURCE.txt`; fix bugs here, then sync.
 56. The B-L475E-IOT01A's web HMI: iDisplay's HMI page for the bring-up's
     panel, embedded in the firmware, kept on the QSPI flash and served with
     its live tags by `xHttpServer`.
+57. The B-L475E-IOT01A's data log: the HTS221 and LPS22HB on I2C2, the RTC
+    set from an HTTP Date header, and `CsvDayLog`'s daily CSV files on the
+    QSPI flash, listed and downloaded through the web server.
 
 ## Open items
 
@@ -2218,6 +2306,19 @@ which records the commit in `SOURCE.txt`; fix bugs here, then sync.
   serves the page, how a browser's extra connections fare with two sockets,
   and the heap's low point are unknown. Read only; uploads and edits need
   HTTPS and WebAuth on the board (about 30 KB of heap a TLS connection).
+- The B-L475E-IOT01A data log, time and sensors: not run on the board.
+  Unknown:
+  - whether `TIME_URL` answers through the module, and whether the LSE
+    starts;
+  - the sensors' addresses (ST's BSP's);
+  - how long an append, and the hourly free-space walk, hold LittleFS's
+    lock (web clients wait on it);
+  - the bring-up thread's stack with the log (3 KB; the stats line shows
+    what's left).
+
+  The time isn't authenticated (plain HTTP); a browser setting it was left
+  out for the same reason. Not done: the log's own config at run time,
+  daylight saving, records to AWS, deleting files from the web.
 - Storage: `SpiNorFlash` and LittleFS have run only against
   `SimSpiNor`, and FatFs only on a RAM disk. No real chip, card, SDIO or
   CubeMX FATFS project yet. `SpiNorFlash` uses single SPI at 4 KB erase

@@ -2,7 +2,9 @@
 # QspiNorFlash on Stm32QspiBus, LittleFS on it with LITTLEFS_DIR) and Wi-Fi
 # (the Inventek ISM43362 on SPI3) brought up on FreeRTOS with iNetTransport's
 # eswifi::Ism43362 and xWifi: join, DHCP, DNS, the echo service for
-# tools/net_bringup.py. See README.md.
+# tools/net_bringup.py; the board's HTS221 and LPS22HB on I2C2, the RTC set
+# from an HTTP Date header, and with LITTLEFS_DIR and the web HMI a data log
+# in CSV files on the flash. See README.md.
 #
 #   cmake -S . -B build -G "Unix Makefiles"     (or -G Ninja; not Visual Studio)
 #   cmake --build build
@@ -145,12 +147,31 @@ if(NOT LITTLEFS_DIR STREQUAL "")
     set_source_files_properties("${LITTLEFS_DIR}/lfs.c" "${LITTLEFS_DIR}/lfs_util.c" PROPERTIES COMPILE_OPTIONS "-w")
 endif()
 
+# The sensors (HTS221, LPS22HB on I2C2) and the time (the RTC, set from an
+# HTTP Date header by xHttpClient), in both builds.
+set(ISENSOR "${REPO}/isensor")
+set(TIME_SENSOR_SOURCES
+    Core/Src/clock.cpp
+    Core/Src/sensors.cpp
+    "${IT}/src/I2CTransport.cpp"
+    "${IT}/hw/stm32/src/Stm32HalI2CTransport.cpp"
+    "${IT}/hw/stm32/src/Stm32I2CItCallbacks.cpp"   # the HAL's weak I2C callbacks: compiled here
+    "${INET}/hw/freertos/src/xHttpClient.cpp"
+    "${INET}/http/src/HttpClientProtocol.cpp"
+    "${INET}/http/src/HttpLexer.cpp"
+    "${INET}/http/src/HttpDate.cpp"
+    Core/Src/datalog.cpp                    # empty without BRINGUP_LOG
+    "${INET}/storage/src/CsvDayLog.cpp")    # its formatNumber() for the log's numbers in any case
+set(TIME_SENSOR_INCS "${INET}/http/inc" "${IT}/hw/freertos/inc"
+    "${ISENSOR}/inc" "${ISENSOR}/hts221/inc" "${ISENSOR}/lps35hw/inc")
+
 # The web HMI: iDisplay's hmi_gen.py makes the HMI page of hmi/bringup.json,
 # tools/embed_pages.py turns it (and a gzipped copy) into web_pages.cpp; then
 # xHttpServer, the HTTP code, HttpLittleFsFiles and iDisplay's tag table and
 # tag JSON.
 set(WEB_SOURCES "")
 set(WEB_INCS "")
+set(LOG_DEFS "")
 if(WEB_HMI)
     find_package(Python3 COMPONENTS Interpreter REQUIRED)
     set(IDISPLAY "${REPO}/iDisplay")
@@ -173,7 +194,6 @@ if(WEB_HMI)
         Core/Src/web.cpp
         "${CMAKE_CURRENT_BINARY_DIR}/web_pages.cpp"
         "${INET}/hw/freertos/src/xHttpServer.cpp"
-        "${INET}/http/src/HttpLexer.cpp"
         "${INET}/http/src/HttpRequest.cpp"
         "${INET}/http/src/HttpResponse.cpp"
         "${INET}/http/src/HttpConnection.cpp"
@@ -182,7 +202,10 @@ if(WEB_HMI)
         "${IDISPLAY}/hmi/src/xTagJson.cpp"
         "${IDISPLAY}/hmi/src/xHmi.cpp")   # formatNumber() (the rest is gc'd away)
     if(NOT LITTLEFS_DIR STREQUAL "")
+        # The data log on the same files (datalog.cpp): its CSV files listed
+        # and downloaded by the web server.
         list(APPEND WEB_SOURCES "${INET}/storage/src/HttpLittleFsFiles.cpp")
+        set(LOG_DEFS BRINGUP_LOG=1)
     endif()
     set(WEB_INCS "${INET}/http/inc" "${IDISPLAY}/hmi/inc" "${IDISPLAY}/gui/inc" "${IDISPLAY}/inc")
 endif()
@@ -199,7 +222,8 @@ set(INCS
 
 # --- ST's HAL, CMSIS and FreeRTOS, built as they come --------------------------------
 set(HAL_MODULES hal hal_cortex hal_dma hal_dma_ex hal_exti hal_flash hal_flash_ex hal_flash_ramfunc
-                hal_gpio hal_pwr hal_pwr_ex hal_qspi hal_rcc hal_rcc_ex hal_rng hal_spi hal_spi_ex hal_uart hal_uart_ex)
+                hal_gpio hal_i2c hal_i2c_ex hal_pwr hal_pwr_ex hal_qspi hal_rcc hal_rcc_ex hal_rng hal_rtc hal_rtc_ex
+                hal_spi hal_spi_ex hal_uart hal_uart_ex)
 set(VENDOR_SOURCES
     "${STM32_DEVICE_DIR}/Source/Templates/system_stm32l4xx.c"
     "${STM32_DEVICE_DIR}/Source/Templates/gcc/startup_stm32l475xx.s"
@@ -238,6 +262,7 @@ add_executable(b_l475e_iot01a_bringup
     "${INET}/hw/freertos/src/xClient.cpp"
     "${INET}/hw/freertos/src/xWifi.cpp"
     ${FLASH_SOURCES}
+    ${TIME_SENSOR_SOURCES}
     ${WEB_SOURCES}
     "${FREERTOS_DIR}/portable/MemMang/heap_4.c"   # per firmware: configTOTAL_HEAP_SIZE differs
     $<TARGET_OBJECTS:bringup_vendor>)
@@ -245,9 +270,9 @@ set_source_files_properties("${FREERTOS_DIR}/portable/MemMang/heap_4.c" PROPERTI
 set_target_properties(b_l475e_iot01a_bringup PROPERTIES SUFFIX ".elf" CXX_STANDARD 14 CXX_EXTENSIONS ON)
 target_include_directories(b_l475e_iot01a_bringup PRIVATE ${INCS}
     "${IT}/inc" "${IT}/hw/stm32/inc"
-    "${INET}/inc" "${INET}/hw/freertos/inc" "${INET}/hw/stm32/inc" "${INET}/ism43362/inc" ${FLASH_INCS} ${WEB_INCS}
+    "${INET}/inc" "${INET}/hw/freertos/inc" "${INET}/hw/stm32/inc" "${INET}/ism43362/inc" ${FLASH_INCS} ${TIME_SENSOR_INCS} ${WEB_INCS}
     "${L432}/Core/Inc")
-target_compile_definitions(b_l475e_iot01a_bringup PRIVATE ${DEFS} BRINGUP_WEB=$<BOOL:${WEB_HMI}>)
+target_compile_definitions(b_l475e_iot01a_bringup PRIVATE ${DEFS} BRINGUP_WEB=$<BOOL:${WEB_HMI}> ${LOG_DEFS})
 target_compile_options(b_l475e_iot01a_bringup PRIVATE ${CPU_FLAGS} -Os -g -ffunction-sections -fdata-sections
     -Wall -Wextra $<$<COMPILE_LANGUAGE:CXX>:-fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit>)
 target_link_options(b_l475e_iot01a_bringup PRIVATE ${CPU_FLAGS} -T "${CMAKE_CURRENT_SOURCE_DIR}/STM32L475VGTX_FLASH.ld"
@@ -296,6 +321,7 @@ if(NOT MBEDTLS_DIR STREQUAL "")
         "${INET}/mqtt/src/MqttClient.cpp"
         "${INET}/tls/src/MbedTlsClient.cpp"
         ${FLASH_SOURCES}
+        ${TIME_SENSOR_SOURCES}
         "${FREERTOS_DIR}/portable/MemMang/heap_4.c"
         $<TARGET_OBJECTS:bringup_vendor>
         $<TARGET_OBJECTS:aws_mbedtls>)
@@ -303,7 +329,7 @@ if(NOT MBEDTLS_DIR STREQUAL "")
     target_include_directories(b_l475e_iot01a_aws PRIVATE ${INCS}
         "${IT}/inc" "${IT}/hw/stm32/inc"
         "${INET}/inc" "${INET}/hw/freertos/inc" "${INET}/hw/stm32/inc" "${INET}/ism43362/inc"
-        "${INET}/mqtt/inc" "${INET}/tls/inc" ${TLS_INCS} ${FLASH_INCS}
+        "${INET}/mqtt/inc" "${INET}/tls/inc" ${TLS_INCS} ${FLASH_INCS} ${TIME_SENSOR_INCS}
         "${L432}/Core/Inc")
     target_compile_definitions(b_l475e_iot01a_aws PRIVATE ${DEFS} ${TLS_DEFS} BRINGUP_AWS=1)
     target_compile_options(b_l475e_iot01a_aws PRIVATE ${CPU_FLAGS} -Os -g -ffunction-sections -fdata-sections

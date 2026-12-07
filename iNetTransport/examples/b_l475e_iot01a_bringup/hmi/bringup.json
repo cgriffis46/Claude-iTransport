@@ -21,7 +21,20 @@
     "web.requests": 388,
     "web.errors": 0,
     "web.active": 1,
-    "echo.conns": 3
+    "echo.conns": 3,
+    "env.t_c": 28.6,
+    "env.rh_pct": 24.8,
+    "env.p_hpa": 1013.27,
+    "env.lps_t_c": 29.4,
+    "env.hts_ok": true,
+    "env.lps_ok": true,
+    "time.known": true,
+    "time.utc": 45296,
+    "log.on": true,
+    "log.records": 1440,
+    "log.waiting": 4,
+    "log.failures": 0,
+    "log.free_kb": 8012
   },
   "screens": [
     {"id": "board",
@@ -67,7 +80,7 @@
        {"at": [15, 3], "value": "flash.fails", "width": 6}
      ]},
     {"id": "web",
-     "keys": {"up": "flash", "left": "flash", "back": "board"},
+     "keys": {"up": "flash", "left": "flash", "back": "board", "down": "env", "right": "env"},
      "items": [
        {"at": [0, 0], "text": "Web server"},
        {"at": [0, 1], "text": "Requests"},
@@ -78,6 +91,40 @@
        {"at": [19, 3], "value": "web.active", "width": 2},
        {"at": [0, 4], "text": "Echo connections"},
        {"at": [17, 4], "value": "echo.conns", "width": 4}
+     ]},
+    {"id": "env",
+     "keys": {"up": "web", "left": "web", "back": "board", "down": "log", "right": "log"},
+     "items": [
+       {"at": [0, 0], "text": "HTS221 LPS22HB"},
+       {"at": [0, 1], "text": "Temperature"},
+       {"at": [13, 1], "value": "env.t_c", "width": 6, "decimals": 1, "unit": " C"},
+       {"at": [0, 2], "text": "Humidity"},
+       {"at": [13, 2], "value": "env.rh_pct", "width": 6, "decimals": 1, "unit": " %"},
+       {"at": [0, 3], "text": "Pressure"},
+       {"at": [9, 3], "value": "env.p_hpa", "width": 8, "decimals": 2, "unit": " hPa"},
+       {"at": [0, 4], "text": "LPS22HB temp"},
+       {"at": [13, 4], "value": "env.lps_t_c", "width": 6, "decimals": 1, "unit": " C"},
+       {"at": [0, 5], "text": "HTS221"},
+       {"at": [7, 5], "state": "env.hts_ok", "on": "ok  ", "off": "NONE"},
+       {"at": [12, 5], "text": "LPS"},
+       {"at": [16, 5], "state": "env.lps_ok", "on": "ok  ", "off": "NONE"}
+     ]},
+    {"id": "log",
+     "keys": {"up": "env", "left": "env", "back": "board"},
+     "items": [
+       {"at": [0, 0], "text": "Data log"},
+       {"at": [17, 0], "state": "log.on", "on": "  ON", "off": " OFF"},
+       {"at": [0, 1], "text": "Records"},
+       {"at": [11, 1], "value": "log.records", "width": 10},
+       {"at": [0, 2], "text": "Waiting"},
+       {"at": [15, 2], "value": "log.waiting", "width": 6},
+       {"at": [0, 3], "text": "Failed"},
+       {"at": [15, 3], "value": "log.failures", "width": 6},
+       {"at": [0, 4], "text": "Free"},
+       {"at": [11, 4], "value": "log.free_kb", "width": 7, "unit": " KB"},
+       {"at": [0, 5], "text": "UTC"},
+       {"at": [5, 5], "state": "time.known", "on": "set    ", "off": "not set"},
+       {"at": [13, 5], "time": "time.utc", "format": "hhmmss"}
      ]}
   ]
 }

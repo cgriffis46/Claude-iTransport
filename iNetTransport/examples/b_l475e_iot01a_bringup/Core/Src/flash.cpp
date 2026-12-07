@@ -3,8 +3,11 @@
  * MB, on QUADSPI) brought up: QspiNorFlash over Stm32QspiBus, then, when the
  * firmware is built with LITTLEFS_DIR (BRINGUP_LITTLEFS), LittleFS on the
  * whole chip with a boot counter in "boot.cnt". The web server (web.cpp)
- * serves its pages from the same file system, from its client threads: every
- * LittleFS call holds the file system's lock (an osMutex here).
+ * serves its pages from the same file system, from its client threads, and
+ * the data log (datalog.cpp) appends to it from the bring-up thread: every
+ * LittleFS call holds the file system's lock (an osMutex here). Both go
+ * through one HttpLittleFsFiles on /www (flash_files()), which keeps an
+ * append off a file being downloaded.
  *
  * The flash's waits yield with osDelay(1): the bring-up thread sleeps a tick
  * while the peripheral works (a status poll, an erase), so a 4 KB erase
@@ -23,6 +26,9 @@
 #include "QspiNorFlash.h"
 #if BRINGUP_LITTLEFS
 #include "LittleFsNor.h"
+#if BRINGUP_WEB
+#include "HttpLittleFsFiles.h"
+#endif
 #endif
 
 namespace {
@@ -33,6 +39,10 @@ uint32_t g_boots = 0;
 uint32_t g_usedKb = 0;
 #if BRINGUP_LITTLEFS
 LittleFsNor *g_fs = nullptr;
+#if BRINGUP_WEB
+HttpLittleFsFiles *g_files = nullptr;
+#endif
+uint32_t g_totalKb = 0;
 
 // LittleFS's lock on a CMSIS-RTOS2 mutex. Held only around file system
 // calls, whose flash waits all have timeouts, so lock() waits without one.
@@ -173,6 +183,11 @@ void flash_start() {
 	           static_cast<unsigned long>(fs.blockCount()), static_cast<unsigned long>(fs.blockSize()));
 	bootCount(fs);
 	measureUsed(fs);
+	g_totalKb = static_cast<uint32_t>(static_cast<uint64_t>(fs.blockCount()) * fs.blockSize() / 1024);
+#if BRINGUP_WEB
+	static HttpLittleFsFiles files(fs, "/www");
+	g_files = &files;
+#endif
 #else
 	log_printf("[flash] built without LITTLEFS_DIR: no file system");
 #endif
@@ -183,6 +198,23 @@ LittleFsNor *flash_fs() {
 	return g_fs;
 #else
 	return nullptr;
+#endif
+}
+
+HttpLittleFsFiles *flash_files() {
+#if BRINGUP_LITTLEFS && BRINGUP_WEB
+	return g_files;
+#else
+	return nullptr;
+#endif
+}
+
+void flash_note_free(uint64_t freeBytes) {
+#if BRINGUP_LITTLEFS
+	const uint32_t freeKb = static_cast<uint32_t>(freeBytes / 1024);
+	if (freeKb <= g_totalKb) g_usedKb = g_totalKb - freeKb;
+#else
+	(void)freeBytes;
 #endif
 }
 
@@ -201,9 +233,6 @@ FlashValues flash_values() {
 
 void flash_stats() {
 	if (g_bus == nullptr) return;
-#if BRINGUP_LITTLEFS
-	if (g_fs != nullptr) measureUsed(*g_fs);
-#endif
 	const Stm32QspiBus::Stats s = g_bus->stats();
 	log_printf("[stats] flash: %lu operations, %lu failed, %lu aborted, %lu HAL errors, %lu re-inits%s",
 	           static_cast<unsigned long>(s.operations), static_cast<unsigned long>(s.failures),

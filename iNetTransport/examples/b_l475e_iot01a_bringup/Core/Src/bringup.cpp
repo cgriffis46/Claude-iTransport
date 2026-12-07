@@ -3,11 +3,14 @@
  * on SPI3) up one step at a time, saying on the log what each step found
  * and, when one fails, what to look at:
  *
- *   0. the QSPI flash (the MX25R6435F) and LittleFS on it (flash.cpp);
+ *   0. the QSPI flash (the MX25R6435F) and LittleFS on it (flash.cpp); the
+ *      RTC (clock.cpp); the HTS221 and LPS22HB on I2C2 (sensors.cpp); with
+ *      LittleFS and the web HMI, the data log (datalog.cpp);
  *   1. the module: RSTN, the prompt, its firmware (I?) and MAC (Z5);
  *   2. joining the network (C1..C4, C0), the address the module's DHCP got;
  *   3. a DNS lookup (D0). The module gives no time (no SNTP command is
- *      known), so there is none here;
+ *      known): the RTC is set from an HTTP answer's Date header instead
+ *      (clock.cpp's thread, from here on);
  *   4. the echo service on port 7, WIFI_ECHO_CLIENTS clients at once, for
  *      iNetTransport/tools/net_bringup.py, and with BRINGUP_WEB the web HMI
  *      on port 80 (web.cpp: the HMI page from the QSPI flash, the values
@@ -25,6 +28,9 @@
 #include "config.h"
 #include "log.h"
 #include "flash.h"
+#include "clock.h"
+#include "sensors.h"
+#include "datalog.h"
 #include "services.h"
 #if BRINGUP_AWS
 #include "aws.h"
@@ -32,6 +38,9 @@
 #if BRINGUP_WEB
 #include "web.h"
 #include "xTagTable.h"
+#endif
+#if BRINGUP_LOG
+#include "HttpLittleFsFiles.h"
 #endif
 #include "Stm32EsWifiSpiBus.h"
 #include "Ism43362.h"
@@ -55,6 +64,12 @@ struct Values {
 	int32_t rssi;
 	uint32_t joins, lost, rxKb, txKb;
 	uint32_t requests, errors, active, echoConns;
+	float tempC, humidity, pressure, lpsTempC;
+	bool htsOk, lpsOk;
+	bool timeKnown;
+	uint32_t utcDays, utcTime, timeSyncs;
+	bool logOn;
+	uint32_t logRecords, logWaiting, logFailures, logDeleted, logFreeKb;
 };
 Values g_v = {};
 
@@ -79,6 +94,22 @@ const xTagTable::Entry kTags[] = {
 	xTagTable::var("web.errors", g_v.errors),
 	xTagTable::var("web.active", g_v.active),
 	xTagTable::var("echo.conns", g_v.echoConns),
+	xTagTable::var("env.t_c", g_v.tempC),
+	xTagTable::var("env.rh_pct", g_v.humidity),
+	xTagTable::var("env.p_hpa", g_v.pressure),
+	xTagTable::var("env.lps_t_c", g_v.lpsTempC),
+	xTagTable::var("env.hts_ok", g_v.htsOk),
+	xTagTable::var("env.lps_ok", g_v.lpsOk),
+	xTagTable::var("time.known", g_v.timeKnown),
+	xTagTable::var("time.utc_days", g_v.utcDays),
+	xTagTable::var("time.utc", g_v.utcTime),
+	xTagTable::var("time.syncs", g_v.timeSyncs),
+	xTagTable::var("log.on", g_v.logOn),
+	xTagTable::var("log.records", g_v.logRecords),
+	xTagTable::var("log.waiting", g_v.logWaiting),
+	xTagTable::var("log.failures", g_v.logFailures),
+	xTagTable::var("log.deleted", g_v.logDeleted),
+	xTagTable::var("log.free_kb", g_v.logFreeKb),
 };
 xTagTable g_tags(kTags, sizeof kTags / sizeof kTags[0]);
 #endif
@@ -219,6 +250,8 @@ void wifiStart() {
 		           wifi.address().dns.format(a));
 	}
 
+	clock_sync_start(wifi);
+
 #if BRINGUP_AWS
 #if defined(AWS_NO_THING)
 	log_printf("[aws] no thing to connect as: copy Core/Inc/aws_secrets.h.example to aws_secrets.h and fill it in "
@@ -232,11 +265,15 @@ void wifiStart() {
 #if BRINGUP_WEB
 	WebConfig wc;
 	wc.clients = WEB_CLIENTS;
-	if (web_start(wifi, g_tags, flash_fs(), wc)) {
+#if BRINGUP_LOG
+	if (datalog_values().on) wc.logs = flash_files();   // /logs, /api/logs
+#endif
+	if (web_start(wifi, g_tags, flash_files(), wc)) {
 		const WebInstall in = web_install_result();
 		log_printf("[web] HMI on http://%s/ (-> %s), %u clients at once; pages: %u on the flash already, %u written, "
 		           "%u from the firmware", ipStr(wifi.address().ip, a), wc.home, static_cast<unsigned>(wc.clients),
-		           in.same, in.written, flash_fs() == nullptr ? static_cast<unsigned>(wc.pageCount) : in.failed);
+		           in.same, in.written, flash_files() == nullptr ? static_cast<unsigned>(wc.pageCount) : in.failed);
+		if (wc.logs != nullptr) log_printf("[web] the data log: http://%s/logs", ipStr(wifi.address().ip, a));
 	}
 #endif
 #endif
@@ -269,14 +306,38 @@ void updateValues(uint32_t upMs) {
 	g_v.errors = h.errors;
 	g_v.active = h.active;
 	g_v.echoConns = g_stats.connections;
+	const SensorValues e = sensors_values();
+	g_v.tempC = e.tempC;
+	g_v.humidity = e.humidityPct;
+	g_v.pressure = e.pressureHpa;
+	g_v.lpsTempC = e.lpsTempC;
+	g_v.htsOk = e.htsOk;
+	g_v.lpsOk = e.lpsOk;
+	uint32_t utc = 0;
+	g_v.timeKnown = clock_utc(&utc);
+	g_v.utcDays = utc / 86400;
+	g_v.utcTime = utc % 86400;
+	g_v.timeSyncs = clock_values().syncs;
+	const DatalogValues l = datalog_values();
+	g_v.logOn = l.on;
+	g_v.logRecords = l.records;
+	g_v.logWaiting = l.waiting;
+	g_v.logFailures = l.failures;
+	g_v.logDeleted = l.deleted;
+	g_v.logFreeKb = l.freeKb;
 }
 #endif
 
 
 void statsLine(uint32_t upMs) {
-	log_printf("[stats] up %lu s, heap free %u (lowest %u)", static_cast<unsigned long>(upMs / 1000),
-	           static_cast<unsigned>(xPortGetFreeHeapSize()), static_cast<unsigned>(xPortGetMinimumEverFreeHeapSize()));
+	log_printf("[stats] up %lu s, heap free %u (lowest %u), this thread's stack %lu B never used",
+	           static_cast<unsigned long>(upMs / 1000), static_cast<unsigned>(xPortGetFreeHeapSize()),
+	           static_cast<unsigned>(xPortGetMinimumEverFreeHeapSize()),
+	           static_cast<unsigned long>(osThreadGetStackSpace(osThreadGetId())));
 	flash_stats();
+	clock_stats();
+	sensors_stats();
+	datalog_stats();
 	if (g_chip == nullptr || g_wifi == nullptr) return;
 	const eswifi::Stats s = g_chip->stats();
 	char ip[16];
@@ -310,6 +371,9 @@ void bringupThread(void *) {
 	           board_lse_ok() ? "running (MSI trimmed)" : "not running (MSI untrimmed)", board_reset_cause());
 
 	flash_start();
+	clock_start();
+	sensors_start();
+	datalog_start();
 	wifiStart();
 
 	// Heartbeat on LED2, statistics every STATS_PERIOD_MS.
@@ -322,6 +386,7 @@ void bringupThread(void *) {
 #if BRINGUP_WEB
 		updateValues(now - t0);
 #endif
+		datalog_poll(now, g_chip != nullptr && g_wifi != nullptr && g_wifi->linkUp() ? g_chip->rssi() : 0);
 		if (now - lastStats >= STATS_PERIOD_MS) {
 			lastStats = now;
 			statsLine(now - t0);

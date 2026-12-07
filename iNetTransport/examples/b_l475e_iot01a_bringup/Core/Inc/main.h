@@ -17,6 +17,9 @@
  *
  *   MX25R6435F QSPI flash (QUADSPI, AF10; ST's BSP stm32l475e_iot01_qspi.c)
  *     CLK PE10, NCS PE11, IO0..IO3 PE12..PE15
+ *
+ *   I2C2 (AF4; ST's BSP stm32l475e_iot01.c): SCL PB10, SDA PB11
+ *     HTS221 0x5F (humidity, temperature), LPS22HB 0x5D (pressure)
  */
 #ifndef MAIN_H
 #define MAIN_H
@@ -50,6 +53,8 @@ extern SPI_HandleTypeDef  hspi3;    /* ISM43362, 16-bit words */
 extern UART_HandleTypeDef huart1;   /* log */
 extern RNG_HandleTypeDef  hrng;     /* TLS entropy (the AWS build) */
 extern QSPI_HandleTypeDef hqspi;    /* MX25R6435F */
+extern I2C_HandleTypeDef  hi2c2;    /* HTS221, LPS22HB (the board's sensors) */
+extern RTC_HandleTypeDef  hrtc;
 
 void Error_Handler(void);
 

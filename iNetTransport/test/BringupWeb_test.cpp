@@ -13,10 +13,15 @@
 //    / redirects to the page in Live mode, the page from the flash first
 //    (plain and gzipped), the firmware's copy without a flash, /api/tags
 //    as the page's Live mode asks it;
+//  - the data log's routes: /logs and /api/logs list the CSV files
+//    (newest first, at most kMaxListed, other files left out), a file
+//    CsvDayLog wrote downloads whole as text/csv; no log routes when the
+//    flash's pages aren't served;
 //  - every tag the HMI JSON names is in bringup.cpp's tag table.
 //
 // Needs curl, Python 3 (at build time) and LITTLEFS_DIR.
 #include <atomic>
+#include <cmath>
 #include <chrono>
 #include <cstdarg>
 #include <cstdio>
@@ -36,6 +41,7 @@
 #include "QspiNorFlash.h"
 #include "LittleFsNor.h"
 #include "HttpLittleFsFiles.h"
+#include "CsvDayLog.h"
 #include "SimQspiNor.h"
 #include "xTagTable.h"
 #include "web.h"
@@ -216,6 +222,103 @@ static void install(FlashRig& r) {
           "programs working again: the pages back on the next start");
 }
 
+static bool put(FlashRig& r, const std::string& path, const std::string& text) {
+    return r.files.appendLog(path.c_str(), nullptr, reinterpret_cast<const uint8_t*>(text.data()), text.size()) ==
+           iLogStore::Result::Ok;
+}
+
+static void logs(FlashRig& r, xNetInterface& eth, idisplay::iTagSource& tags) {
+    std::printf("the data log's files\n");
+    WebConfig wc;
+    wc.port = freePort();
+    wc.logs = &r.files;
+    WebHmi web(eth, tags, &r.files, wc);
+    check(web.begin(), "a WebHmi with the log's routes");
+    std::thread daemon([&] { web.run(); });
+    const std::string base = "http://127.0.0.1:" + std::to_string(wc.port);
+    const std::string curl = "curl -s --noproxy '*' --max-time 10 ";
+    std::string out;
+    for (int i = 0; i < 100 && (out = run(curl + base + "/api/logs")).empty(); ++i) {
+        std::this_thread::sleep_for(milliseconds(20));
+    }
+    check(out == "{\"dir\":\"/log\",\"files\":[],\"more\":0}", "/api/logs before any file: none");
+    check(has(run(curl + base + "/logs"), "No files yet."), "/logs: no files yet");
+
+    // Files as CsvDayLog names them, in no order, and some that aren't its.
+    bool ok = true;
+    for (const char* n : {"20261205.csv", "b00010.csv", "20261207.csv", "b00003.csv", "20261206.csv", "notes.txt",
+                          "2026120.csv", "x0261208.csv", "b0001a.csv", "b000010.csv", "20261208.txt"}) {
+        ok = put(r, std::string("/log/") + n, std::string(n) + "\n") && ok;
+    }
+    ok = put(r, "/log/sub/20261209.csv", "in a folder\n") && ok;
+    check(ok, "files written into /www/log");
+    out = run(curl + "-D - " + base + "/api/logs");
+    check(has(out, "Content-Type: application/json") && has(out, "Cache-Control: no-store"), "JSON, never cached");
+    out = run(curl + base + "/api/logs");
+    check(out == "{\"dir\":\"/log\",\"files\":[{\"name\":\"20261207.csv\",\"size\":13},{\"name\":\"20261206.csv\","
+                 "\"size\":13},{\"name\":\"20261205.csv\",\"size\":13},{\"name\":\"b00010.csv\",\"size\":11},"
+                 "{\"name\":\"b00003.csv\",\"size\":11}],\"more\":0}",
+          "the days newest first, then the undated by start, newest first; other names and folders left out");
+    out = run(curl + base + "/logs");
+    check(has(out, "<a href=\"/log/20261207.csv\" download>20261207.csv</a>") && has(out, "2026-12-07") &&
+              has(out, "start 10 (no time)") && out.find("20261207") < out.find("20261205") &&
+              out.find("20261205") < out.find("b00010") && out.find("b00010") < out.find("b00003") &&
+              !has(out, "notes.txt"),
+          "/logs: the same as a page, each a link, newest first");
+    out = run(curl + "-D - " + base + "/log/20261206.csv");
+    check(has(out, "HTTP/1.1 200") && has(out, "Content-Type: text/csv") && has(out, "\r\n\r\n20261206.csv\n"),
+          "/log/20261206.csv: downloads as text/csv");
+
+    // More than kMaxListed: the newest kept, the rest counted.
+    ok = true;
+    for (int d = 1; d <= 45; ++d) {
+        char n[32];
+        std::snprintf(n, sizeof n, "/log/202611%02d.csv", d <= 30 ? d : d - 30);
+        if (d > 30) std::snprintf(n, sizeof n, "/log/202610%02d.csv", d - 30);
+        ok = put(r, n, "x\n") && ok;
+    }
+    check(ok, "45 more files");
+    out = run(curl + base + "/api/logs");
+    size_t listed = 0;
+    for (size_t p = out.find("\"name\""); p != std::string::npos; p = out.find("\"name\"", p + 1)) ++listed;
+    check(listed == WebHmi::kMaxListed && has(out, "\"more\":10}") &&
+              out.find("20261207") < out.find("20261101") && out.find("20261101") < out.find("20261009") &&
+              !has(out, "20261008") && !has(out, "b000"),
+          "of 50: kMaxListed (40) listed, the newest (to 2026-10-09); the 10 oldest counted, not listed");
+    check(has(run(curl + base + "/logs"), "10 older file(s) not listed."), "the page says so");
+    for (int d = 1; d <= 45; ++d) {
+        char n[32];
+        if (d <= 30) std::snprintf(n, sizeof n, "/log/202611%02d.csv", d);
+        else std::snprintf(n, sizeof n, "/log/202610%02d.csv", d - 30);
+        r.files.removeLog(n);
+    }
+
+    // What CsvDayLog writes, downloaded as it is on the flash.
+    static const CsvDayLog::Column cols[] = {{"t_c", 2}, {"rh_pct", 1}};
+    CsvDayLog::Config lc;
+    lc.columns = cols;
+    lc.columnCount = 2;
+    lc.boot = 12;
+    lc.minFreeBytes = 0;
+    CsvDayLogBuffers<8, 2> log(r.files, lc);
+    check(log.begin(0), "a CsvDayLog on the same files");
+    const float a[] = {21.5f, 40.25f}, b[] = {NAN, 41.0f};
+    const uint32_t t = 1796648040u;   // 2026-12-07T12:54:00Z
+    log.add(60000, 0, a);
+    log.add(120000, t, b);
+    log.requestFlush();
+    log.poll(120000);
+    check(log.waiting() == 0 && log.stats().written == 2, "two records written (one before the time was known)");
+    check(run(curl + base + "/log/20261207.csv") == "20261207.csv\n2026-12-07T12:54:00Z,12,120,,41.0\r\n",
+          "the day's file: appended to the one there (not empty: no header), downloaded");
+    check(run(curl + base + "/log/b00012.csv") == "utc,boot,uptime_s,t_c,rh_pct\r\n,12,60,21.50,40.3\r\n",
+          "this start's undated file: header and record");
+    check(has(run(curl + base + "/api/logs"), "{\"name\":\"b00012.csv\",\"size\":"), "and listed");
+
+    web.stop();
+    daemon.join();
+}
+
 static void serve(FlashRig& r) {
     std::printf("serving them\n");
     SocketNetDevice dev;
@@ -296,6 +399,8 @@ static void serve(FlashRig& r) {
     check(r.files.remove("/hmi.html") && run(curl + base + "/hmi.html") == page(0),
           "without it there: the firmware's copy");
 
+    logs(r, eth, tags);
+
     // No file system at all: the firmware's pages.
     WebConfig wc2;
     wc2.port = freePort();
@@ -316,7 +421,8 @@ static void serve(FlashRig& r) {
     r.chip.failProgram = true;
     WebConfig wc3;
     wc3.port = freePort();
-    check(web_start(eth, tags, &r.fs, wc3), "web_start() with the flash refusing programs");
+    wc3.logs = &r.files;
+    check(web_start(eth, tags, &r.files, wc3), "web_start() with the flash refusing programs");
     const WebInstall in = web_install_result();
     check(in.failed == 1 && in.same == 1 && r.onFlash("/hmi.html") == "an older page",
           "hmi.html counted as failed, the older page still on the flash");
@@ -325,6 +431,8 @@ static void serve(FlashRig& r) {
         std::this_thread::sleep_for(milliseconds(20));
     }
     check(out == page(0), "web_start(): the firmware's page served, not the flash's older one");
+    check(run(curl + "-o /dev/null -w '%{http_code}' " + base3 + "/logs") == "404",
+          "and no /logs: the log's files wouldn't be served either");
     check(web_stats().requests >= 1, "web_stats()");
     web_stop();
     for (int i = 0; i < 500 && simrtos::cmsisThreads() > 0; ++i) std::this_thread::sleep_for(milliseconds(10));

@@ -68,10 +68,24 @@ humidity a little low, against a thermometer in the room. On the first run
 it read 83.5 F and 24.8 % while the console read 81 F and 27 % indoors. That
 is the same dew point: about 2.5 F of the board's own heat.
 
-The rest is made up (`synthetic()` in `Core/Src/main.cpp`): wind 2 to 18 mph
-turning a degree every 10 s, a rain tip (0.01") every 3 minutes, UV 3.2,
-solar 100 to 800 W/m2. `-DISS_FIXED_WEATHER=ON` and `-DISS_SWEEP=ON` make up
-the temperature and humidity too.
+The board has no anemometer, rain gauge, UV or solar sensor, so by default
+those go out as "no sensor" (the console shows dashes for wind and no rain).
+`-DISS_DEBUG=<level>` makes them up, to test a console (`weather()` in
+`Core/Src/main.cpp`; the start line in the log names the level):
+
+| `ISS_DEBUG` | What is made up |
+| --- | --- |
+| 0 (default) | nothing: the HTS221's temperature and humidity only |
+| 1 | wind 2 to 18 mph turning a degree every 10 s, a rain tip (0.01") every 3 minutes, UV 3.2, solar 100 to 800 W/m2 |
+| 2 | level 1, with fixed temperature, humidity and wind: 50.0 F, 30 % RH, 10 mph from 90 degrees |
+| 3 | level 1, with a sweep: 30/50/70/90 F, 20/40/60/80 % RH, 5/10/15/20 mph from 90 degrees, 5 minutes each, repeated |
+
+`ISS_SWEEP` and `ISS_FIXED_WEATHER` are gone (levels 3 and 2); CMake stops if
+either is ON (in an old build folder's cache too: `-UISS_SWEEP
+-UISS_FIXED_WEATHER`).
+
+A made-up rain tip count adds to the console's rain totals: clear them on the
+console after a test at level 1 or above.
 
 ## The board
 

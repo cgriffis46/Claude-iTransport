@@ -18,9 +18,14 @@
  * Temperature and humidity are the board's own HTS221 (I2C2, hts221<>
  * from isensor), read once a second; until it has a reading, or while it
  * has failed, they go out as "no sensor" (the console shows dashes). The
- * rest is made up (synthetic()): wind turning, a rain tip every 3
- * minutes, UV, solar. ISS_FIXED_WEATHER and ISS_SWEEP send made-up
- * temperature and humidity too.
+ * board has no anemometer, rain gauge, UV or solar sensor: by default
+ * those go out as "no sensor" too. ISS_DEBUG (a level) makes them up, for
+ * testing a console (weather()):
+ *   0  nothing made up (default)
+ *   1  wind 2..18 mph turning, a rain tip every 3 minutes, UV, solar
+ *   2  fixed: 50.0 F, 30 % RH, 10 mph from 90 degrees, with level 1's rest
+ *   3  the sweep: 30/50/70/90 F, 20/40/60/80 % RH, 5/10/15/20 mph from 90
+ *      degrees, 5 minutes each, repeated, with level 1's rain, UV, solar
  *
  * The log (115200 8N1 on the ST-LINK's virtual COM port): the radio's
  * part number at start, a line per packet, stats every minute.
@@ -47,11 +52,14 @@
 #ifndef ISS_TX_ID
 #define ISS_TX_ID 1   /* the transmitter ID the console is set to, 1..8 */
 #endif
-#ifndef ISS_FIXED_WEATHER
-#define ISS_FIXED_WEATHER 0   /* 1: 50.0 F, 30 % RH, 10 mph from 90 degrees, always */
+#ifndef ISS_DEBUG
+#define ISS_DEBUG 0   /* made-up weather: 0 none, 1 wind/rain/UV/solar, 2 fixed, 3 sweep (see above) */
 #endif
-#ifndef ISS_SWEEP
-#define ISS_SWEEP 0   /* 1: 30/50/70/90 F with 20/40/60/80 % RH and 5/10/15/20 mph, 5 minutes each, repeated */
+#if defined(ISS_SWEEP) || defined(ISS_FIXED_WEATHER)
+#error "ISS_SWEEP and ISS_FIXED_WEATHER are now ISS_DEBUG=3 and ISS_DEBUG=2"
+#endif
+#if ISS_DEBUG < 0 || ISS_DEBUG > 3
+#error "ISS_DEBUG is 0..3"
 #endif
 #if ISS_TX_ID < 1 || ISS_TX_ID > 8
 #error "ISS_TX_ID is 1..8"
@@ -158,13 +166,17 @@ static void logPump() {
 }
 
 // ---- the made-up weather -------------------------------------------------------
+#if ISS_DEBUG >= 1
 static int32_t triangle(uint32_t t, uint32_t period, int32_t lo, int32_t hi) {   // lo..hi..lo
 	const uint32_t p = t % period, half = period / 2;
 	const int32_t span = hi - lo;
 	return p < half ? lo + (int32_t)((int64_t)span * p / half) : hi - (int32_t)((int64_t)span * (p - half) / half);
 }
+#endif
+#if ISS_DEBUG == 3
 static constexpr uint32_t kSweepSteps = 4, kSweepSecs = 300;
 static inline uint32_t sweepStep(uint32_t s) { return (s / kSweepSecs) % kSweepSteps; }
+#endif
 // "-12.3" (rounded to tenths), or "--" for NAN: newlib-nano's printf has no %f.
 static const char* tenths(char* buf, float v) {
 	if (isnan(v)) return "--";
@@ -178,27 +190,32 @@ static const char* tenths(char* buf, float v) {
 // The board's HTS221, or NAN ("no sensor") without a reading.
 static float g_boardC = NAN, g_boardRh = NAN;
 
-static IssSensors synthetic(uint32_t s) {
+// What the packets carry at second s: the board's HTS221, and whatever
+// ISS_DEBUG makes up. At level 0 the rest is "no sensor".
+static IssSensors weather(uint32_t s) {
 	IssSensors x = issNoSensors();
+	x.tempF = isnan(g_boardC) ? NAN : g_boardC * 9.0f / 5.0f + 32.0f;
+	x.humidityPct = g_boardRh;
+	(void)s;
+#if ISS_DEBUG >= 1
 	x.anemometer = true;
 	x.windMph = (uint8_t)triangle(s, 600, 2, 18);
 	x.windDirDeg = (float)((s / 10u) % 360u);
-	x.tempF = isnan(g_boardC) ? NAN : g_boardC * 9.0f / 5.0f + 32.0f;
-	x.humidityPct = g_boardRh;
 	x.rainGauge = true;
 	x.rainTips = (uint8_t)((s / 180u) & 0x7F);                    // a tip every 3 minutes
 	x.rainSecs = 180.0f;
 	x.uvIndex = 3.2f;
 	x.solarWm2 = (float)triangle(s, 1200, 100, 800);
 	x.batteryLow = false;
-#if ISS_FIXED_WEATHER
+#endif
+#if ISS_DEBUG == 2
 	// fixed values, to read a console's scaling from what it shows
 	x.tempF = 50.0f;
 	x.humidityPct = 30.0f;
 	x.windMph = 10;
 	x.windDirDeg = 90.0f;
 #endif
-#if ISS_SWEEP
+#if ISS_DEBUG == 3
 	// steps of 5 minutes, to read a console's scaling at several points
 	static const int16_t kT[kSweepSteps] = { 300, 500, 700, 900 };   // tenths of a degree F
 	static const int16_t kH[kSweepSteps] = { 200, 400, 600, 800 };   // tenths of a percent
@@ -210,6 +227,13 @@ static IssSensors synthetic(uint32_t s) {
 #endif
 	return x;
 }
+
+static const char* const kDebugWeather[4] = {
+	" ISS_DEBUG 0 (only the HTS221; no wind, rain, UV or solar),",
+	" ISS_DEBUG 1 (made-up wind, rain, UV and solar),",
+	" ISS_DEBUG 2 (fixed weather: 50.0 F, 30 % RH, 10 mph from 90),",
+	" ISS_DEBUG 3 (sweep: 4 steps of 5 minutes),",
+};
 
 // ---- the board -----------------------------------------------------------------
 static void SystemClock_Config();
@@ -262,7 +286,7 @@ int main() {
 	static HTS221::hts221<L475I2CTransport> rh(rhParam, &hi2c2, (uint8_t)HTS221_I2C_ADDR);
 
 	logLine("\r\nl475_davis_iss: Davis VP2 ISS, transmitter ID %d, US band,%s %lu ticks/s from the %s\r\n",
-		ISS_TX_ID, ISS_SWEEP ? " sweep (4 steps of 5 minutes)," : ISS_FIXED_WEATHER ? " fixed weather (50.0 F, 30 % RH, 10 mph from 90)," : "", (unsigned long)clock.ticksPerSecond(), g_lse ? "LSE crystal" : "LSI (NO LSE: timing is off by up to a few %)");
+		ISS_TX_ID, kDebugWeather[ISS_DEBUG], (unsigned long)clock.ticksPerSecond(), g_lse ? "LSE crystal" : "LSI (NO LSE: timing is off by up to a few %)");
 
 	bool started = false, wasFailed = false, rhWasFailed = false, rhSeen = false;
 	uint32_t lastStats = 0, lastSent = 0;
@@ -297,7 +321,7 @@ int main() {
 			const spirit1_stats_t& st = radio.stats();
 			logLine("%lu radio: SPIRIT1 part 0x%02X version 0x%02X, at %lu Hz\r\n", (unsigned long)ms,
 				st.partNumber, st.version, (unsigned long)radio.frequency());
-			sender.setSensors(synthetic(ms / 1000u));
+			sender.setSensors(weather(ms / 1000u));
 			sender.begin(clock.now(), clock.ticksPerSecond());   // the first packet a second from now
 			started = true;
 		}
@@ -312,16 +336,16 @@ int main() {
 				logLine("%lu radio: back (faults %lu)\r\n", (unsigned long)ms, (unsigned long)st.faults);
 		}
 		if (started) {
-#if ISS_SWEEP
+#if ISS_DEBUG == 3
 			static uint32_t lastStep = 0xFFFFFFFFu;
 			if (sweepStep(ms / 1000u) != lastStep) {
 				lastStep = sweepStep(ms / 1000u);
-				const IssSensors x = synthetic(ms / 1000u);
+				const IssSensors x = weather(ms / 1000u);
 				logLine("%lu SWEEP step %lu of 4: sending %d.%d F, %d %% RH, %u mph for 5 minutes\r\n", (unsigned long)ms,
 					(unsigned long)(lastStep + 1), (int)x.tempF, (int)(x.tempF * 10.0f) % 10, (int)x.humidityPct, x.windMph);
 			}
 #endif
-			sender.setSensors(synthetic(ms / 1000u));
+			sender.setSensors(weather(ms / 1000u));
 			sender.poll(clock.now());
 		}
 		uint32_t firedMs;

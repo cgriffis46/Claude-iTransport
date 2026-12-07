@@ -17,7 +17,7 @@ set(IRADIO_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../iRadio CACHE PATH "The iRadio fold
 
 if(NOT TARGET iauth)
     add_library(iauth STATIC
-        src/AuthUser.cpp src/Pbkdf2.cpp src/UserTable.cpp src/PasswordCheck.cpp)
+        src/AuthUser.cpp src/Pbkdf2.cpp src/UserTable.cpp src/PasswordCheck.cpp src/UserStore.cpp)
     target_include_directories(iauth PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/inc ${IRADIO_DIR}/crypto/inc)
     target_compile_features(iauth PUBLIC cxx_std_14)
     set_target_properties(iauth PROPERTIES

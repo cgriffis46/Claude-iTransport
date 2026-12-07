@@ -284,13 +284,47 @@ static void testPasswordCheck() {
     // a stand-in user's zero hash can't be matched by anything
     CHECK(!runCheck(pc, t, "nobody", ""));
 
-    // the table changed while checking: refused
+    // the user's entry changed while checking: refused, and said so
     pc.begin(t, "op", "operator1");
     pc.step(t, 10);
     User newer = mk("op", Role::Operator, "newpassword", 1000);
     CHECK(t.replace(newer) == UserTable::Result::Ok);
     while (!pc.step(t, 100)) {}
-    CHECK(!pc.ok());
+    CHECK(!pc.ok() && pc.changed());
+    CHECK(!runCheck(pc, t, "op", "wrongpass1") && !pc.changed());    // a wrong password isn't "changed"
+    // removed while checking: refused
+    pc.begin(t, "op", "newpassword");
+    t.remove("op");
+    while (!pc.step(t, 100)) {}
+    CHECK(!pc.ok() && pc.changed());
+    t.add(newer);
+    // another user changed meanwhile: no matter
+    pc.begin(t, "op", "newpassword");
+    t.add(mk("zed", Role::Viewer, "zedpass12", 1000));
+    t.remove("zed");
+    while (!pc.step(t, 100)) {}
+    CHECK(pc.ok());
+    // a role changed meanwhile (same password): the new role
+    pc.begin(t, "op", "newpassword");
+    User promoted = newer;
+    promoted.role = Role::Admin;
+    t.replace(promoted);
+    while (!pc.step(t, 100)) {}
+    CHECK(pc.ok() && pc.role() == Role::Admin);
+    t.replace(newer);
+    // hash() and finish(): the hashing touches no table
+    pc.begin(t, "op", "newpassword");
+    uint32_t n = 0;
+    while (!pc.hash(100)) ++n;
+    CHECK(n > 0 && pc.state() == PasswordCheck::State::Working && pc.hash(100));
+    pc.finish(t);
+    CHECK(pc.ok() && pc.role() == Role::Operator);
+    pc.finish(t);                                    // again: nothing
+    CHECK(pc.ok());
+    PasswordCheck early;
+    early.begin(t, "op", "newpassword");
+    early.finish(t);                                 // before the hash is done: nothing
+    CHECK(early.state() == PasswordCheck::State::Working);
     CHECK(!runCheck(pc, t, "op", "operator1"));   // the old password is gone
     CHECK(runCheck(pc, t, "op", "newpassword"));
     pc.clear();

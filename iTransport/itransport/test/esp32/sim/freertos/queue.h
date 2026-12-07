@@ -8,6 +8,12 @@ inline QueueHandle_t xQueueCreate(UBaseType_t depth, UBaseType_t itemSize) {
     simRtos().queues.push_back(q);
     return q;
 }
+inline void vQueueDelete(QueueHandle_t q) {
+    std::vector<SimQueue*>& qs = simRtos().queues;
+    for (size_t i = 0; i < qs.size(); ++i)
+        if (qs[i] == q) { qs.erase(qs.begin() + static_cast<long>(i)); break; }
+    delete q;
+}
 inline BaseType_t xQueueSend(QueueHandle_t q, const void* item, TickType_t wait) {
     simRtos().sendWaits.push_back(wait);
     if (q->items.size() >= q->depth) return pdFALSE;

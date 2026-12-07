@@ -204,6 +204,16 @@ pull request, newest first.
   the RNG; unused before), and heap_4.c is compiled per firmware, since the
   AWS build's heap is bigger. ([#81](https://github.com/cgriffis46/Claude-iTransport/pull/81))
 
+#### Fixed
+- `EspIdfOneWireBus::begin()` (`hw/esp32`) made its job queue only after
+  starting the worker task. The worker (priority 10) ran before
+  `xTaskCreate()` returned, found no queue, and spun for ever, starving its
+  core: the ESP32-S3 bring-up with the DS18B20 stopped at `app_main()` in
+  QEMU. The queue is made first now, and given back if the task can't start.
+  `esp32_onewire_test` checks both; its FreeRTOS stand-in can run a hook
+  inside `xTaskCreate()`, as a higher priority task would run, and has
+  `vQueueDelete()`.
+
 ### 2026-12-06
 
 #### Fixed

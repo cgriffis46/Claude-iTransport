@@ -2394,9 +2394,9 @@ which records the commit in `SOURCE.txt`; fix bugs here, then sync.
 - The simulated ISS (`spirit1`, `l475_davis_iss`): run on the board
   (2026-12-06) and heard by a Vantage Vue console: wind, rain, temperature
   and humidity shown right; UV and solar not checked (a Vue has neither),
-  and (2026-12-07, the owner's first try) synced by the owner's Flipper Zero
-  Davis receiver project (outside these repositories; what it decoded not
-  reported here),
+  and (2026-12-07) synced by the owner's Flipper Zero Davis receiver
+  project (outside these repositories; its first test; what it decoded not
+  reported here), with the Vue console reading it the same day,
   nor a VP2 console, nor the Vue ISS's own packet sequence (supercap and
   solar panel voltages: we send the VP2's). Not checked: the SPSGRF crystal's error (20 ppm
   is 18 kHz), the SPIRIT1 datasheet (ST's library is the reference), the

@@ -5,8 +5,36 @@
 #include "iTransport.h"
 #include "xHmi.h"
 #include "xLogLines.h"
+#include "AuthUser.h"
+#include "PasswordCheck.h"
+#include "UserTable.h"
+#include "iUserStore.h"
 
 namespace idisplay {
+
+// Logins for xShell (iAuth's users, shared with the web server). Everything
+// is injected; the shell owns none of it.
+struct xShellAuth {
+    auth::UserTable* users = nullptr;        // the device's table, loaded by the owner
+    auth::iUserStore* store = nullptr;       // where changes are saved
+    // What loadUsers() said when the owner loaded the table. Only Missing
+    // (and an empty table) offers first-admin setup; the default is Failed,
+    // so a shell that wasn't told refuses every login.
+    auth::iUserStore::Load loaded = auth::iUserStore::Load::Failed;
+    uint8_t* scratch = nullptr;              // >= UserTable::kMaxBlob, for saving
+    size_t scratchCap = 0;
+    auth::RandomFn random = nullptr;         // salts for new passwords
+    void* randomCtx = nullptr;
+    uint32_t iterations = auth::kDefaultIterations;   // for new passwords
+    uint32_t stepIterations = 250;           // PBKDF2 iterations a poll()
+    uint32_t idleLogoutMs = 10u * 60u * 1000u;
+    auth::Lockout::Config lockout;           // 3 wrong, 30 s doubling to 15 min
+    // The table's lock, if another thread (the web server) uses it too;
+    // held around each look at the table, never across a poll().
+    void (*lock)(void* ctx) = nullptr;
+    void (*unlock)(void* ctx) = nullptr;
+    void* lockCtx = nullptr;
+};
 
 // A command line on a serial terminal, for maintenance: the HMI's tags
 // read and its editable fields set by typing, and the log.
@@ -43,7 +71,28 @@ namespace idisplay {
 // Output goes through a 512 byte ring and two 128 byte buffers in turn;
 // long listings are written a line at a time as room frees. What doesn't
 // fit (a line typed while a listing is going out) is dropped and counted.
-// RAM: about 1 KB.
+// RAM: about 2 KB on an M4 (1976 bytes, the logins' hashing state included).
+//
+// Logins (setAuth() before begin()): nothing works until a user logs in,
+// and what a user may do follows their role instead of the PINs:
+//
+//   viewer     help, tags, get, log, whoami, passwd, logout
+//   operator   + set on fields with no level or the operator's
+//   admin      + set on the engineer's fields; user list, user add <name>
+//              <role>, user del <name>, user passwd <name>
+//
+// With nothing stored (loaded Missing, a new device or one after a factory
+// reset), the shell asks for the first admin's name and password, typed
+// twice: there is no password in the firmware, and the serial cable is the
+// proof of presence. Passwords are echoed as stars, never kept (only
+// PBKDF2 hashes, iAuth's), and wiped from the line, the receive ring and
+// the shell's buffers as soon as they're used. The hashing runs
+// stepIterations a poll(), so the thread never stalls (typing waits in the
+// ring meanwhile). Three wrong passwords lock logins out (iAuth's Lockout);
+// idleLogoutMs without a line logs out. A user removed while logged in is
+// logged out at their next command; a role changed takes effect then.
+// pin and lock aren't used with logins. Every change to the table is saved
+// at once; if the store refuses, the table is loaded back from it.
 class xShell : public iTransportRxSink {
 public:
     static constexpr size_t kLine = 64;
@@ -54,6 +103,9 @@ public:
 
     xShell(iTransport& io, xHmi& hmi, const xLogLinesBase* log = nullptr, const char* name = nullptr)
         : io_(io), hmi_(hmi), log_(log), name_(name) {}
+
+    // Logins (see above). Call before begin(); a.users must not be null.
+    void setAuth(const xShellAuth& a);
 
     // Attaches to the transport and prints the greeting and a prompt.
     void begin();
@@ -70,11 +122,20 @@ public:
     uint32_t dropped() const { return dropped_; }
     uint32_t rxDropped() const { return rxDropped_.load(std::memory_order_relaxed); }
 
+    // With logins: who is logged in (nullptr: nobody) and as what.
+    const char* user() const { return loggedIn_ ? who_ : nullptr; }
+    auth::Role role() const { return loggedIn_ ? role_ : auth::Role::None; }
+    bool hashing() const { return work_ != Work::None; }
+
     // Runs one line as if typed (no echo). For tests.
     void execute(char* line, uint32_t nowMs);
 
 private:
-    enum class Listing : uint8_t { None, Help, Tags, Log };
+    enum class Listing : uint8_t { None, Help, Tags, Log, Users };
+    // With logins: what the next line answers, why, and what is running.
+    enum class Ask : uint8_t { Command, Name, Password, OldPassword, NewPassword, Again };
+    enum class Purpose : uint8_t { None, Login, Setup, ChangeOwn, Add, ChangeOther };
+    enum class Work : uint8_t { None, Checking, Making };
 
     void input(uint8_t b, uint32_t nowMs);
     void prompt();
@@ -92,6 +153,22 @@ private:
     void pin(const char* digits, uint32_t nowMs);
     void log(const char* n);
 
+    bool authOn() const { return auth_.users != nullptr; }
+    void answer(char* line, uint32_t nowMs);
+    void authCommand(char** word, uint8_t words, uint32_t nowMs);
+    bool refreshUser();
+    void rest();
+    void cancel();
+    void logout(const char* why);
+    void loggedInAs(const char* name, auth::Role role);
+    void stepWork(uint32_t nowMs);
+    void finishCheck(uint32_t nowMs);
+    void finishMake();
+    void startNewPassword(const char* name, auth::Role role, Purpose p);
+    bool userLine(uint16_t i, char* out, size_t cap);
+    void lockTable() const { if (auth_.lock) auth_.lock(auth_.lockCtx); }
+    void unlockTable() const { if (auth_.unlock) auth_.unlock(auth_.lockCtx); }
+
     iTransport& io_;
     xHmi& hmi_;
     const xLogLinesBase* log_;
@@ -101,7 +178,7 @@ private:
     std::atomic<uint16_t> rxHead_{0}, rxTail_{0};
     std::atomic<uint32_t> rxDropped_{0};
 
-    char line_[kLine + 1];
+    char line_[kLine + 1] = {};
     uint8_t lineLen_ = 0;
     bool lastCr_ = false;
     uint8_t esc_ = 0;               // 1 after ESC, 2 in a CSI sequence
@@ -121,6 +198,23 @@ private:
     uint8_t wrong_ = 0;
     bool lockout_ = false;
     uint32_t lockoutAt_ = 0;
+
+    xShellAuth auth_;
+    bool setup_ = false;            // no users stored: the first admin is asked for
+    bool broken_ = false;           // the store couldn't be read: no logins
+    bool loggedIn_ = false;
+    char who_[auth::kMaxName + 1] = {};
+    auth::Role role_ = auth::Role::None;
+    uint32_t gen_ = 0;              // the table's generation when who_ was last looked up
+    Ask ask_ = Ask::Command;
+    Purpose purpose_ = Purpose::None;
+    Work work_ = Work::None;
+    char target_[auth::kMaxName + 1] = {};      // the user being logged in, made or changed
+    auth::Role targetRole_ = auth::Role::None;
+    char pw_[kLine + 1] = {};       // a new password's first typing, until the second
+    auth::Lockout authLock_;
+    auth::PasswordCheck check_;
+    auth::UserMaker maker_;
 };
 
 } // namespace idisplay

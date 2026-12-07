@@ -3,6 +3,7 @@
  * on SPI3) up one step at a time, saying on the log what each step found
  * and, when one fails, what to look at:
  *
+ *   0. the QSPI flash (the MX25R6435F) and LittleFS on it (flash.cpp);
  *   1. the module: RSTN, the prompt, its firmware (I?) and MAC (Z5);
  *   2. joining the network (C1..C4, C0), the address the module's DHCP got;
  *   3. a DNS lookup (D0). The module gives no time (no SNTP command is
@@ -21,6 +22,7 @@
 #include "board.h"
 #include "config.h"
 #include "log.h"
+#include "flash.h"
 #include "services.h"
 #if BRINGUP_AWS
 #include "aws.h"
@@ -189,6 +191,7 @@ void wifiStart() {
 void statsLine(uint32_t upMs) {
 	log_printf("[stats] up %lu s, heap free %u (lowest %u)", static_cast<unsigned long>(upMs / 1000),
 	           static_cast<unsigned>(xPortGetFreeHeapSize()), static_cast<unsigned>(xPortGetMinimumEverFreeHeapSize()));
+	flash_stats();
 	if (g_chip == nullptr || g_wifi == nullptr) return;
 	const eswifi::Stats s = g_chip->stats();
 	char ip[16];
@@ -209,10 +212,11 @@ void statsLine(uint32_t upMs) {
 
 void bringupThread(void *) {
 	log_printf("%s", "");
-	log_printf("=== iNetTransport bring-up: B-L475E-IOT01A Wi-Fi (ISM43362)%s ===", BRINGUP_AWS ? " + AWS IoT" : "");
+	log_printf("=== iNetTransport bring-up: B-L475E-IOT01A QSPI flash + Wi-Fi (ISM43362)%s ===", BRINGUP_AWS ? " + AWS IoT" : "");
 	log_printf("SYSCLK %lu MHz, LSE %s, reset cause: %s", static_cast<unsigned long>(HAL_RCC_GetSysClockFreq() / 1000000),
 	           board_lse_ok() ? "running (MSI trimmed)" : "not running (MSI untrimmed)", board_reset_cause());
 
+	flash_start();
 	wifiStart();
 
 	// Heartbeat on LED2, statistics every STATS_PERIOD_MS.
@@ -244,7 +248,7 @@ extern "C" void HAL_GPIO_EXTI_Callback(uint16_t pin) {
 void bringup_start() {
 	osThreadAttr_t a = {};
 	a.name = "bringup";
-	a.stack_size = 2048;
+	a.stack_size = 3072;   // LittleFS's calls run on it too
 	a.priority = osPriorityNormal;
 	osThreadNew(bringupThread, nullptr, &a);
 }

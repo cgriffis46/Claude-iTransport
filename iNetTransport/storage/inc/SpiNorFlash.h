@@ -2,6 +2,7 @@
 #include <cstddef>
 #include <cstdint>
 #include "iBlockTransport.h"
+#include "iNorFlash.h"
 
 // A serial NOR flash chip on SPI (Winbond W25Q, Macronix MX25L, GigaDevice
 // GD25Q, ISSI IS25LP, Microchip SST26, and others that follow the common
@@ -37,10 +38,9 @@
 // (20 us): the wake waits at least 1 ms by Config::now (20 yields without
 // it), and begin() reads the JEDEC ID a second time, after another wake,
 // if the first read finds no chip.
-class SpiNorFlash {
+class SpiNorFlash : public iNorFlash {
 public:
     static constexpr uint32_t kPageBytes = 256;
-    static constexpr uint32_t kSectorBytes = 4096;
 
     typedef void (*YieldFn)(void* ctx);
     typedef uint32_t (*ClockFn)(void* ctx);
@@ -62,15 +62,15 @@ public:
 
     bool begin();
 
-    uint32_t size() const { return size_; }        // bytes; 0 before begin()
+    uint32_t size() const override { return size_; }   // bytes; 0 before begin()
     uint32_t jedecId() const { return jedec_; }    // manufacturer, type, capacity
     Error    error() const { return error_; }
 
-    bool read(uint32_t addr, void* buf, size_t len);
-    bool program(uint32_t addr, const void* data, size_t len);   // only clears bits: erase first
-    bool erase(uint32_t addr);                                   // the 4 KB sector holding addr
+    bool read(uint32_t addr, void* buf, size_t len) override;
+    bool program(uint32_t addr, const void* data, size_t len) override;   // only clears bits: erase first
+    bool erase(uint32_t addr) override;                                   // the 4 KB sector holding addr
 
-    bool powerDown();                     // deep power-down, after any program or erase
+    bool powerDown() override;                     // deep power-down, after any program or erase
     bool asleep() const { return asleep_; }
 
 private:

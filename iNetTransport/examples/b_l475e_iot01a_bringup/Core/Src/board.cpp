@@ -12,8 +12,10 @@
 SPI_HandleTypeDef  hspi3;
 UART_HandleTypeDef huart1;
 RNG_HandleTypeDef  hrng;
+QSPI_HandleTypeDef hqspi;
 
 static int s_lseOk = 0;
+static int s_qspiOk = 0;
 static uint32_t s_resetFlags = 0;
 
 // Interrupts that call FreeRTOS: numerically at or above
@@ -202,10 +204,30 @@ static void uart1_init(void) {
 	if (HAL_UART_Init(&huart1) != HAL_OK) Error_Handler();
 }
 
+// The MX25R6435F, as ST's BSP_QSPI_Init() sets the peripheral up before the
+// flash is configured: 80 MHz / 3 = 26.7 MHz (the chip's limit outside its
+// high-performance mode is 33 MHz: ST's comment), FIFO threshold 4, sampled
+// half a cycle late, 8 MB, CS high a cycle between commands, mode 0.
+// QspiNorFlash moves it to 40 MHz (Stm32QspiBus's fast prescaler) once the
+// chip is in high-performance mode. A failure is logged later, not fatal.
+static void qspi_init(void) {
+	hqspi.Instance = QUADSPI;
+	hqspi.Init.ClockPrescaler = 2;
+	hqspi.Init.FifoThreshold = 4;
+	hqspi.Init.SampleShifting = QSPI_SAMPLE_SHIFTING_HALFCYCLE;
+	hqspi.Init.FlashSize = 23 - 1;   // POSITION_VAL(8 MB) - 1
+	hqspi.Init.ChipSelectHighTime = QSPI_CS_HIGH_TIME_1_CYCLE;
+	hqspi.Init.ClockMode = QSPI_CLOCK_MODE_0;
+	s_qspiOk = HAL_QSPI_Init(&hqspi) == HAL_OK;
+}
+
+int board_qspi_ok(void) { return s_qspiOk; }
+
 void board_init(void) {
 	gpio_init();
 	spi3_init();
 	uart1_init();
+	qspi_init();
 }
 
 // The true random number generator, for mbedTLS's entropy
@@ -262,7 +284,26 @@ extern "C" void HAL_UART_MspInit(UART_HandleTypeDef *h) {
 	HAL_GPIO_Init(GPIOB, &g);
 }
 
+extern "C" void HAL_QSPI_MspInit(QSPI_HandleTypeDef *h) {
+	if (h->Instance != QUADSPI) return;
+	// Only from the handle's RESET state: not again when Stm32QspiBus
+	// re-initialises it for a clock change.
+	__HAL_RCC_QSPI_CLK_ENABLE();
+	__HAL_RCC_QSPI_FORCE_RESET();
+	__HAL_RCC_QSPI_RELEASE_RESET();
+	GPIO_InitTypeDef g = {};
+	g.Mode = GPIO_MODE_AF_PP;
+	g.Pull = GPIO_NOPULL;
+	g.Speed = GPIO_SPEED_FREQ_VERY_HIGH;
+	g.Alternate = GPIO_AF10_QUADSPI;
+	g.Pin = GPIO_PIN_10 | GPIO_PIN_11 | GPIO_PIN_12 | GPIO_PIN_13 | GPIO_PIN_14 | GPIO_PIN_15;
+	HAL_GPIO_Init(GPIOE, &g);
+	HAL_NVIC_SetPriority(QUADSPI_IRQn, kIrqPriority, 0);
+	HAL_NVIC_EnableIRQ(QUADSPI_IRQn);
+}
+
 // ---- interrupt handlers ----
 
 extern "C" void SPI3_IRQHandler(void) { HAL_SPI_IRQHandler(&hspi3); }
+extern "C" void QUADSPI_IRQHandler(void) { HAL_QSPI_IRQHandler(&hqspi); }
 extern "C" void EXTI1_IRQHandler(void) { HAL_GPIO_EXTI_IRQHandler(WIFI_READY_Pin); }

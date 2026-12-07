@@ -75,6 +75,9 @@ iRadio/                  radios: the Davis ISS receiver on an RFM69 or an
                          B-L475E-IOT01A's SPSGRF), with its firmware
 iCan/                    CAN: the iCan interface, the MCP2515 over SPI and
                          an STM32's own bxCAN through ST's HAL
+iAuth/                   users and passwords shared by the terminal and the
+                         web server: PBKDF2 a step at a time, the user table
+                         and its stored blob, logins, lockout
 iWeather/                a weather station's own logic: rain/ (the tipping-
                          bucket gauge: debounce, rate, a monthly tip log on
                          LittleFS, MeshCore reports, the gateway's totals); wind/
@@ -1210,6 +1213,29 @@ GNSS receivers on a UART (`iTransport`): `nmea/` holds what they share,
   for the master, a vane and 2 and 10 minute means. From a claude.ai session
   (`isensor_wind`) moved here; Claude-WX keeps the mechanics.
 
+### iAuth
+The owner's choices (2026-12-07): a terminal login with no password in the
+firmware (a new device, or one after a factory reset, asks at the serial
+terminal for its first admin: the cable is the proof of presence), one user
+table for the terminal and the web server, the B-L475E-IOT01A first, then
+Wi-Fi set up from a screen in PuTTY (typed or picked from a scan) and by
+shell commands. Phases: 1 this module; 2 `xShell`'s login; 3 `WebAuth` on
+the same table; 4 the L475's store on LittleFS, the Wi-Fi screen and an
+ISM43362 scan.
+- Platform-free, `iauth` (static), SHA-256 from iRadio's `crypto/inc`
+  (`IRADIO_DIR`). `auth::Role` has WebRole's values; `auth::User` WebUser's
+  fields with the name held (32 bytes), so `tools/web_user.py`'s hashes fit.
+- `Pbkdf2` (one block, pads hashed once: two SHA-256 blocks an iteration;
+  20000 iterations about 1.6 s on an 80 MHz M4 by estimate, not measured),
+  `UserTable` (16 users; names 1..31 printable ASCII without space, quote or
+  backslash; passwords 8..63 printable ASCII; the last admin can't go; blob
+  "AUTH" v1, LE, 85 bytes a user, SHA-256's first 8 bytes as a check, all or
+  nothing, a table without an admin refused), `makeUser()`/`UserMaker`,
+  `PasswordCheck` (unknown names against a stand-in at 20000 iterations;
+  `generation()` must not move), `Lockout` (3, 30 s doubling to 15 min, wraps),
+  `iUserStore` (Missing is the only "no users"; Failed must not be).
+- `auth_test` (152). 5.0 KB code (M4F, gnu++14 -Os). Nothing uses it yet.
+
 ### PLCTransport: its own repository now
 The PLC tag database (`PlcTagRegistry`), the CIP tag codec and TCP
 server, and the tags as JSON for the web server (`PlcTagWebApi`, writes
@@ -1996,6 +2022,7 @@ cmake -S iRadio -B build -DSENSOR_FW_HARDWARE=HOST \
       -DITRANSPORT_BUILD_WIRINGPI=OFF -DSENSOR_FW_BUILD_TESTS=ON   # davis, rfm95, sx126x, aes_cmac, lorawan, meshcore tests
 cmake -S iCan -B build -DSENSOR_FW_HARDWARE=HOST \
       -DITRANSPORT_BUILD_WIRINGPI=OFF -DSENSOR_FW_BUILD_TESTS=ON   # mcp2515_test (+ mcp2515_ref_test, bxcan_test, bxcan_defs_test with their dirs)
+cmake -S iAuth -B build -DSENSOR_FW_BUILD_TESTS=ON                 # auth_test
 cmake -S iWeather -B build -DSENSOR_FW_BUILD_TESTS=ON \
       [-DLITTLEFS_DIR=<littlefs v2.9.3>]                          # rain and wind tests (wind uses itransport's headers)
 ```

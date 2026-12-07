@@ -13,6 +13,7 @@ MbedTlsServer::MbedTlsServer(const Config& cfg) : cfg_(cfg) {
     mbedtls_entropy_init(&entropy_);
     mbedtls_ctr_drbg_init(&drbg_);
     mbedtls_x509_crt_init(&cert_);
+    mbedtls_x509_crt_init(&clientCa_);
     mbedtls_pk_init(&key_);
     mbedtls_ssl_config_init(&conf_);
     mbedtls_ssl_ticket_init(&ticket_);
@@ -27,6 +28,7 @@ MbedTlsServer::~MbedTlsServer() {
     mbedtls_ssl_ticket_free(&ticket_);
     mbedtls_ssl_config_free(&conf_);
     mbedtls_pk_free(&key_);
+    mbedtls_x509_crt_free(&clientCa_);
     mbedtls_x509_crt_free(&cert_);
     mbedtls_ctr_drbg_free(&drbg_);
     mbedtls_entropy_free(&entropy_);
@@ -54,6 +56,16 @@ bool MbedTlsServer::begin() {
     mbedtls_ssl_conf_min_tls_version(&conf_, MBEDTLS_SSL_VERSION_TLS1_2);
     mbedtls_ssl_conf_max_tls_version(&conf_, MBEDTLS_SSL_VERSION_TLS1_2);
     if ((error_ = mbedtls_ssl_conf_own_cert(&conf_, &cert_, &key_)) != 0) return false;
+    if (cfg_.clientCaPem != nullptr) {
+        if ((error_ = mbedtls_x509_crt_parse(&clientCa_, reinterpret_cast<const unsigned char*>(cfg_.clientCaPem),
+                                             std::strlen(cfg_.clientCaPem) + 1)) != 0) {
+            return false;
+        }
+        mbedtls_ssl_conf_ca_chain(&conf_, &clientCa_, nullptr);
+        mbedtls_ssl_conf_authmode(&conf_, MBEDTLS_SSL_VERIFY_REQUIRED);
+    } else {
+        mbedtls_ssl_conf_authmode(&conf_, MBEDTLS_SSL_VERIFY_NONE);
+    }
     // The ticket code draws random numbers itself, and only ever runs
     // inside ticketWrite()/ticketParse(), with the lock already held: it
     // gets the generator directly. (rngLocked would take the lock again.)

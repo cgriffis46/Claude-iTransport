@@ -7,6 +7,66 @@ pull request, newest first.
 
 ## Unreleased
 
+### 2026-12-07
+
+#### Added
+- `MbedTlsClient` (`iNetTransport/tls`): a TLS 1.2 client connection on mbedTLS
+  3.6, an `iTlsSession`, as AWS IoT Core asks for it on port 8883: the server
+  checked against the given authorities and name (SNI sent), an optional
+  client certificate (RSA or EC P-256 key), optional ALPN. `begin()` refuses
+  no authority, no name, or a certificate without its key. `error()`,
+  `verifyFlags()` and `alpn()` say how the last handshake went. A
+  connection's buffers come from mbedTLS's calloc only while it is open.
+  `MbedTlsClient_test` (14 checks) runs it against OpenSSL's `s_server` with
+  AWS-shaped certificates (an RSA root, an intermediate, an RSA server
+  certificate; EC and RSA client keys; ALPN `x-amzn-mqtt-ca`) and the
+  refusals: an untrusted server, another name, the wrong root, no client
+  certificate or one from an unknown authority. It also counts mbedTLS's heap:
+  a connection peaks at about 31 KB on a 64-bit PC, and once the key's first
+  two uses have made its own values (RSA blinding, 1.8 KB), a connection gives
+  back all it took. The test certificates are made by
+  `tls/test/make_tls_client_certs.sh` (`TlsClientCerts.h`, test only). ([#81](https://github.com/cgriffis46/Claude-iTransport/pull/81))
+- TLS in `xMqttClient`: `Config::tls` (an `iTlsSession`, not owned),
+  `tlsHandshakeMs`, `tlsRecordMs`, `Stats::tlsFailures`. Each connection starts
+  with a handshake (made before the session is shared, so publishers aren't
+  held up by it); a failed one is retried with the backoff. A TLS session
+  can't be read and written at once, so the MQTT thread waits for bytes with
+  the new `xClient::waitReadable()` and reads them under the session's mutex.
+  `xMqttTls_test` (56 checks): xMqttClient over MbedTlsClient through the
+  simulated W5500 to an `MbedTlsServer` asking for client certificates in
+  front of `SimMqttBroker`: connect, subscribe, QoS 0/1 both ways, a 900 byte
+  message, 200 publishes from another thread while 60 messages come in (also
+  clean under ThreadSanitizer), reconnects with a new handshake, and nothing
+  reaching the broker after any refusal. ([#81](https://github.com/cgriffis46/Claude-iTransport/pull/81))
+- `MbedTlsServer::Config::clientCaPem`: mutual TLS, every client must present
+  a certificate from these authorities. ([#81](https://github.com/cgriffis46/Claude-iTransport/pull/81))
+- `iTlsSession::pending()`: decrypted bytes waiting for `read()`. ([#81](https://github.com/cgriffis46/Claude-iTransport/pull/81))
+- The B-L475E-IOT01A AWS build (`iNetTransport/examples/b_l475e_iot01a_bringup`,
+  `b_l475e_iot01a_aws`, with `-DMBEDTLS_DIR`): the Wi-Fi bring-up's steps, then
+  AWS IoT Core on MQTT over mutual TLS (`Core/Src/aws.cpp`): the status
+  published to `dt/<thing>/status` every 30 s (QoS 1), `cmd/<thing>/#` logged,
+  why a handshake failed in words. The thing in a git-ignored
+  `Core/Inc/aws_secrets.h`; Amazon Root CA 1 and 3 in `aws_root_ca.h` (from
+  Ubuntu's ca-certificates; amazontrust.com wasn't reachable). Entropy from the
+  L475's RNG (`board_rng_init()`, 40 MHz from the PLL's Q output). mbedTLS's
+  heap is FreeRTOS's, and an allocation that can't fit is refused before the
+  malloc-failed hook can stop the board. The README walks through the AWS
+  console (thing, certificate, policy, endpoint). Built with xPack GCC 14
+  against ST's L4 HAL, FreeRTOS 10.3.1 and mbedTLS 3.6.2: 138 KB flash, 90.9
+  KB RAM (76 KB heap), no warnings. Not run on the board or against AWS.
+  X-CUBE-AWS v3.0.0 wasn't used: it is for the B-U585I-IOT02A only. ([#81](https://github.com/cgriffis46/Claude-iTransport/pull/81))
+
+#### Changed
+- `tls/config/inet_mbedtls_config.h`: the client side (`MBEDTLS_SSL_CLI_C`),
+  ECDHE with RSA certificates (`MBEDTLS_RSA_C`, PKCS#1 v1.5 and v2.1, the
+  ECDHE-RSA AES-GCM and ChaCha20 suites) and ALPN, for AWS IoT Core's RSA
+  endpoints. Still TLS 1.2 only; no certificate dates checked without a clock. ([#81](https://github.com/cgriffis46/Claude-iTransport/pull/81))
+- `xMqttClient` makes the TCP connection without holding the session's mutex
+  (nobody else uses the connection until it is up). ([#81](https://github.com/cgriffis46/Claude-iTransport/pull/81))
+- The B-L475E-IOT01A bring-up: the PLL's Q output divides by 4 (40 MHz, for
+  the RNG; unused before), and heap_4.c is compiled per firmware, since the
+  AWS build's heap is bigger. ([#81](https://github.com/cgriffis46/Claude-iTransport/pull/81))
+
 ### 2026-12-06
 
 #### Fixed

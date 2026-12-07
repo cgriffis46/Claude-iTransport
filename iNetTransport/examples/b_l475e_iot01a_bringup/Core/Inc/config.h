@@ -37,6 +37,42 @@
 #define WIFI_ECHO_CLIENTS 3
 #endif
 
+/* The AWS build (CMake builds it as b_l475e_iot01a_aws when MBEDTLS_DIR is
+ * given): after DNS, AWS IoT Core over MQTT on mutual TLS instead of the echo
+ * service. The thing: -DAWS_ENDPOINT/... or Core/Inc/aws_secrets.h
+ * (git-ignored; copy aws_secrets.h.example). */
+#ifndef BRINGUP_AWS
+#define BRINGUP_AWS 0
+#endif
+#if BRINGUP_AWS
+#if !defined(AWS_ENDPOINT) && defined(__has_include)
+#if __has_include("aws_secrets.h")
+#include "aws_secrets.h"
+#endif
+#endif
+#ifndef AWS_ENDPOINT
+#define AWS_ENDPOINT "your-endpoint-ats.iot.us-east-1.amazonaws.com"
+#define AWS_NO_THING 1
+#endif
+#ifndef AWS_THING_NAME
+#define AWS_THING_NAME "your-thing"
+#endif
+#ifndef AWS_DEVICE_CERT
+#define AWS_DEVICE_CERT ""
+#endif
+#ifndef AWS_DEVICE_KEY
+#define AWS_DEVICE_KEY ""
+#endif
+/* How often the status is published, ms. */
+#ifndef AWS_PUBLISH_MS
+#define AWS_PUBLISH_MS 30000
+#endif
+/* The MQTT thread's stack, bytes: the TLS handshake (RSA, ECC) runs on it. */
+#ifndef AWS_MQTT_STACK
+#define AWS_MQTT_STACK 6144
+#endif
+#endif
+
 /* How often the statistics line is logged, ms. */
 #ifndef STATS_PERIOD_MS
 #define STATS_PERIOD_MS 10000

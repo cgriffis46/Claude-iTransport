@@ -64,17 +64,15 @@ void xMqttClient::run() {
             if (!net_.waitAddress(500)) continue;
             IpAddress ip;
             if (!net_.resolve(cfg_.host, ip, 5000)) { backoff(); continue; }
-            bool up = false;
+            // tcpUp_ is false, so no other thread touches the connection
+            // while it is made (a handshake takes seconds on an MCU).
+            if (!connectTransport(ip)) { backoff(); continue; }
             if (lock(xNetInterface::kForever)) {
-                up = client_.connect(ip, cfg_.port, cfg_.connectTimeoutMs);
-                if (up) {
-                    tcpUp_ = true;
-                    core_->start(cfg_.session, nowMs());
-                    flushLocked();
-                }
+                tcpUp_ = true;
+                core_->start(cfg_.session, nowMs());
+                flushLocked();
                 unlock();
             }
-            if (!up) { backoff(); continue; }
         }
 
         // Sleep in read() until the broker sends something or a timer is due.
@@ -84,10 +82,18 @@ void xMqttClient::run() {
             if (w < wait) wait = w;
             unlock();
         }
-        const int32_t n = client_.read(readBuf_, sizeof readBuf_, wait);
+        int32_t n = 0;
+        bool readable = true;
+        if (cfg_.tls == nullptr) {
+            n = client_.read(readBuf_, sizeof readBuf_, wait);
+        } else if (cfg_.tls->pending() == 0) {
+            // pending() is only changed by this thread's reads.
+            readable = client_.waitReadable(wait);
+        }
 
         bool lost = false;
         if (lock(xNetInterface::kForever)) {
+            if (cfg_.tls != nullptr && readable && tcpUp_) n = readLocked(readBuf_, sizeof readBuf_, cfg_.tlsRecordMs);
             if (n > 0) core_->receive(readBuf_, static_cast<size_t>(n), nowMs());
             if (n < 0) {
                 core_->connectionLost();   // the broker closed it
@@ -107,6 +113,7 @@ void xMqttClient::run() {
         if (tcpUp_) {
             core_->disconnect();
             flushLocked();
+            if (cfg_.tls != nullptr) cfg_.tls->close();   // close_notify
             client_.flush(1000);
             core_->connectionLost();
             closeLocked();
@@ -126,12 +133,32 @@ void xMqttClient::backoff() {
     backoffMs_ = backoffMs_ * 2 > cfg_.reconnectMaxMs ? cfg_.reconnectMaxMs : backoffMs_ * 2;
 }
 
+// TCP, then (with Config::tls) the handshake. Without the session's mutex:
+// called only while tcpUp_ is false.
+bool xMqttClient::connectTransport(const IpAddress& ip) {
+    if (!client_.connect(ip, cfg_.port, cfg_.connectTimeoutMs)) return false;
+    if (cfg_.tls != nullptr && !cfg_.tls->handshake(io_, cfg_.tlsHandshakeMs)) {
+        stTlsFailures_.fetch_add(1, std::memory_order_relaxed);
+        client_.stop(1000);
+        return false;
+    }
+    return true;
+}
+
+int32_t xMqttClient::readLocked(uint8_t* buf, size_t len, uint32_t timeoutMs) {
+    return cfg_.tls != nullptr ? cfg_.tls->read(buf, len, timeoutMs) : client_.read(buf, len, timeoutMs);
+}
+
+int32_t xMqttClient::writeLocked(const uint8_t* buf, size_t len, uint32_t timeoutMs) {
+    return cfg_.tls != nullptr ? cfg_.tls->write(buf, len, timeoutMs) : client_.write(buf, len, timeoutMs);
+}
+
 void xMqttClient::flushLocked() {
     while (tcpUp_) {
         size_t n = 0;
         const uint8_t* out = core_->output(n);
         if (n == 0) return;
-        const int32_t w = client_.write(out, n, 5000);
+        const int32_t w = writeLocked(out, n, 5000);
         if (w <= 0) {
             // Closed, or stalled for 5 s. The MQTT thread closes the
             // socket (it may be in read() on it): it sees Disconnected
@@ -146,6 +173,7 @@ void xMqttClient::flushLocked() {
 void xMqttClient::closeLocked() {
     if (!tcpUp_) return;
     tcpUp_ = false;
+    if (cfg_.tls != nullptr) cfg_.tls->close();   // close_notify if it can, and the record buffers freed
     client_.stop(1000);
     xEventGroupClearBits(events_, kConnected);
     stDisconnects_.fetch_add(1, std::memory_order_relaxed);
@@ -333,5 +361,6 @@ xMqttClient::Stats xMqttClient::stats() const {
     s.published = stPublished_.load(std::memory_order_relaxed);
     s.received = stReceived_.load(std::memory_order_relaxed);
     s.dropped = stDropped_.load(std::memory_order_relaxed);
+    s.tlsFailures = stTlsFailures_.load(std::memory_order_relaxed);
     return s;
 }

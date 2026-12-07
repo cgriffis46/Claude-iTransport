@@ -36,7 +36,7 @@ pull request, newest first.
     LittleFS on the simulated MX25R6435F and real sockets, with curl, and
     checks that every tag the JSON reads is in `bringup.cpp`'s table.
     10 deliberate breaks were caught.
-  - Not run on the board.
+  - Not run on the board. ([#83](https://github.com/cgriffis46/Claude-iTransport/pull/83))
 - `QspiNorFlash` (`iNetTransport/storage`): a NOR flash on a quad SPI
   controller, for the B-L475E-IOT01A's Macronix MX25R6435F (8 MB). It is
   platform-free, on the new `iQspiBus` (command, read, write, and the

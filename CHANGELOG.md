@@ -25,15 +25,15 @@ pull request, newest first.
   Every wait has a timeout and yields through `Config::yield`. A chip still
   busy when a write enable arrives is let finish first. Commands and values
   come from ST's BSP (`stm32l475e_iot01_qspi.c`, `mx25r6435f.h`); Macronix's
-  datasheet wasn't read.
+  datasheet wasn't read. ([#82](https://github.com/cgriffis46/Claude-iTransport/pull/82))
 - `iNorFlash` (`iNetTransport/storage`): what LittleFS needs of a NOR flash.
-  `SpiNorFlash` and `QspiNorFlash` both implement it.
+  `SpiNorFlash` and `QspiNorFlash` both implement it. ([#82](https://github.com/cgriffis46/Claude-iTransport/pull/82))
 - `Stm32QspiBus` (`iNetTransport/hw/stm32`): `iQspiBus` on ST's HAL QSPI
   driver with its `_IT` calls, and `Stm32QspiItCallbacks.cpp`, the HAL's weak
   callbacks (compile it into the application). A failed or timed-out
   operation is aborted, and the handle is initialised again if the HAL left
   it in its error state. The clock is changed by `HAL_QSPI_Init` with the
-  other prescaler.
+  other prescaler. ([#82](https://github.com/cgriffis46/Claude-iTransport/pull/82))
 - `QspiNorFlash_test` (59 checks, with `LITTLEFS_DIR`) on `test/sim/SimQspiNor.h`,
   a simulated MX25R6435F. The simulator models:
   - status, configuration and security registers; QE and the
@@ -42,7 +42,7 @@ pull request, newest first.
   - faults: absent, stuck busy, P_FAIL/E_FAIL, and a power cut mid-program.
   The test checks start-up from many chip states, and LittleFS on it with a
   power cut at each of 23 points (the file is always old or new, never
-  corrupt).
+  corrupt). ([#82](https://github.com/cgriffis46/Claude-iTransport/pull/82))
 - `QspiNorFlash_hal_test` (with `STM32L4_HAL_DIR`; x86-64 Linux, no
   sanitizers): `Stm32QspiBus`, `QspiNorFlash` and LittleFS run on ST's real
   `stm32l4xx_hal_qspi.c` over a simulated QUADSPI peripheral
@@ -52,7 +52,7 @@ pull request, newest first.
   L475's extra bytes after a read, which ST's HAL clears with an abort. Its
   register rules are general knowledge of RM0351, not checked against it.
   `stm32l475xx.h`'s QUADSPI definitions are copied verbatim (Apache-2.0).
-  Across the two tests, 20 deliberate breaks were caught.
+  Across the two tests, 20 deliberate breaks were caught. ([#82](https://github.com/cgriffis46/Claude-iTransport/pull/82))
 - The B-L475E-IOT01A bring-up (`examples/b_l475e_iot01a_bringup`) starts with
   the QSPI flash (`Core/Src/flash.cpp`):
   - QUADSPI set up as ST's BSP does (PE10..PE15, AF10, 26.7 MHz, then
@@ -66,7 +66,7 @@ pull request, newest first.
   with no new warnings:
   - with LittleFS: 65 KB flash, 60.3 KB RAM;
   - without it: 44 KB flash, 59.1 KB RAM.
-  Not run on the board.
+  Not run on the board. ([#82](https://github.com/cgriffis46/Claude-iTransport/pull/82))
 - `MbedTlsClient` (`iNetTransport/tls`): a TLS 1.2 client connection on mbedTLS
   3.6, an `iTlsSession`, as AWS IoT Core asks for it on port 8883: the server
   checked against the given authorities and name (SNI sent), an optional
@@ -116,7 +116,7 @@ pull request, newest first.
 #### Changed
 - `LittleFsNor` takes any `iNorFlash` (was `SpiNorFlash`), so it runs on the
   QSPI flash too. It no longer includes `SpiNorFlash.h`, so code that uses
-  `SpiNorFlash` includes it itself (iWeather's `rain_log_test` does now).
+  `SpiNorFlash` includes it itself (iWeather's `rain_log_test` does now). ([#82](https://github.com/cgriffis46/Claude-iTransport/pull/82))
 - `tls/config/inet_mbedtls_config.h`: the client side (`MBEDTLS_SSL_CLI_C`),
   ECDHE with RSA certificates (`MBEDTLS_RSA_C`, PKCS#1 v1.5 and v2.1, the
   ECDHE-RSA AES-GCM and ChaCha20 suites) and ALPN, for AWS IoT Core's RSA

@@ -10,6 +10,18 @@ pull request, newest first.
 ### 2026-12-07
 
 #### Added
+- Wi-Fi on the serial terminal: `xShell::setWifi(iWifiSetup*)` (iDisplay's
+  `terminal/inc/iWifiSetup.h`: a non-blocking scan, save, forget and status,
+  implemented by the application) adds admin-only `wifi` commands (status,
+  `scan`, `join <n>` from the scan, `join` with a typed SSID, `forget`) and
+  `wifi setup`, a full screen in the terminal: the scan's networks picked
+  with Up/Down and Enter, `t` to type an SSID, `r` to scan again, `f` to
+  forget, Esc or Ctrl-C back to the prompt. Passwords are echoed as stars,
+  checked by WPA2's rule (8..63 printable or 64 hex digits; empty for an
+  open network), handed to the setup and wiped from the shell. The screen
+  redraws on each key and when the status changes; idle logout closes it.
+  `shell_auth_test` (now 139 checks, ASan/UBSan clean), 13 deliberate
+  breaks caught. Not run in PuTTY.
 - A Wi-Fi scan for the B-L475E-IOT01A's ISM43362: `iWifiDevice::scan()`
   (`WifiNetwork`: SSID, BSSID, RSSI, channel, `WifiSecurity`) answered
   through `iNetDeviceHost::scanned()`, and `xWifi::scan(out, max,

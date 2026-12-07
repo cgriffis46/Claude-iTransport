@@ -9,6 +9,7 @@
 #include "PasswordCheck.h"
 #include "UserTable.h"
 #include "iUserStore.h"
+#include "iWifiSetup.h"
 
 namespace idisplay {
 
@@ -93,6 +94,28 @@ struct xShellAuth {
 // logged out at their next command; a role changed takes effect then.
 // pin and lock aren't used with logins. Every change to the table is saved
 // at once; if the store refuses, the table is loaded back from it.
+//
+// Wi-Fi (setWifi(), with logins; admin only):
+//
+//   wifi                 the stored network and the link
+//   wifi scan            the networks in range, numbered, strongest first
+//   wifi join <n>        the n-th of the last scan; its password asked for
+//   wifi join            an SSID typed (spaces allowed), then its password
+//   wifi forget          the stored network removed, the link left
+//   wifi setup           a full screen: the scan's networks picked with
+//                        Up/Down and Enter, r scans again, t types an SSID,
+//                        f forgets, Esc (or Ctrl-C) back to the prompt
+//
+// The password is echoed as stars, checked by WPA2's rule (8..63
+// printable, or 64 hex digits; empty for an open network), handed to
+// iWifiSetup::save() and wiped from the shell. The device stores it as it
+// must to join (see the application's store). Typed SSIDs are printable
+// ASCII; a scan's may be anything (shown with control bytes as '?'). The
+// screen is drawn with VT100 sequences (ESC[2J, ESC[H) a line at a time as
+// the output ring frees, again on each key; it looks at the status every
+// 2 s and redraws if it changed. A lone Esc counts after 50 ms without the
+// rest of an arrow's sequence. A scan not answered in kScanTimeoutMs
+// counts as failed. About 400 bytes of RAM more (ten networks).
 class xShell : public iTransportRxSink {
 public:
     static constexpr size_t kLine = 64;
@@ -100,12 +123,21 @@ public:
     static constexpr size_t kOut = 512;
     static constexpr size_t kTx = 128;
     static constexpr uint8_t kLogDefault = 10;
+    static constexpr uint8_t kMaxNets = 10;
+    static constexpr uint32_t kScanTimeoutMs = 20000;
+    static constexpr uint32_t kEscMs = 50;
+    static constexpr uint32_t kStatusMs = 2000;
 
     xShell(iTransport& io, xHmi& hmi, const xLogLinesBase* log = nullptr, const char* name = nullptr)
         : io_(io), hmi_(hmi), log_(log), name_(name) {}
 
     // Logins (see above). Call before begin(); a.users must not be null.
     void setAuth(const xShellAuth& a);
+
+    // Wi-Fi commands and screen (see above); needs logins. The setup
+    // outlives the shell.
+    void setWifi(iWifiSetup* w) { wifi_ = w; }
+    bool inScreen() const { return screen_ != Screen::Off; }
 
     // Attaches to the transport and prints the greeting and a prompt.
     void begin();
@@ -131,11 +163,12 @@ public:
     void execute(char* line, uint32_t nowMs);
 
 private:
-    enum class Listing : uint8_t { None, Help, Tags, Log, Users };
+    enum class Listing : uint8_t { None, Help, Tags, Log, Users, WifiWait, Wifi, Screen };
     // With logins: what the next line answers, why, and what is running.
-    enum class Ask : uint8_t { Command, Name, Password, OldPassword, NewPassword, Again };
+    enum class Ask : uint8_t { Command, Name, Password, OldPassword, NewPassword, Again, WifiSsid, WifiPass };
     enum class Purpose : uint8_t { None, Login, Setup, ChangeOwn, Add, ChangeOther };
     enum class Work : uint8_t { None, Checking, Making };
+    enum class Screen : uint8_t { Off, List, Ssid, Pass, Message };
 
     void input(uint8_t b, uint32_t nowMs);
     void prompt();
@@ -166,6 +199,21 @@ private:
     void finishMake();
     void startNewPassword(const char* name, auth::Role role, Purpose p);
     bool userLine(uint16_t i, char* out, size_t cap);
+    bool wifiAllowed();
+    void wifiCommand(char** word, uint8_t words, uint32_t nowMs);
+    void wifiAnswer(char* line);
+    void wifiSave(const char* ssid, const char* pass);
+    bool startScan(uint32_t nowMs);
+    void pollScan(uint32_t nowMs);
+    void netLine(uint16_t i, char* out, size_t cap, bool marker);
+    void statusLine(char* out, size_t cap);
+    void screenOpen(uint32_t nowMs);
+    void screenClose();
+    void screenInput(uint8_t b, uint32_t nowMs);
+    void screenKey(char key, uint32_t nowMs);   // 'U' 'D' 'E'(Esc) or the byte
+    void screenDraw();
+    bool screenLine(uint16_t i, char* out, size_t cap);
+    void message(const char* a, const char* b = "");
     void lockTable() const { if (auth_.lock) auth_.lock(auth_.lockCtx); }
     void unlockTable() const { if (auth_.unlock) auth_.unlock(auth_.lockCtx); }
 
@@ -215,6 +263,22 @@ private:
     auth::Lockout authLock_;
     auth::PasswordCheck check_;
     auth::UserMaker maker_;
+
+    iWifiSetup* wifi_ = nullptr;
+    xWifiNetwork nets_[kMaxNets] = {};
+    uint8_t netCount_ = 0;
+    int netFound_ = -1;             // the last scan's count; -1 none or failed
+    bool scanRunning_ = false;
+    uint32_t scanAt_ = 0;
+    char wifiSsid_[33] = {};        // the network being joined
+    Screen screen_ = Screen::Off;
+    uint8_t sel_ = 0;
+    bool redraw_ = false;
+    uint32_t escAt_ = 0;
+    uint32_t statusAt_ = 0;
+    uint32_t statusSig_ = 0;        // the drawn status line's hash
+    char msg_[80] = {};
+    uint32_t nowMs_ = 0;
 };
 
 } // namespace idisplay

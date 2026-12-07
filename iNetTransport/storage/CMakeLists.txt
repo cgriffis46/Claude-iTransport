@@ -5,6 +5,11 @@
 #                      over itransport's iBlockTransport: JEDEC ID, size,
 #                      3- or 4-byte addressing, unprotecting, read,
 #                      program, 4 KB erase. Always built (inet_spinor).
+#   QspiNorFlash       the same over a quad SPI controller (iQspiBus): the
+#                      B-L475E-IOT01A's MX25R6435F, quad reads and
+#                      programs, high-performance mode; in inet_spinor.
+#                      Both are iNorFlash. hw/stm32's Stm32QspiBus is the
+#                      STM32 QUADSPI side (compiled by the application).
 #   LittleFsNor        LittleFS on it, with static buffers (LFS_NO_MALLOC);
 #   HttpLittleFsFiles  its files served (HttpFileSource) and uploaded
 #                      (HttpFileStore). With LITTLEFS_DIR (inet_littlefs).
@@ -20,8 +25,12 @@
 #   FATFS_DIR:    git clone https://github.com/STMicroelectronics/stm32_mw_fatfs
 #                 (R0.15, as CubeMX ships it; or elm-chan's ff15)
 add_library(inet_spinor STATIC
+    inc/iNorFlash.h
+    inc/iQspiBus.h
     inc/SpiNorFlash.h
+    inc/QspiNorFlash.h
     src/SpiNorFlash.cpp
+    src/QspiNorFlash.cpp
 )
 target_include_directories(inet_spinor PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/inc)
 target_link_libraries(inet_spinor PUBLIC sensor_transport inet_core)
@@ -29,6 +38,7 @@ target_compile_features(inet_spinor PUBLIC cxx_std_17)
 set_target_properties(inet_spinor PROPERTIES ARCHIVE_OUTPUT_DIRECTORY ${INET_LIB_DIR})
 
 set(LITTLEFS_DIR "" CACHE PATH "A LittleFS source tree (2.9 or later), for LittleFsNor")
+set(STM32L4_HAL_DIR "" CACHE PATH "ST's stm32l4xx_hal_driver, for QspiNorFlash_hal_test")
 set(FATFS_DIR "" CACHE PATH "A FatFs R0.15 source tree, for HttpFatFs_test")
 
 if(NOT LITTLEFS_DIR STREQUAL "")
@@ -53,6 +63,36 @@ if(NOT LITTLEFS_DIR STREQUAL "")
         target_include_directories(SpiNorFlash_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../test/sim)
         target_link_libraries(SpiNorFlash_test PRIVATE inet_littlefs Threads::Threads)
         add_test(NAME SpiNorFlash_test COMMAND SpiNorFlash_test)
+
+        add_executable(QspiNorFlash_test test/QspiNorFlash_test.cpp)
+        target_include_directories(QspiNorFlash_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../test/sim)
+        target_link_libraries(QspiNorFlash_test PRIVATE inet_littlefs)
+        add_test(NAME QspiNorFlash_test COMMAND QspiNorFlash_test)
+
+        # Stm32QspiBus on ST's real HAL QSPI driver over a simulated QUADSPI
+        # whose registers are trapped (SIGSEGV + single step): x86-64 Linux
+        # only, and never under a sanitizer.
+        #   STM32L4_HAL_DIR: git clone https://github.com/STMicroelectronics/stm32l4xx_hal_driver
+        if(NOT STM32L4_HAL_DIR STREQUAL "" AND CMAKE_SYSTEM_NAME STREQUAL "Linux"
+           AND CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
+            if(NOT EXISTS ${STM32L4_HAL_DIR}/Src/stm32l4xx_hal_qspi.c)
+                message(FATAL_ERROR "STM32L4_HAL_DIR: no Src/stm32l4xx_hal_qspi.c under ${STM32L4_HAL_DIR}")
+            endif()
+            add_library(stm32l4_hal_qspi_host STATIC ${STM32L4_HAL_DIR}/Src/stm32l4xx_hal_qspi.c)
+            target_include_directories(stm32l4_hal_qspi_host PUBLIC
+                ${CMAKE_CURRENT_SOURCE_DIR}/test/stm32 ${STM32L4_HAL_DIR}/Inc)
+            target_compile_options(stm32l4_hal_qspi_host PRIVATE -w)   # ST's DMA pointer casts
+            add_executable(QspiNorFlash_hal_test
+                test/QspiNorFlash_hal_test.cpp
+                test/stm32/SimQuadSpi.cpp
+                ${CMAKE_CURRENT_SOURCE_DIR}/../hw/stm32/src/Stm32QspiBus.cpp
+                ${CMAKE_CURRENT_SOURCE_DIR}/../hw/stm32/src/Stm32QspiItCallbacks.cpp
+            )
+            target_include_directories(QspiNorFlash_hal_test PRIVATE
+                ${CMAKE_CURRENT_SOURCE_DIR}/../hw/stm32/inc ${CMAKE_CURRENT_SOURCE_DIR}/../test/sim)
+            target_link_libraries(QspiNorFlash_hal_test PRIVATE stm32l4_hal_qspi_host inet_littlefs)
+            add_test(NAME QspiNorFlash_hal_test COMMAND QspiNorFlash_hal_test)
+        endif()
     endif()
 endif()
 

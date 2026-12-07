@@ -1,0 +1,146 @@
+/*
+ * flash.cpp — the B-L475E-IOT01A's QSPI flash (the Macronix MX25R6435F, 8
+ * MB, on QUADSPI) brought up: QspiNorFlash over Stm32QspiBus, then, when the
+ * firmware is built with LITTLEFS_DIR (BRINGUP_LITTLEFS), LittleFS on the
+ * whole chip with a boot counter in "boot.cnt".
+ *
+ * The flash's waits yield with osDelay(1): the bring-up thread sleeps a tick
+ * while the peripheral works (a status poll, an erase), so a 4 KB erase
+ * costs its own time (tens of ms) and a short command about a tick. Nothing
+ * wakes the thread early from the QSPI interrupt yet.
+ */
+
+#include <stdio.h>
+#include <string.h>
+#include "main.h"
+#include "cmsis_os2.h"
+#include "board.h"
+#include "flash.h"
+#include "log.h"
+#include "Stm32QspiBus.h"
+#include "QspiNorFlash.h"
+#if BRINGUP_LITTLEFS
+#include "LittleFsNor.h"
+#endif
+
+namespace {
+
+Stm32QspiBus *g_bus = nullptr;
+QspiNorFlash *g_flash = nullptr;
+#if BRINGUP_LITTLEFS
+LittleFsNor *g_fs = nullptr;
+#endif
+
+void yieldTick(void *) { osDelay(1); }
+uint32_t nowMs(void *) { return osKernelGetTickCount(); }   // configTICK_RATE_HZ 1000
+
+const char *errorName(QspiNorFlash::Error e) {
+	switch (e) {
+		case QspiNorFlash::Error::None: return "none";
+		case QspiNorFlash::Error::NoChip: return "no chip";
+		case QspiNorFlash::Error::Bus: return "bus (the QUADSPI peripheral failed or never finished)";
+		case QspiNorFlash::Error::WriteProtected: return "write protected (status register not written)";
+		case QspiNorFlash::Error::Timeout: return "timeout (the chip stayed busy)";
+		case QspiNorFlash::Error::Range: return "range";
+		case QspiNorFlash::Error::ProgramFailed: return "program failed";
+		case QspiNorFlash::Error::EraseFailed: return "erase failed";
+		case QspiNorFlash::Error::TooBig: return "too big (over 16 MB)";
+	}
+	return "?";
+}
+
+#if BRINGUP_LITTLEFS
+// LFS_NO_MALLOC: the open file brings its own cache.
+uint8_t g_fileBuf[LittleFsNor::kCacheBytes];
+
+int openFile(lfs_t *lfs, lfs_file_t *f, const char *name, int flags) {
+	static struct lfs_file_config fc;
+	memset(&fc, 0, sizeof fc);
+	fc.buffer = g_fileBuf;
+	return lfs_file_opencfg(lfs, f, name, flags, &fc);
+}
+
+// boot.cnt: four bytes, the number of starts, one more each time.
+void bootCount(LittleFsNor &fs) {
+	lfs_t *lfs = fs.lfs();
+	lfs_file_t f;
+	uint32_t n = 0;
+	int err = openFile(lfs, &f, "boot.cnt", LFS_O_RDWR | LFS_O_CREAT);
+	if (err < 0) {
+		log_printf("[flash] boot.cnt: open failed (%d)", err);
+		return;
+	}
+	const lfs_ssize_t got = lfs_file_read(lfs, &f, &n, sizeof n);
+	if (got != static_cast<lfs_ssize_t>(sizeof n)) n = 0;   // new (or cut short): start again
+	++n;
+	bool ok = lfs_file_rewind(lfs, &f) == 0 &&
+	          lfs_file_write(lfs, &f, &n, sizeof n) == static_cast<lfs_ssize_t>(sizeof n);
+	err = lfs_file_close(lfs, &f);   // the data reaches the flash here
+	if (ok && err == 0) {
+		log_printf("[flash] boot.cnt: start number %lu", static_cast<unsigned long>(n));
+	} else {
+		log_printf("[flash] boot.cnt: write failed (close %d)", err);
+	}
+}
+#endif
+
+} // namespace
+
+void flash_start() {
+	if (!board_qspi_ok()) {
+		log_printf("[flash] HAL_QSPI_Init failed: no QSPI flash this run");
+		return;
+	}
+	static Stm32QspiBus bus(&hqspi, Stm32QspiBus::Prescalers{2, 1});   // 26.7 MHz, then 40 MHz
+	QspiNorFlash::Config c;
+	c.yield = yieldTick;
+	c.now = nowMs;
+	static QspiNorFlash flash(bus, c);
+	g_bus = &bus;
+
+	uint32_t t0 = osKernelGetTickCount();
+	if (!flash.begin()) {
+		log_printf("[flash] begin() failed: %s, JEDEC ID %06lX", errorName(flash.error()),
+		           static_cast<unsigned long>(flash.jedecId()));
+		if (flash.error() == QspiNorFlash::Error::NoChip) {
+			log_printf("[flash]   nothing answered 9Fh: QUADSPI's pins (PE10..PE15, AF10), its clock, the chip's 3.3 V");
+		}
+		return;
+	}
+	g_flash = &flash;
+	log_printf("[flash] JEDEC ID %06lX, %lu KB, %s, %s, %lu status write(s), ready in %lu ms",
+	           static_cast<unsigned long>(flash.jedecId()), static_cast<unsigned long>(flash.size() / 1024),
+	           flash.quadMode() ? "quad I/O" : "one line",
+	           flash.highPerformance() ? "high performance, 40 MHz" : "26.7 MHz",
+	           static_cast<unsigned long>(flash.statusWrites()),
+	           static_cast<unsigned long>(osKernelGetTickCount() - t0));
+
+#if BRINGUP_LITTLEFS
+	LittleFsNor::Config fc;   // the whole chip; one thread, so no lock
+	static LittleFsNor fs(flash, fc);
+	t0 = osKernelGetTickCount();
+	if (!fs.mount()) {
+		log_printf("[flash] LittleFS: mount failed (%d), flash error %s", fs.error(), errorName(flash.error()));
+		return;
+	}
+	g_fs = &fs;
+	const lfs_ssize_t used = lfs_fs_size(fs.lfs());
+	log_printf("[flash] LittleFS mounted in %lu ms (%lu erases, %lu programs: a first start formats): "
+	           "%ld of %lu blocks of %lu B in use",
+	           static_cast<unsigned long>(osKernelGetTickCount() - t0), static_cast<unsigned long>(fs.erases()),
+	           static_cast<unsigned long>(fs.programs()), static_cast<long>(used),
+	           static_cast<unsigned long>(fs.blockCount()), static_cast<unsigned long>(fs.blockSize()));
+	bootCount(fs);
+#else
+	log_printf("[flash] built without LITTLEFS_DIR: no file system");
+#endif
+}
+
+void flash_stats() {
+	if (g_bus == nullptr) return;
+	const Stm32QspiBus::Stats s = g_bus->stats();
+	log_printf("[stats] flash: %lu operations, %lu failed, %lu aborted, %lu HAL errors, %lu re-inits%s",
+	           static_cast<unsigned long>(s.operations), static_cast<unsigned long>(s.failures),
+	           static_cast<unsigned long>(s.aborts), static_cast<unsigned long>(s.halErrors),
+	           static_cast<unsigned long>(s.reinits), g_flash == nullptr ? " (no flash)" : "");
+}

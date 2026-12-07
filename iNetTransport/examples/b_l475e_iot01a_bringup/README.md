@@ -1,12 +1,19 @@
-# b_l475e_iot01a_bringup: the B-L475E-IOT01A's Wi-Fi (and AWS IoT)
+# b_l475e_iot01a_bringup: the B-L475E-IOT01A's QSPI flash, Wi-Fi (and AWS IoT)
 
-Brings up the board's Wi-Fi module (an Inventek ISM43362, eS-WiFi, on SPI3)
+First the board's QSPI flash (a Macronix MX25R6435F, 8 MB, on QUADSPI): the
+chip's JEDEC ID, quad mode, high-performance mode at 40 MHz, then LittleFS
+on the whole chip (with `-DLITTLEFS_DIR`) and a boot counter in `boot.cnt`.
+Then it brings up the board's Wi-Fi module (an Inventek ISM43362, eS-WiFi, on SPI3)
 on FreeRTOS, one step at a time, and says on the log what each step found:
 the module (reset, prompt, firmware, MAC), joining the network, the address
 the module's own DHCP got, a DNS lookup, then the echo service on port 7 for
 `iNetTransport/tools/net_bringup.py`.
 
 ```
+LittleFsNor               (iNetTransport/storage: LittleFS with static buffers)
+  -> QspiNorFlash         (iNetTransport/storage: the chip's commands, an iNorFlash)
+  -> Stm32QspiBus         (iNetTransport/hw/stm32: ST's HAL QSPI, interrupt-driven)
+
 xWifi                     (iNetTransport/hw/freertos: sockets, xClient, the driver thread)
   -> eswifi::Ism43362     (iNetTransport/ism43362: the module's AT commands, non-blocking)
   -> Stm32EsWifiSpiBus    (iNetTransport/hw/stm32: SPI3 16-bit words, CS, RSTN, WAKEUP, READY)
@@ -16,6 +23,9 @@ Status: built here (xPack GCC 14, ST's L4 HAL, FreeRTOS 10.3.1 and 10.6.2),
 **not run on the board yet**. The driver and the bus are tested on the PC
 against a simulated module (`Ism43362_test`, `Stm32EsWifiSpiBus_test`), and
 ST's own es_wifi.c runs against the same simulation (`Ism43362Ref_test`).
+The flash's driver runs on the PC against a simulated MX25R6435F
+(`QspiNorFlash_test`), and with `Stm32QspiBus` on ST's real HAL QSPI driver
+over a simulated QUADSPI peripheral (`QspiNorFlash_hal_test`).
 Inventek's command reference wasn't read: the commands, pins and SPI framing
 are from ST's es_wifi.c / es_wifi_io.c and Zephyr's eswifi driver.
 
@@ -30,12 +40,15 @@ HAL, CMSIS and FreeRTOS (Middlewares/Third_Party/FreeRTOS/Source).
 2. Build:
 
 ```
-cmake -S . -B build -G "Unix Makefiles"
+cmake -S . -B build -G "Unix Makefiles" -DLITTLEFS_DIR=<littlefs v2.9.3>
 cmake --build build
 ```
 
-`build/b_l475e_iot01a_bringup.bin`: about 38 KB of flash, 58.8 KB of RAM
-(48 KB of it the FreeRTOS heap).
+`build/b_l475e_iot01a_bringup.bin`: about 65 KB of flash, 60.3 KB of RAM
+(48 KB of it the FreeRTOS heap); LittleFS is 20.5 KB of that flash. Without
+`-DLITTLEFS_DIR` (the flash checked, no file system): about 44 KB of flash,
+59.1 KB of RAM. LittleFS: `git clone --branch v2.9.3
+https://github.com/littlefs-project/littlefs`.
 
 Options: `-DWIFI_SSID=... -DWIFI_PASS=...` instead of the file;
 `-DWIFI_SPI_PRESCALER=SPI_BAUDRATEPRESCALER_32` for SPI3 at 2.5 MHz instead of
@@ -55,8 +68,11 @@ freed client thread's stack isn't cleared (`configHEAP_CLEAR_MEMORY_ON_FREE`).
    to expect (the steps, not real numbers):
 
 ```
-[    0.010] === iNetTransport bring-up: B-L475E-IOT01A Wi-Fi (ISM43362) ===
+[    0.010] === iNetTransport bring-up: B-L475E-IOT01A QSPI flash + Wi-Fi (ISM43362) ===
 [    0.010] SYSCLK 80 MHz, LSE running (MSI trimmed), reset cause: reset pin
+[    0.0..] [flash] JEDEC ID C22817, 8192 KB, quad I/O, high performance, 40 MHz, 1 status write(s), ready in ... ms
+[    ....] [flash] LittleFS mounted in ... ms (... erases, ... programs: a first start formats): ... of 2048 blocks of 4096 B in use
+[    ....] [flash] boot.cnt: start number 1
 [    0.011] [wifi] ISM43362 on SPI3 at 10000 kHz, 16-bit words: CS PE0, RSTN PE8, WAKEUP PB13 low, READY PE1
 [    0.6..] [wifi] module ready in ... ms: firmware (I?'s field), MAC ..:..:..:..:..:..
 [    ....] [wifi] joining "your-network"...
@@ -65,7 +81,14 @@ freed client thread's stack isn't cleared (`configHEAP_CLEAR_MEMORY_ON_FREE`).
 [    ....] [wifi] DNS: pool.ntp.org is ...
 [    ....] [wifi] services: echo :7, 3 clients at once
 [   10.0.] [stats] up 10 s, heap free ... (lowest ...)
+[   10.0.] [stats] flash: ... operations, 0 failed, 0 aborted, 0 HAL errors, 0 re-inits
 ```
+
+The first start formats the chip's file system (LittleFS erases only what
+it uses, so this is quick); after that the status write count is 0 (QE and
+the high-performance bit are kept in the chip) and the start number goes up
+by one each reset. The flash's log lines come before the Wi-Fi's, so a board
+without a network still shows them.
 
 3. From the PC, on the same network:
 
@@ -191,6 +214,17 @@ name).
   storage (it's in flash, in the image).
 
 ## What isn't known
+
+- **The QSPI flash on the board**: never run there. The chip's commands,
+  register bits, timings and the peripheral's settings are ST's (the BSP's
+  `stm32l475e_iot01_qspi.c` and `mx25r6435f.h`); Macronix's datasheet
+  wasn't read. The simulated QUADSPI's register behaviour (when a command
+  starts, the L475's extra bytes after a read) is general knowledge of
+  RM0351 and ST's errata workaround in the HAL, not checked against them.
+- **Formatting**: a chip that holds anything but LittleFS (ST's demos write
+  to it) is formatted at the first start: everything on it is lost.
+- The flash's waits sleep a tick each (`osDelay(1)`), not woken by the QSPI
+  interrupt, so a short command costs about a millisecond.
 
 - **WAKEUP (PB13)**: ST's es_wifi_io.c drives it low, Zephyr's devicetree
   calls it active high and drives it high. Low by default; if the module

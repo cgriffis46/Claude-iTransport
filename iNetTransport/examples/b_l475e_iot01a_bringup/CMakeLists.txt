@@ -1,7 +1,8 @@
-# b_l475e_iot01a_bringup: the B-L475E-IOT01A's Wi-Fi (the Inventek ISM43362
-# on SPI3) brought up on FreeRTOS with iNetTransport's eswifi::Ism43362 and
-# xWifi: join, DHCP, DNS, the echo service for tools/net_bringup.py. See
-# README.md.
+# b_l475e_iot01a_bringup: the B-L475E-IOT01A's QSPI flash (the MX25R6435F,
+# QspiNorFlash on Stm32QspiBus, LittleFS on it with LITTLEFS_DIR) and Wi-Fi
+# (the Inventek ISM43362 on SPI3) brought up on FreeRTOS with iNetTransport's
+# eswifi::Ism43362 and xWifi: join, DHCP, DNS, the echo service for
+# tools/net_bringup.py. See README.md.
 #
 #   cmake -S . -B build -G "Unix Makefiles"     (or -G Ninja; not Visual Studio)
 #   cmake --build build
@@ -15,6 +16,9 @@
 #   -DWIFI_SSID=... -DWIFI_PASS=...  the network (or Core/Inc/wifi_secrets.h)
 #   -DWIFI_SPI_PRESCALER=SPI_BAUDRATEPRESCALER_32   SPI3 slower (default /8, 10 MHz)
 #   -DWIFI_WAKE_HIGH=ON              WAKEUP (PB13) high, as Zephyr drives it (default low, ST's)
+#   -DLITTLEFS_DIR=...               LittleFS 2.9 (git clone --branch v2.9.3
+#                                    https://github.com/littlefs-project/littlefs): the file system
+#                                    on the QSPI flash (without it: the flash only)
 #   -DMBEDTLS_DIR=...                mbedTLS 3.6 (git clone --branch mbedtls-3.6.2
 #                                    https://github.com/Mbed-TLS/mbedtls): the AWS build too
 #   -DSTM32CUBE_L4_DIR=...           the STM32Cube_FW_L4_V1.x.y folder (default: the newest in
@@ -41,6 +45,7 @@ set(WIFI_PASS "" CACHE STRING "Its passphrase")
 set(WIFI_SPI_PRESCALER "" CACHE STRING "SPI3 prescaler, e.g. SPI_BAUDRATEPRESCALER_32 (empty: config.h's /8, 10 MHz)")
 option(WIFI_WAKE_HIGH "WAKEUP (PB13) high while running, as Zephyr (default low, as ST)" OFF)
 set(MBEDTLS_DIR "" CACHE PATH "mbedTLS 3.6 source tree: builds b_l475e_iot01a_aws as well")
+set(LITTLEFS_DIR "" CACHE PATH "LittleFS 2.9 source tree: LittleFS on the QSPI flash")
 
 # --- ST's package ---------------------------------------------------------------
 set(STM32CUBE_L4_DIR "" CACHE PATH "STM32CubeL4 firmware package (STM32Cube_FW_L4_V1.x.y)")
@@ -118,6 +123,24 @@ endif()
 if(NOT WIFI_SPI_PRESCALER STREQUAL "")
     list(APPEND DEFS WIFI_SPI_PRESCALER=${WIFI_SPI_PRESCALER})
 endif()
+# The QSPI flash, and LittleFS on it when LITTLEFS_DIR is given (both builds).
+set(FLASH_SOURCES
+    Core/Src/flash.cpp
+    "${INET}/hw/stm32/src/Stm32QspiBus.cpp"
+    "${INET}/hw/stm32/src/Stm32QspiItCallbacks.cpp"   # the HAL's weak QSPI callbacks: compiled here
+    "${INET}/storage/src/QspiNorFlash.cpp")
+set(FLASH_INCS "${INET}/storage/inc")
+if(NOT LITTLEFS_DIR STREQUAL "")
+    if(NOT EXISTS "${LITTLEFS_DIR}/lfs.c")
+        message(FATAL_ERROR "LittleFS not found at \"${LITTLEFS_DIR}\" (a littlefs source tree)")
+    endif()
+    message(STATUS "LittleFS: ${LITTLEFS_DIR}")
+    list(APPEND FLASH_SOURCES "${INET}/storage/src/LittleFsNor.cpp" "${LITTLEFS_DIR}/lfs.c" "${LITTLEFS_DIR}/lfs_util.c")
+    list(APPEND FLASH_INCS "${LITTLEFS_DIR}")
+    list(APPEND DEFS BRINGUP_LITTLEFS=1 LFS_NO_MALLOC)
+    set_source_files_properties("${LITTLEFS_DIR}/lfs.c" "${LITTLEFS_DIR}/lfs_util.c" PROPERTIES COMPILE_OPTIONS "-w")
+endif()
+
 set(INCS
     "${CMAKE_CURRENT_SOURCE_DIR}/Core/Inc"
     "${STM32_HAL_DIR}/Inc"
@@ -130,7 +153,7 @@ set(INCS
 
 # --- ST's HAL, CMSIS and FreeRTOS, built as they come --------------------------------
 set(HAL_MODULES hal hal_cortex hal_dma hal_dma_ex hal_exti hal_flash hal_flash_ex hal_flash_ramfunc
-                hal_gpio hal_pwr hal_pwr_ex hal_rcc hal_rcc_ex hal_rng hal_spi hal_spi_ex hal_uart hal_uart_ex)
+                hal_gpio hal_pwr hal_pwr_ex hal_qspi hal_rcc hal_rcc_ex hal_rng hal_spi hal_spi_ex hal_uart hal_uart_ex)
 set(VENDOR_SOURCES
     "${STM32_DEVICE_DIR}/Source/Templates/system_stm32l4xx.c"
     "${STM32_DEVICE_DIR}/Source/Templates/gcc/startup_stm32l475xx.s"
@@ -168,13 +191,14 @@ add_executable(b_l475e_iot01a_bringup
     "${INET}/hw/freertos/src/xNetInterface.cpp"
     "${INET}/hw/freertos/src/xClient.cpp"
     "${INET}/hw/freertos/src/xWifi.cpp"
+    ${FLASH_SOURCES}
     "${FREERTOS_DIR}/portable/MemMang/heap_4.c"   # per firmware: configTOTAL_HEAP_SIZE differs
     $<TARGET_OBJECTS:bringup_vendor>)
 set_source_files_properties("${FREERTOS_DIR}/portable/MemMang/heap_4.c" PROPERTIES COMPILE_OPTIONS "-w")
 set_target_properties(b_l475e_iot01a_bringup PROPERTIES SUFFIX ".elf" CXX_STANDARD 14 CXX_EXTENSIONS ON)
 target_include_directories(b_l475e_iot01a_bringup PRIVATE ${INCS}
     "${IT}/inc" "${IT}/hw/stm32/inc"
-    "${INET}/inc" "${INET}/hw/freertos/inc" "${INET}/hw/stm32/inc" "${INET}/ism43362/inc"
+    "${INET}/inc" "${INET}/hw/freertos/inc" "${INET}/hw/stm32/inc" "${INET}/ism43362/inc" ${FLASH_INCS}
     "${L432}/Core/Inc")
 target_compile_definitions(b_l475e_iot01a_bringup PRIVATE ${DEFS})
 target_compile_options(b_l475e_iot01a_bringup PRIVATE ${CPU_FLAGS} -Os -g -ffunction-sections -fdata-sections
@@ -224,6 +248,7 @@ if(NOT MBEDTLS_DIR STREQUAL "")
         "${INET}/hw/freertos/src/xMqttClient.cpp"
         "${INET}/mqtt/src/MqttClient.cpp"
         "${INET}/tls/src/MbedTlsClient.cpp"
+        ${FLASH_SOURCES}
         "${FREERTOS_DIR}/portable/MemMang/heap_4.c"
         $<TARGET_OBJECTS:bringup_vendor>
         $<TARGET_OBJECTS:aws_mbedtls>)
@@ -231,7 +256,7 @@ if(NOT MBEDTLS_DIR STREQUAL "")
     target_include_directories(b_l475e_iot01a_aws PRIVATE ${INCS}
         "${IT}/inc" "${IT}/hw/stm32/inc"
         "${INET}/inc" "${INET}/hw/freertos/inc" "${INET}/hw/stm32/inc" "${INET}/ism43362/inc"
-        "${INET}/mqtt/inc" "${INET}/tls/inc" ${TLS_INCS}
+        "${INET}/mqtt/inc" "${INET}/tls/inc" ${TLS_INCS} ${FLASH_INCS}
         "${L432}/Core/Inc")
     target_compile_definitions(b_l475e_iot01a_aws PRIVATE ${DEFS} ${TLS_DEFS} BRINGUP_AWS=1)
     target_compile_options(b_l475e_iot01a_aws PRIVATE ${CPU_FLAGS} -Os -g -ffunction-sections -fdata-sections

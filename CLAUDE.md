@@ -60,7 +60,7 @@ isensor/                 sensor base classes and one folder per sensor driver
 iNetTransport/           network interfaces (W5500 Ethernet, ESP-AT Wi-Fi,
                          ATWINC1500 and ISM43362 Wi-Fi, lwIP or OS sockets, DHCP, DNS, SNTP), MQTT and HTTP
                          clients (MQTT over TLS to AWS IoT), a web server that serves files, and
-                         storage/ for them (SPI flash + LittleFS, FatFs);
+                         storage/ for them (SPI and QSPI flash + LittleFS, FatFs);
                          HTTPS and logins, a captive portal's parts, provision/
                          (the setup AP's rules) and hw/esp32 (ESP-IDF's Wi-Fi, NVS)
 iDisplay/                displays (SSD1306) and a GUI: screens, menus,
@@ -977,7 +977,11 @@ GNSS receivers on a UART (`iTransport`): `nmea/` holds what they share,
   "no sensor" until a reading and after a failure; wind, rain, UV and solar
   made up (`ISS_FIXED_WEATHER`/`ISS_SWEEP` make all of it up). 37 KB flash,
   no warnings. On the board (2026-12-06) the Vue showed 83 F / 25 % outside
-  for 83.5 F / 24.8 % sent.
+  for 83.5 F / 24.8 % sent. A long run (the owner's log, 2026-12-07, about
+  6.9 h): 9749 packets, none skipped, no radio faults or VCO failures, no log
+  lines dropped, 9746 TX FIFO flags (one a packet, as known), interval 2.561 s
+  (station 1), the HTS221 at 28.8 C / 24.8 % after 24,960 readings with no
+  stale restarts.
 - `test/sim/SimAir.h`: the air and a `Radio` base any simulated chip
   derives from (frequency within BW/8, SF, BW, LDRO, two-byte sync word
   and I/Q must match). `test/sim/SimSX126x.h`: an SX1262 as an SPI slave
@@ -1665,6 +1669,88 @@ MXCHIP module); nothing of it is used.
   (`INET_LIB_DIR`): a sanitizer build overwrites the plain archives, so
   rebuild with `--clean-first` after one.
 
+### iNetTransport: the QSPI flash (B-L475E-IOT01A)
+The owner's plan's next step (2026-12-07): the board's Macronix MX25R6435F
+(8 MB) on the L475's QUADSPI, with LittleFS, for the web HMI's files and
+datalogging.
+- `storage/inc/iNorFlash.h`: what `LittleFsNor` needs (size, read, program,
+  4 KB erase, powerDown). `SpiNorFlash` and `QspiNorFlash` implement it;
+  `LittleFsNor` takes an `iNorFlash&` and no longer includes `SpiNorFlash.h`.
+- `storage/inc/iQspiBus.h`: a quad SPI controller. `QspiCommand`
+  (instruction, address, alternate bytes, dummies, data lines: 0 none, 1, 2,
+  4), `beginCommand`/`beginRead`/`beginWrite`/`beginPoll` (the controller's
+  automatic status poll: mask, match, interval), `isBusy()`,
+  `lastOpFailed()`, `abort()` (the operation fails), `setFastClock()`.
+- `QspiNorFlash` (platform-free, in `inet_spinor`): every wait has a timeout
+  and yields through `Config::yield` (and `Config::now` for ms; without a
+  clock, looks count). `begin()`:
+  1. slow clock, a NOP (wakes deep power-down), a pause of at least 1 ms;
+  2. 66h/99h, a pause; 9Fh (read again after a wake if 00/FF);
+  3. NoChip unless the capacity byte is 0x11..0x1F; TooBig above 16 MB (no
+     4-byte addresses);
+  4. RDSR (+RDCR's two bytes on an MX25R, type 0x28): BP cleared, QE set
+     (Macronix, `quad`), CR2's L/H bit per `highPerformance`; written only if
+     different (WREN, 01h with SR+CR1+CR2, waited, read back: else
+     WriteProtected);
+  5. the fast clock only in high-performance mode.
+  Reads: EBh 1-4-4, mode byte 0xAA (no continuous read), 4 dummies, 4 KB a
+  transfer; or 0Bh with 8 dummies on one line. Programs: 38h (or 02h) a page
+  at a time. Erase: 20h. Each waits on the poll of WIP (program 50 ms, erase
+  400 ms; a timeout aborts the poll: Timeout), then the security register
+  (2Bh) for P_FAIL/E_FAIL (Macronix only). A write enable that finds the chip
+  busy (WIP, no WEL) waits for it and asks once more. `powerDown()`: B9h after
+  waiting ready; the next access wakes it. All from ST's BSP and
+  mx25r6435f.h; the 33 MHz limit without L/H is ST's comment; Macronix's
+  datasheet wasn't read. 2 KB code (M4F, -Os).
+- `hw/stm32/Stm32QspiBus` (+ `Stm32QspiItCallbacks.cpp`, compiled by the
+  application, `USE_HAL_QSPI_REGISTER_CALLBACKS` 0): `iQspiBus` on ST's HAL.
+  A command without data `HAL_QSPI_Command_IT`; with data `HAL_QSPI_Command`
+  (configures only, no wait) then `Receive_IT`/`Transmit_IT`; the poll
+  `HAL_QSPI_AutoPolling_IT` (AND, one status byte, automatic stop). Each
+  operation sets the handle's timeout (`halTimeoutMs`, 5; HAL_QSPI_Init
+  leaves 5 s). A refused call other than HAL_BUSY, or `abort()`:
+  `HAL_QSPI_Abort` and, if the handle isn't READY after it, `HAL_QSPI_Init`
+  again. A completion with nothing under way is ignored. Two handles at most.
+  The clock: `Init.ClockPrescaler` and `HAL_QSPI_Init` (`Prescalers{slow,
+  fast}`; ST's 2 and 1 at 80 MHz). Stats: operations, failures, aborts, HAL
+  errors, re-inits. 0.9 KB code. The L475's errata (extra FIFO bytes after a
+  read) is the HAL's: it aborts after each transfer before the callback.
+- `test/sim/SimQspiNor.h`: `SimQspiChip` (an MX25R6435F by command: shapes
+  checked, QE needed for 4-line commands, reads above 33 MHz without L/H
+  wrong (`tooFast`), busy refuses all but 00/05/2B/66/99, WEL, BP protects
+  everything, a locked status register, program/erase times, P_FAIL/E_FAIL,
+  deep power-down (35 us wake), 66h-then-99h reset, absent, stuck busy, a
+  power cut after N cells (half a program lands)) and `SimQspiBus` (26.7/40
+  MHz, refused, failed and hung operations). `QspiNorFlash_test` (59).
+- `storage/test/stm32/`: stand-in `stm32l4xx.h` (QUADSPI's struct and its
+  158 defines copied verbatim from cmsis_device_l4 V1.7.4's stm32l475xx.h,
+  Apache-2.0), DMA and HAL headers, and `SimQuadSpi` (`sim::QuadSpi`): the
+  register page is mapped PROT_NONE; each access faults, the handler fills in
+  the value, single-steps (TF) and closes the page, so ST's byte accesses to
+  DR are seen too (x86-64 Linux only, no sanitizers). Modelled: a command
+  starting on its last needed write (CCR without an address, AR with one,
+  the first DR byte in indirect write: an inference that makes ST's
+  configure-then-switch sequence work), writes ignored while BUSY (ST clears
+  AR after an addressless command's CCR; Receive_IT rewrites AR: both
+  allowed, anything else counted), the 16 byte FIFO and FTF/TCF/SMF/TEF,
+  FLEVEL, the clock held while the FIFO is full or empty, polling, ABORT,
+  FSIZE's transfer error, the L475 read erratum (2 bytes, BUSY until an
+  abort; made up). RM0351 not read. `QspiNorFlash_hal_test` (with
+  `STM32L4_HAL_DIR`): ST's `stm32l4xx_hal_qspi.c` built for the PC as C,
+  the handle as ST's BSP sets it, the interrupt run at each yield; data,
+  power-down, the erratum, faults (hang, TEF, stuck busy, beyond FSIZE, no
+  chip), LittleFS. 20 deliberate breaks caught across both tests.
+- The bring-up (`examples/b_l475e_iot01a_bringup`, `Core/Src/flash.cpp`):
+  QUADSPI as ST's BSP (PE10..PE15 AF10, prescaler 2, FIFO threshold 4, half
+  cycle shift, 8 MB, CS high 1 cycle, mode 0; its interrupt at priority 6),
+  `QspiNorFlash` yielding with `osDelay(1)` (nothing wakes it from the
+  interrupt yet), then with `-DLITTLEFS_DIR` (`BRINGUP_LITTLEFS`) LittleFS on
+  the whole chip and `boot.cnt`; before the Wi-Fi; flash stats on the stats
+  line. The bring-up thread's stack is 3 KB. `__assert_func` panics with the
+  place (LittleFS's asserts; newlib's abort pulled in `_kill`/`_getpid`).
+  65 KB flash, 60.3 KB RAM (LittleFS 20.5 KB of code); 44 KB / 59.1 KB
+  without LittleFS. Not run on the board.
+
 ## Debugging on hardware
 
 The owner captures with a Saleae logic analyser and sends the CSV
@@ -1785,7 +1871,10 @@ cmake -S iWeather -B build -DSENSOR_FW_BUILD_TESTS=ON \
       [-DLITTLEFS_DIR=<littlefs v2.9.3>]                          # rain and wind tests (wind uses itransport's headers)
 ```
 
-Last known results: iNetTransport 47 with MBEDTLS_DIR and no other dirs
+Last known results: iNetTransport 50 with MBEDTLS_DIR, LITTLEFS_DIR and
+STM32L4_HAL_DIR (2026-12-07: QspiNorFlash_test and QspiNorFlash_hal_test new),
+iWeather 6 with LITTLEFS_DIR and PLCTransport 9 against it (after
+LittleFsNor's change). iNetTransport 47 with MBEDTLS_DIR and no other dirs
 (2026-12-07: MbedTlsClient_test and xMqttTls_test new; 46 at ITRANSPORT_DEBUG
 3), PLCTransport 9 against it. iNetTransport 43 with ISM43362_REF_DIR and no other
 dirs (2026-12-06, Stm32EsWifiSpiBus_test new; Ism43362_test and
@@ -2070,6 +2159,9 @@ which records the commit in `SOURCE.txt`; fix bugs here, then sync.
 54. AWS IoT Core from the B-L475E-IOT01A: `MbedTlsClient` (mutual TLS on
     mbedTLS, checked against OpenSSL), TLS in `xMqttClient`, and the bring-up's
     AWS build.
+55. The B-L475E-IOT01A's QSPI flash: `iNorFlash`, `QspiNorFlash` on
+    `iQspiBus`, `Stm32QspiBus` tested on ST's real HAL over a simulated
+    QUADSPI, and LittleFS on the chip in the bring-up.
 
 ## Open items
 
@@ -2082,7 +2174,12 @@ which records the commit in `SOURCE.txt`; fix bugs here, then sync.
 - Storage: `SpiNorFlash` and LittleFS have run only against
   `SimSpiNor`, and FatFs only on a RAM disk. No real chip, card, SDIO or
   CubeMX FATFS project yet. `SpiNorFlash` uses single SPI at 4 KB erase
-  granularity (no QSPI or memory mapping). FatFs's commit isn't atomic
+  granularity (no memory mapping). `QspiNorFlash` (the MX25R6435F) has run
+  only against `SimQspiChip`, and `Stm32QspiBus` only on ST's HAL over
+  `SimQuadSpi` (register rules general knowledge); not on the board. No
+  memory-mapped mode, DMA, 32 KB/64 KB erases, suspend/resume, 4-byte
+  addresses or wake from the QSPI interrupt (the bring-up sleeps a tick a
+  wait). FatFs's commit isn't atomic
   (it deletes, then renames). A constantly-read file can make a commit
   wait up to `busyWaitMs`.
 - ATWINC1500: run on one module through start-up, join, DHCP, DNS, time,

@@ -54,7 +54,15 @@ static void testBegin() {
     EspIdfOneWireTransport t(&tbus, mutex());
     CHECK(!t.reset());                                      // refused before begin()
     CHECK(!simCmsis().held[mutex()]);                       // and the bus given back
+    // The worker (priority 10) may run before xTaskCreate() returns: it must
+    // find its queue there, or pump() returns at once and it spins.
+    bool startedWhenWorkerRan = false;
+    simRtos().onTaskCreate = [&](void* param) {
+        startedWhenWorkerRan = param == &tbus && tbus.started();
+    };
     CHECK(tbus.begin() == ESP_OK);
+    simRtos().onTaskCreate = nullptr;
+    CHECK(startedWhenWorkerRan);
     CHECK(tbus.begin() == ESP_ERR_INVALID_STATE);
     const SimUartPort& p = simUart().port[UART_NUM_2];
     CHECK(simGpio().directions.size() == 1 && simGpio().directions[0].pin == 17 &&
@@ -192,6 +200,7 @@ static void testBeginFailures() {
     EspIdfOneWireBus cbus(cfg());
     EspIdfOneWireTransport c(&cbus, mutex());
     CHECK(cbus.begin() == ESP_ERR_NO_MEM && !c.reset());
+    CHECK(!cbus.started() && simRtos().queues.empty());     // the queue given back
 }
 
 int main() {

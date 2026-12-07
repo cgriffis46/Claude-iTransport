@@ -24,13 +24,18 @@ esp_err_t EspIdfOneWireBus::begin() {
     err = uart_driver_install(config_.port, 256, 0, 0, nullptr, 0);
     if (err != ESP_OK) return err;
 
-    QueueHandle_t q = xQueueCreate(1, sizeof(Job));
-    if (q == nullptr) return ESP_ERR_NO_MEM;
+    // The queue before the worker: the worker's priority (10) is above most
+    // callers', so it can run before xTaskCreate() returns, and it must find
+    // its queue there. With the queue set afterwards, pump() returned at once
+    // and the worker spun for ever, starving its core (seen in QEMU).
+    jobs_ = xQueueCreate(1, sizeof(Job));
+    if (jobs_ == nullptr) return ESP_ERR_NO_MEM;
     if (xTaskCreate(&EspIdfOneWireBus::workerTask, "onewire", config_.taskStackBytes, this,
                     config_.taskPriority, &worker_) != pdPASS) {
+        vQueueDelete(jobs_);
+        jobs_ = nullptr;                                 // not started: every operation refused
         return ESP_ERR_NO_MEM;
     }
-    jobs_ = q;
     return ESP_OK;
 }
 

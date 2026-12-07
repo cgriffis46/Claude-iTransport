@@ -228,7 +228,11 @@ arduino, linux, rp2040, zephyr and esp32. Sources use flat `#include "Foo.h"`; e
   drain before it (`gpio_set_direction()` routes the pin back to plain GPIO
   output). (bus, mutex) as `Stm32HalOneWireTransport`. `esp32_onewire_test`
   (`test/esp32/SimOneWireLine.h`, a line with a DS18B20) and isensor's
-  `ds18b20_esp32_test`.
+  `ds18b20_esp32_test`. A worker task must find its queue when it first runs
+  (it can preempt `begin()`'s caller): the stand-in's
+  `simRtos().onTaskCreate` runs inside `xTaskCreate()` to check that. Booted
+  in QEMU in ESP32-xSensor-Library's ESP32-S3 bring-up (2026-12-07): the
+  driver retries with no device on the line (QEMU has none).
 - `inc/iAnalogInput.h`: an analog input (`read()`: averaged mV, its time,
   sample count, valid; never waits). `hw/esp32/EspIdfAdcScanner`: ADC1
   channels by DMA (continuous mode; `adc_oneshot_read()` spins inside a
@@ -2390,6 +2394,9 @@ which records the commit in `SOURCE.txt`; fix bugs here, then sync.
 - The simulated ISS (`spirit1`, `l475_davis_iss`): run on the board
   (2026-12-06) and heard by a Vantage Vue console: wind, rain, temperature
   and humidity shown right; UV and solar not checked (a Vue has neither),
+  and (2026-12-07) synced by the owner's Flipper Zero Davis receiver
+  project (outside these repositories; its first test; what it decoded not
+  reported here), with the Vue console reading it the same day,
   nor a VP2 console, nor the Vue ISS's own packet sequence (supercap and
   solar panel voltages: we send the VP2's). Not checked: the SPSGRF crystal's error (20 ppm
   is 18 kHz), the SPIRIT1 datasheet (ST's library is the reference), the
@@ -2467,9 +2474,11 @@ which records the commit in `SOURCE.txt`; fix bugs here, then sync.
   bring-up have not run on a chip; the shim has run on FreeRTOS's kernel on
   a PC (one core), not ESP-IDF's SMP port, and the bring-up only in QEMU
   (no I2C there). No ESP32 SPI or `iBlockTransport` transport yet.
-  `EspIdfOneWireTransport`, `EspIdfAdcScanner`, `xgzp6857d` and the probes
-  have run only on the PC behind stand-in ESP-IDF headers; none compiled
-  with ESP-IDF's toolchain here (its install wasn't allowed in that session).
+  `EspIdfAdcScanner`, `xgzp6857d` and the probes have run only on the PC
+  behind stand-in ESP-IDF headers; none compiled with ESP-IDF's toolchain
+  here (its install wasn't allowed in that session). `EspIdfOneWireTransport`
+  has been built with ESP-IDF v5.3.2 (in the ESP32-S3 bring-up) and booted
+  in QEMU, never with a DS18B20 on the line.
 - `iWeather/rain`: not run on a board. Not written yet: the L432 node
   application (DS3231 -> `TimeBase`, the reed EXTI, the SX1262 and
   `meshcore::Node`, the report task, battery), the ESP32 gateway (an ESP32

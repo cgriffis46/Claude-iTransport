@@ -45,6 +45,7 @@ extern "C" {
 
 extern SPI_HandleTypeDef  hspi3;    /* ISM43362, 16-bit words */
 extern UART_HandleTypeDef huart1;   /* log */
+extern RNG_HandleTypeDef  hrng;     /* TLS entropy (the AWS build) */
 
 void Error_Handler(void);
 

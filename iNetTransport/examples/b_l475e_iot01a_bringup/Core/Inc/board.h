@@ -15,6 +15,7 @@ void board_clock_init(void);     /* 80 MHz from MSI + PLL, MSI trimmed by the LS
 void board_init(void);           /* GPIO, SPI3 (16-bit), USART1, EXTI1 */
 int  board_lse_ok(void);
 uint32_t board_spi_hz(void);     /* SPI3's clock */
+int  board_rng_init(void);       /* the RNG (40 MHz from PLL Q), for TLS; 0 if it didn't start */
 const char *board_reset_cause(void);
 
 #ifdef __cplusplus

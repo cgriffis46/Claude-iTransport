@@ -8,7 +8,8 @@
  *   3. a DNS lookup (D0). The module gives no time (no SNTP command is
  *      known), so there is none here;
  *   4. the echo service on port 7, WIFI_ECHO_CLIENTS clients at once, for
- *      iNetTransport/tools/net_bringup.py;
+ *      iNetTransport/tools/net_bringup.py; or, in the AWS build
+ *      (BRINGUP_AWS), AWS IoT Core over MQTT on mutual TLS (aws.cpp);
  *   5. a statistics line every STATS_PERIOD_MS.
  */
 
@@ -21,6 +22,9 @@
 #include "config.h"
 #include "log.h"
 #include "services.h"
+#if BRINGUP_AWS
+#include "aws.h"
+#endif
 #include "Stm32EsWifiSpiBus.h"
 #include "Ism43362.h"
 #include "xWifi.h"
@@ -168,9 +172,19 @@ void wifiStart() {
 		           wifi.address().dns.format(a));
 	}
 
+#if BRINGUP_AWS
+#if defined(AWS_NO_THING)
+	log_printf("[aws] no thing to connect as: copy Core/Inc/aws_secrets.h.example to aws_secrets.h and fill it in "
+	           "from the AWS IoT console, then rebuild.");
+#else
+	aws_start(wifi);
+#endif
+#else
 	services_start(wifi, "wifi", g_stats, SERVICE_ECHO, WIFI_ECHO_CLIENTS);
 	log_printf("[wifi] services: echo :7, %u clients at once", static_cast<unsigned>(WIFI_ECHO_CLIENTS));
+#endif
 }
+
 
 void statsLine(uint32_t upMs) {
 	log_printf("[stats] up %lu s, heap free %u (lowest %u)", static_cast<unsigned long>(upMs / 1000),
@@ -184,6 +198,10 @@ void statsLine(uint32_t upMs) {
 	           static_cast<unsigned long>(s.rxBytes), static_cast<unsigned long>(s.txBytes),
 	           static_cast<unsigned long>(g_stats.connections));
 	logChipStats("[stats] wifi: ");
+#if BRINGUP_AWS
+	aws_stats();
+	return;
+#endif
 	log_printf("[stats] wifi: stack used, most: client threads %lu of %lu B, listeners %lu of %lu B",
 	           static_cast<unsigned long>(g_stats.clientStackPeak.load()), static_cast<unsigned long>(SERVICE_CLIENT_STACK),
 	           static_cast<unsigned long>(g_stats.listenerStackPeak.load()), static_cast<unsigned long>(SERVICE_LISTENER_STACK));
@@ -191,7 +209,7 @@ void statsLine(uint32_t upMs) {
 
 void bringupThread(void *) {
 	log_printf("%s", "");
-	log_printf("=== iNetTransport bring-up: B-L475E-IOT01A Wi-Fi (ISM43362) ===");
+	log_printf("=== iNetTransport bring-up: B-L475E-IOT01A Wi-Fi (ISM43362)%s ===", BRINGUP_AWS ? " + AWS IoT" : "");
 	log_printf("SYSCLK %lu MHz, LSE %s, reset cause: %s", static_cast<unsigned long>(HAL_RCC_GetSysClockFreq() / 1000000),
 	           board_lse_ok() ? "running (MSI trimmed)" : "not running (MSI untrimmed)", board_reset_cause());
 
@@ -212,6 +230,11 @@ void bringupThread(void *) {
 }
 
 } // namespace
+#if BRINGUP_AWS
+int aws_rssi() {
+	return g_chip != nullptr ? g_chip->rssi() : 0;
+}
+#endif
 
 // CMD/DATA READY's rising edge (EXTI1).
 extern "C" void HAL_GPIO_EXTI_Callback(uint16_t pin) {

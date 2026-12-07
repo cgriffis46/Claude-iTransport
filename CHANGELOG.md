@@ -10,7 +10,7 @@ pull request, newest first.
 ### 2026-12-07
 
 #### Added
-- `WebAuth` on the device's shared user table (`Config::table`,
+- `WebAuth` on the device's shared user table ([#88](https://github.com/cgriffis46/Claude-iTransport/pull/88); `Config::table`,
   `Config::tableLock`, `Config::checkStep`): the web server logs in against
   iAuth's `auth::UserTable`, the one the serial terminal's `xShell` uses, so
   a user made or changed at the terminal works on both. `setUsers()` is
@@ -273,7 +273,7 @@ pull request, newest first.
   X-CUBE-AWS v3.0.0 wasn't used: it is for the B-U585I-IOT02A only. ([#81](https://github.com/cgriffis46/Claude-iTransport/pull/81))
 
 #### Changed
-- iAuth's `PasswordCheck` now hashes with no table: `hash(iterations)` runs
+- iAuth's `PasswordCheck` now hashes with no table ([#88](https://github.com/cgriffis46/Claude-iTransport/pull/88)): `hash(iterations)` runs
   the PBKDF2 without a lock, `finish(table)` (under the table's lock) compares.
   `step()` still does both. A check is refused only if that user's entry
   (salt, iterations, hash) changed or the user went: changes to other users

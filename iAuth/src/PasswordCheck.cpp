@@ -5,14 +5,16 @@ namespace auth {
 
 void PasswordCheck::clear() {
     wipe(&user_, sizeof user_);
+    wipe(got_, sizeof got_);
     h_.clear();
+    hashed_ = false;
+    changed_ = false;
     known_ = false;
     state_ = State::Idle;
 }
 
 void PasswordCheck::begin(const UserTable& table, const char* name, const char* password) {
     clear();
-    generation_ = table.generation();
     const User* u = table.find(name);
     known_ = u != nullptr;
     if (known_) {
@@ -29,20 +31,38 @@ void PasswordCheck::begin(const UserTable& table, const char* name, const char* 
     state_ = State::Working;
 }
 
-bool PasswordCheck::step(const UserTable& table, uint32_t maxIterations) {
-    if (state_ != State::Working) return state_ != State::Idle;
+bool PasswordCheck::hash(uint32_t maxIterations) {
+    if (state_ != State::Working || hashed_) return true;
     if (!h_.step(maxIterations)) return false;
-    uint8_t got[kHashBytes];
-    h_.result(got);
+    h_.result(got_);
     h_.clear();
-    const bool match = equalConstantTime(got, user_.hash, kHashBytes);
-    wipe(got, sizeof got);
-    if (known_ && match && table.generation() == generation_) {
+    hashed_ = true;
+    return true;
+}
+
+void PasswordCheck::finish(const UserTable& table) {
+    if (state_ != State::Working || !hashed_) return;
+    const bool match = equalConstantTime(got_, user_.hash, kHashBytes);
+    wipe(got_, sizeof got_);
+    hashed_ = false;
+    const User* now = known_ ? table.find(user_.name) : nullptr;
+    const bool same = now != nullptr && now->iterations == user_.iterations &&
+                      memcmp(now->salt, user_.salt, kSaltBytes) == 0 &&
+                      equalConstantTime(now->hash, user_.hash, kHashBytes);
+    if (known_ && match && same) {
+        user_.role = now->role;
         state_ = State::Ok;
     } else {
+        changed_ = known_ && match && !same;
         state_ = State::Refused;
-        wipe(user_.hash, sizeof user_.hash);
     }
+    wipe(user_.hash, sizeof user_.hash);
+}
+
+bool PasswordCheck::step(const UserTable& table, uint32_t maxIterations) {
+    if (state_ != State::Working) return state_ != State::Idle;
+    if (!hash(maxIterations)) return false;
+    finish(table);
     return true;
 }
 

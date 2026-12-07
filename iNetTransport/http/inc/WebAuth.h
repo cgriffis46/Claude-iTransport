@@ -3,6 +3,8 @@
 #include <cstdint>
 #include "HttpConnection.h"
 #include "iLock.h"
+#include "PasswordCheck.h"
+#include "UserTable.h"
 
 // Roles, lowest first: each can do what those below it can.
 enum class WebRole : uint8_t { None = 0, Viewer = 1, Operator = 2, Admin = 3 };
@@ -56,6 +58,20 @@ struct WebUser {
 // whose password was being checked while the users changed is refused.
 // With no users, logins answer 503 ("not set up"), so a device can tell
 // that it needs a first admin (hasUsers()).
+//
+// Or the device's one user table (iAuth's auth::UserTable, Config::table),
+// shared with the serial terminal's xShell, so one admin works on both.
+// Then WebAuth keeps no copy: a login is checked against the table with
+// iAuth's PasswordCheck (the PBKDF2 without any lock, so logins hash in
+// parallel; the table's lock only to copy the entry and to finish; verify
+// isn't used; refused if that user's entry changed meanwhile), and a session
+// keeps its user's name and the first 8 bytes of their hash. Each request
+// looks again when the table has changed: a user removed, or given a new
+// password, loses their sessions; a new role takes effect at once. Other
+// users' sessions carry on (setUsers() is refused). Failed-login counts
+// are forgotten when the table changes. Locks: WebAuth's own, then the
+// table's (Config::tableLock, the one xShell's xShellAuth::lock takes),
+// never the other way round, and never the same non-recursive mutex.
 class WebAuth {
 public:
     static constexpr uint8_t kMaxSessions = 8;
@@ -86,6 +102,10 @@ public:
         uint32_t       lockoutMs = 60u * 1000u;
         uint32_t       maxLockoutMs = 15u * 60u * 1000u;
         bool           requireSecure = true;   // logins over HTTPS only
+        // The shared table (see above); users/userCount/verify unused then.
+        const auth::UserTable* table = nullptr;
+        Lock*          tableLock = nullptr;
+        uint32_t       checkStep = 1000;       // PBKDF2 iterations a step (no lock held)
     };
 
     struct Identity {
@@ -135,7 +155,10 @@ private:
         bool     used;
         uint8_t  token[kTokenBytes];
         char     csrf[2 * kCsrfBytes + 1];
-        uint8_t  user;
+        char     name[kMaxName + 1];
+        WebRole  role;
+        uint8_t  stamp[8];       // the user's hash, first bytes (the table only)
+        uint32_t tableGen;       // the table's generation when last looked at
         uint32_t created, lastUsed;
     };
     struct Failures {
@@ -152,6 +175,10 @@ private:
     static bool valid(const WebUser* users, size_t count);
     void        copyLocked(const WebUser* users, size_t count);
 
+    bool     shared() const { return cfg_.table != nullptr; }
+    void     tlock() const { if (cfg_.tableLock) cfg_.tableLock->lock(); }
+    void     tunlock() const { if (cfg_.tableLock) cfg_.tableLock->unlock(); }
+    bool     refreshLocked(Session& s);
     void     lock() { if (cfg_.lock) cfg_.lock->lock(); }
     void     unlock() { if (cfg_.lock) cfg_.lock->unlock(); }
     uint32_t now() const { return cfg_.now ? cfg_.now(cfg_.nowCtx) : 0; }
@@ -167,4 +194,10 @@ private:
     Entry    users_[kMaxUsers] = {};
     size_t   userCount_ = 0;
     uint32_t generation_ = 0;   // moves on with every setUsers()
+    uint32_t tableGen_ = 0;     // the shared table's generation failures_ belong to
 };
+
+static_assert(static_cast<int>(WebRole::Admin) == static_cast<int>(auth::Role::Admin) &&
+              static_cast<int>(WebRole::Operator) == static_cast<int>(auth::Role::Operator) &&
+              static_cast<int>(WebRole::Viewer) == static_cast<int>(auth::Role::Viewer),
+              "WebRole and auth::Role share their values");

@@ -75,6 +75,9 @@ iRadio/                  radios: the Davis ISS receiver on an RFM69 or an
                          B-L475E-IOT01A's SPSGRF), with its firmware
 iCan/                    CAN: the iCan interface, the MCP2515 over SPI and
                          an STM32's own bxCAN through ST's HAL
+iAuth/                   users and passwords shared by the terminal and the
+                         web server: PBKDF2 a step at a time, the user table
+                         and its stored blob, logins, lockout
 iWeather/                a weather station's own logic: rain/ (the tipping-
                          bucket gauge: debounce, rate, a monthly tip log on
                          LittleFS, MeshCore reports, the gateway's totals); wind/
@@ -703,10 +706,24 @@ GNSS receivers on a UART (`iTransport`): `nmea/` holds what they share,
   `xShell` (help, tags, get, set, pin, lock, log: set only on editable
   fields with xHmi's rules, PINs and audit, its own unlock/lockout; 64
   byte RX ring from the ISR, 512 byte output ring, listings a line at a
-  time as room frees; 968 bytes on an M4). `inc/xDisplayMirror.h`: one GUI
+  time as room frees; 1976 bytes on an M4, 968 before the logins).
+  Logins (`setAuth(xShellAuth)`, `terminal/src/xShellAuth.cpp`, iAuth via
+  `IAUTH_DIR`): nothing runs before a login; roles replace PINs (viewer
+  reads; operator sets no-level and operator fields; admin also engineer
+  fields and `user list/add/del/passwd`; all `whoami`, `passwd`, `logout`;
+  `pin`/`lock` refused). `loaded` (the owner's `loadUsers()` result, default
+  Failed) Missing with an empty table asks for the first admin (name,
+  password twice); anything else without users refuses all logins.
+  Passwords echoed as stars, wiped from the line, the RX ring slot and
+  `pw_` once used. PBKDF2 `stepIterations` (250) a poll, the RX ring not
+  read meanwhile. iAuth's `Lockout`; `idleLogoutMs` (10 min) also ends a
+  half-done dialogue; the table's generation checked at each command
+  (removed: logged out; role changes taken). Changes saved at once, the
+  table loaded back from the store if it refuses. Optional table lock
+  (`lock`/`unlock`), never held across a poll. `shell_auth_test` (78). `inc/xDisplayMirror.h`: one GUI
   on two displays (idle when each is idle or failed). Tests:
   `terminal_test` (a VT100 model, a UART that reads its buffer when the
-  send finishes), `shell_test`, `cell_test`. The VT100 sequences are
+  send finishes), `shell_test`, `shell_auth_test`, `cell_test`. The VT100 sequences are
   general knowledge. Run in PuTTY (Windows, 115200 over the ST-LINK's
   virtual COM port, UTF-8) on the L432KC bring-up, 2026-10-19:
   `xTerminal<40, 7, 14, 79>` with an `xCell` of five `xLabel`s under `xGui`,
@@ -1209,6 +1226,33 @@ GNSS receivers on a UART (`iTransport`): `nmea/` holds what they share,
   `modbus_rtu_master_test` 15). M4F/M0+ gnu++14 -Os: 3.6 KB code, 9.6 KB RAM
   for the master, a vane and 2 and 10 minute means. From a claude.ai session
   (`isensor_wind`) moved here; Claude-WX keeps the mechanics.
+
+### iAuth
+The owner's choices (2026-12-07): a terminal login with no password in the
+firmware (a new device, or one after a factory reset, asks at the serial
+terminal for its first admin: the cable is the proof of presence), one user
+table for the terminal and the web server, the B-L475E-IOT01A first, then
+Wi-Fi set up from a screen in PuTTY (typed or picked from a scan) and by
+shell commands. Phases: 1 this module; 2 `xShell`'s login; 3 `WebAuth` on
+the same table; 4 the L475's store on LittleFS, the Wi-Fi screen and an
+ISM43362 scan.
+- Platform-free, `iauth` (static), SHA-256 from iRadio's `crypto/inc`
+  (`IRADIO_DIR`). `auth::Role` has WebRole's values; `auth::User` WebUser's
+  fields with the name held (32 bytes), so `tools/web_user.py`'s hashes fit.
+- `Pbkdf2` (one block, pads hashed once: two SHA-256 blocks an iteration;
+  20000 iterations about 1.6 s on an 80 MHz M4 by estimate, not measured),
+  `UserTable` (16 users; names 1..31 printable ASCII without space, quote or
+  backslash; passwords 8..63 printable ASCII; the last admin can't go; blob
+  "AUTH" v1, LE, 85 bytes a user, SHA-256's first 8 bytes as a check, all or
+  nothing, a table without an admin refused), `makeUser()`/`UserMaker`,
+  `PasswordCheck` (unknown names against a stand-in at 20000 iterations;
+  `generation()` must not move), `Lockout` (3, 30 s doubling to 15 min, wraps),
+  `iUserStore` (Missing is the only "no users"; Failed must not be).
+- `loadUsers()`/`saveUsers()` (`iUserStore.h`): through a scratch buffer,
+  wiped after; anything but Ok leaves the table empty. An empty table
+  decodes Ok; xShell treats that as "no logins", not setup.
+- `auth_test` (163). 5.0 KB code (M4F, gnu++14 -Os). Used by `xShell`'s
+  logins (phase 2, see iDisplay's terminal); `WebAuth` not yet.
 
 ### PLCTransport: its own repository now
 The PLC tag database (`PlcTagRegistry`), the CIP tag codec and TCP
@@ -1996,11 +2040,13 @@ cmake -S iRadio -B build -DSENSOR_FW_HARDWARE=HOST \
       -DITRANSPORT_BUILD_WIRINGPI=OFF -DSENSOR_FW_BUILD_TESTS=ON   # davis, rfm95, sx126x, aes_cmac, lorawan, meshcore tests
 cmake -S iCan -B build -DSENSOR_FW_HARDWARE=HOST \
       -DITRANSPORT_BUILD_WIRINGPI=OFF -DSENSOR_FW_BUILD_TESTS=ON   # mcp2515_test (+ mcp2515_ref_test, bxcan_test, bxcan_defs_test with their dirs)
+cmake -S iAuth -B build -DSENSOR_FW_BUILD_TESTS=ON                 # auth_test
 cmake -S iWeather -B build -DSENSOR_FW_BUILD_TESTS=ON \
       [-DLITTLEFS_DIR=<littlefs v2.9.3>]                          # rain and wind tests (wind uses itransport's headers)
 ```
 
-Last known results: iNetTransport 53 with MBEDTLS_DIR, LITTLEFS_DIR and
+Last known results: iDisplay 29 (2026-12-07, levels 0 and 3: shell_auth_test
+and iAuth's auth_test new), iAuth 1. iNetTransport 53 with MBEDTLS_DIR, LITTLEFS_DIR and
 STM32L4_HAL_DIR (2026-12-07: HttpDate_test and CsvDayLog_test new), isensor
 47 with LPS22HB_REF_DIR (lps22hb_ref_test new), PLCTransport 9 against it. iNetTransport 51 with MBEDTLS_DIR, LITTLEFS_DIR and
 STM32L4_HAL_DIR (2026-12-07: BringupWeb_test new). iNetTransport 50 with
@@ -2300,6 +2346,9 @@ which records the commit in `SOURCE.txt`; fix bugs here, then sync.
 57. The B-L475E-IOT01A's data log: the HTS221 and LPS22HB on I2C2, the RTC
     set from an HTTP Date header, and `CsvDayLog`'s daily CSV files on the
     QSPI flash, listed and downloaded through the web server.
+58. Logins on the serial terminal: `iAuth` (PBKDF2 a step at a time, the
+    user table and its blob, lockout) and `xShell`'s login, with the first
+    admin made at the terminal on a new device.
 
 ## Open items
 

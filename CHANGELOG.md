@@ -10,6 +10,30 @@ pull request, newest first.
 ### 2026-12-07
 
 #### Added
+- `iAuth/`, a new module: users and passwords for a device's ways in, to be
+  shared by the serial terminal (`xShell`) and the web server (`WebAuth`), so
+  one admin works on both. Platform-free: no RTOS, no heap, no mbedTLS
+  (iRadio's SHA-256). It is the first part of a terminal login, with a first
+  admin made at the terminal on a new device and Wi-Fi set up over PuTTY.
+  - `Pbkdf2`: PBKDF2-HMAC-SHA256 (one 32 byte block), worked a few
+    iterations at a time so the slow hash never holds up a thread.
+  - `UserTable`: up to 16 users with roles (Viewer, Operator, Admin, as
+    WebAuth's), unique valid names, and the last admin never removed or
+    demoted. One stored blob ("AUTH", version 1, 85 bytes a user, an 8 byte
+    SHA-256 check) taken whole or refused.
+  - `makeUser()`/`UserMaker`: a fresh salt from a hardware RNG and the hash,
+    the same entry iNetTransport's `tools/web_user.py` makes.
+  - `PasswordCheck`: a login a step at a time. An unknown name costs as much
+    as a wrong password, the hash is compared in constant time, and a table
+    changed mid-check is a refusal.
+  - `Lockout`: after 3 wrong passwords, 30 s, doubling to 15 minutes.
+  - `iUserStore`: load (Ok, Missing, or Failed, which is never taken as "no
+    users"), save, erase.
+
+  `auth_test` (152 checks, ASan and UBSan) uses RFC 7914's PBKDF2-HMAC-SHA256
+  vector and values from Python's hashlib. 9 deliberate breaks were caught.
+  It compiles for Cortex-M4F, gnu++14 -Os, with no warnings (5.0 KB of code).
+  Nothing uses it yet.
 - A data log on the B-L475E-IOT01A's QSPI flash
   (`iNetTransport/examples/b_l475e_iot01a_bringup`): the board's HTS221 and
   LPS22HB on I2C2, the time from an HTTP Date header, and a record a minute

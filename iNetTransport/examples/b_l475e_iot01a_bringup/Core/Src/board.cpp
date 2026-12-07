@@ -11,6 +11,7 @@
 
 SPI_HandleTypeDef  hspi3;
 UART_HandleTypeDef huart1;
+RNG_HandleTypeDef  hrng;
 
 static int s_lseOk = 0;
 static uint32_t s_resetFlags = 0;
@@ -76,7 +77,8 @@ void board_clock_init(void) {
 	lse.PLL.PLLState = RCC_PLL_NONE;
 	s_lseOk = HAL_RCC_OscConfig(&lse) == HAL_OK;
 
-	// MSI 4 MHz -> PLL x40 /2 -> 80 MHz.
+	// MSI 4 MHz -> PLL x40 (160 MHz) /2 -> 80 MHz. Q /4: 40 MHz for the RNG
+	// (board_rng_init), which wants at most 48 MHz.
 	RCC_OscInitTypeDef osc = {};
 	osc.OscillatorType = RCC_OSCILLATORTYPE_MSI;
 	osc.MSIState = RCC_MSI_ON;
@@ -87,7 +89,7 @@ void board_clock_init(void) {
 	osc.PLL.PLLM = 1;
 	osc.PLL.PLLN = 40;
 	osc.PLL.PLLP = RCC_PLLP_DIV7;
-	osc.PLL.PLLQ = RCC_PLLQ_DIV2;
+	osc.PLL.PLLQ = RCC_PLLQ_DIV4;
 	osc.PLL.PLLR = RCC_PLLR_DIV2;
 	if (HAL_RCC_OscConfig(&osc) != HAL_OK) Error_Handler();
 
@@ -204,6 +206,23 @@ void board_init(void) {
 	gpio_init();
 	spi3_init();
 	uart1_init();
+}
+
+// The true random number generator, for mbedTLS's entropy
+// (iNetTransport/hw/stm32/src/TlsStm32Rng.cpp). Its kernel clock is CLK48,
+// taken from the main PLL's Q output (40 MHz). The RNG's clock error
+// detection wants its clock above HCLK / 16 (5 MHz): general knowledge of
+// RM0351, not checked here. 0 if it didn't start.
+int board_rng_init(void) {
+	RCC_PeriphCLKInitTypeDef pc = {};
+	pc.PeriphClockSelection = RCC_PERIPHCLK_RNG;
+	pc.RngClockSelection = RCC_RNGCLKSOURCE_PLL;   // also enables the PLL's 48M1CLK (Q) output
+	if (HAL_RCCEx_PeriphCLKConfig(&pc) != HAL_OK) return 0;
+	__HAL_RCC_RNG_CLK_ENABLE();
+	hrng.Instance = RNG;
+	if (HAL_RNG_Init(&hrng) != HAL_OK) return 0;
+	uint32_t r;
+	return HAL_RNG_GenerateRandomNumber(&hrng, &r) == HAL_OK;
 }
 
 // ---- MSP: pins, clocks and NVIC behind each HAL_xxx_Init ----

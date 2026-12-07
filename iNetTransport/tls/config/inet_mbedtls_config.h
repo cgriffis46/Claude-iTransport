@@ -1,6 +1,6 @@
-// mbedTLS 3.6 configuration for iNetTransport's HTTPS server: just what a
-// TLS 1.2 server with an ECDSA P-256 certificate needs, sized for an
-// STM32F207 (Cortex-M3, 128 KB RAM). Built with
+// mbedTLS 3.6 configuration for iNetTransport's HTTPS server and its TLS
+// client (MQTT to AWS IoT Core): TLS 1.2 only, sized for an STM32F207 or
+// an STM32L475 (128 KB RAM). Built with
 //   -DMBEDTLS_CONFIG_FILE="\"inet_mbedtls_config.h\""
 //
 // Browsers all speak TLS 1.2 with ECDHE-ECDSA-AES128-GCM-SHA256, so that
@@ -20,14 +20,21 @@
 #define MBEDTLS_NO_PLATFORM_ENTROPY
 #define MBEDTLS_ENTROPY_HARDWARE_ALT
 #endif
-// No time() on the target: certificate dates aren't checked by the server
-// (it doesn't verify client certificates), and ticket keys don't rotate.
+// No time() on the target (MBEDTLS_HAVE_TIME_DATE undefined): no
+// certificate's dates are checked, by the server or the client, and ticket
+// keys don't rotate. The client still checks the chain, the signatures and
+// the server's name.
 
 // ---- TLS ----
 #define MBEDTLS_SSL_TLS_C
 #define MBEDTLS_SSL_SRV_C
+#define MBEDTLS_SSL_CLI_C                   // MbedTlsClient
 #define MBEDTLS_SSL_PROTO_TLS1_2
 #define MBEDTLS_KEY_EXCHANGE_ECDHE_ECDSA_ENABLED
+// AWS IoT Core's endpoints present RSA certificates (Amazon Root CA 1),
+// so the client also takes ECDHE with an RSA server certificate.
+#define MBEDTLS_KEY_EXCHANGE_ECDHE_RSA_ENABLED
+#define MBEDTLS_SSL_ALPN                    // AWS IoT's MQTT on port 443 ("x-amzn-mqtt-ca")
 #define MBEDTLS_SSL_EXTENDED_MASTER_SECRET
 #define MBEDTLS_SSL_ENCRYPT_THEN_MAC
 #define MBEDTLS_SSL_SERVER_NAME_INDICATION
@@ -37,8 +44,12 @@
 #define MBEDTLS_SSL_CIPHERSUITES \
     MBEDTLS_TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256, \
     MBEDTLS_TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384, \
-    MBEDTLS_TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256
-// A browser may send records of up to 16 KB; ours are at most 4 KB.
+    MBEDTLS_TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256, \
+    MBEDTLS_TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256, \
+    MBEDTLS_TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384, \
+    MBEDTLS_TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256
+// A peer may send records of up to 16 KB (and a server's certificate
+// chain comes in one); ours are at most 4 KB.
 #define MBEDTLS_SSL_IN_CONTENT_LEN          16384
 #define MBEDTLS_SSL_OUT_CONTENT_LEN         4096
 
@@ -61,6 +72,12 @@
 
 // ---- public-key crypto ----
 #define MBEDTLS_BIGNUM_C
+// RSA: to check an RSA server's certificates and key exchange (AWS), and
+// for a client key made by the AWS console (RSA 2048). PKCS#1 v1.5 is what
+// TLS 1.2 and X.509 use; v2.1 (PSS) for servers that sign with it.
+#define MBEDTLS_RSA_C
+#define MBEDTLS_PKCS1_V15
+#define MBEDTLS_PKCS1_V21
 #define MBEDTLS_ECP_C
 #define MBEDTLS_ECDH_C
 #define MBEDTLS_ECDSA_C

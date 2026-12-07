@@ -29,7 +29,13 @@ void vAssertCalled(const char *file, int line);
 #define configTICK_RATE_HZ                       ((TickType_t)1000)
 #define configMAX_PRIORITIES                     (56)
 #define configMINIMAL_STACK_SIZE                 ((uint16_t)128)
+#if defined(BRINGUP_AWS) && BRINGUP_AWS
+/* TLS to AWS: a connection's mbedTLS buffers and handshake (about 25 KB, more
+ * at the peak), the certificates and key parsed, the MQTT thread's stack. */
+#define configTOTAL_HEAP_SIZE                    ((size_t)(76 * 1024))
+#else
 #define configTOTAL_HEAP_SIZE                    ((size_t)(48 * 1024))
+#endif
 /* heap_4 zeroes a block when it is freed: a client thread's stack (what
  * the connection's data passed through) doesn't rest in RAM after it
  * ends. Ignored by kernels before V10.5.0 (general knowledge; services.cpp

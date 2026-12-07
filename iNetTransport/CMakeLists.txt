@@ -230,6 +230,26 @@ if(SENSOR_FW_BUILD_TESTS)
         target_link_libraries(Tls_test PRIVATE inet_tls inet_sockets inet_mqtt inet_http Threads::Threads)
         add_test(NAME Tls_test COMMAND Tls_test WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/tls)
     endif()
+    # xMqttClient over TLS (MbedTlsClient), mutual TLS as AWS IoT Core
+    # asks, through the simulated W5500 to an MbedTlsServer in front of
+    # SimMqttBroker; and MbedTlsClient against openssl s_server.
+    if(TARGET inet_tls)
+        add_executable(xMqttTls_test tls/test/xMqttTls_test.cpp ${XNET_SOURCES})
+        target_include_directories(xMqttTls_test PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/test/stub
+            ${CMAKE_CURRENT_SOURCE_DIR}/test/sim
+            ${CMAKE_CURRENT_SOURCE_DIR}/hw/freertos/inc
+            ${CMAKE_CURRENT_SOURCE_DIR}/tls/test)
+        target_link_libraries(xMqttTls_test PRIVATE inet_tls w5500_driver inet_mqtt inet_http Threads::Threads)
+        add_test(NAME xMqttTls_test COMMAND xMqttTls_test)
+        set_tests_properties(xMqttTls_test PROPERTIES TIMEOUT 120)
+    endif()
+    if(UNIX AND TARGET inet_tls)
+        add_executable(MbedTlsClient_test tls/test/MbedTlsClient_test.cpp)
+        target_include_directories(MbedTlsClient_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tls/test)
+        target_link_libraries(MbedTlsClient_test PRIVATE inet_tls)
+        add_test(NAME MbedTlsClient_test COMMAND MbedTlsClient_test)
+    endif()
     # A device's own certificate, read back by openssl and mbedTLS.
     if(UNIX AND TARGET inet_tls)
         add_executable(DeviceCert_test tls/test/DeviceCert_test.cpp)

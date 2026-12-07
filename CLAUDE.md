@@ -59,7 +59,7 @@ iTransport/itransport/   transports: the seam between "how we talk to a chip"
 isensor/                 sensor base classes and one folder per sensor driver
 iNetTransport/           network interfaces (W5500 Ethernet, ESP-AT Wi-Fi,
                          ATWINC1500 and ISM43362 Wi-Fi, lwIP or OS sockets, DHCP, DNS, SNTP), MQTT and HTTP
-                         clients, a web server that serves files, and
+                         clients (MQTT over TLS to AWS IoT), a web server that serves files, and
                          storage/ for them (SPI flash + LittleFS, FatFs);
                          HTTPS and logins, a captive portal's parts, provision/
                          (the setup AP's rules) and hw/esp32 (ESP-IDF's Wi-Fi, NVS)
@@ -1606,6 +1606,65 @@ then a bring-up firmware (written, not run on the board yet: below).
   58.8 KB RAM (48 KB heap), no warnings but services.cpp's on 10.3.1.
   Not run on the board.
 
+### iNetTransport: TLS client and AWS IoT Core (B-L475E-IOT01A)
+The owner's choices (2026-12-07): mbedTLS on the MCU (not the ISM43362's own
+TLS), our MqttClient/xMqttClient (not coreMQTT), the thing's certificate and
+key in a git-ignored header for now (QSPI flash later). X-CUBE-AWS v3.0.0
+(cgriffis46/Claude-AWS-Interface) is for the B-U585I-IOT02A only (TF-M, the
+MXCHIP module); nothing of it is used.
+- `tls/MbedTlsClient`: one TLS 1.2 client connection, an `iTlsSession`
+  (`handshake`, `read`, `write`, `close`, `pending`). Config: `caPem`,
+  `serverName` (checked, and sent as SNI), optional `certPem`/`keyPem` (RSA or
+  EC P-256), optional `alpn` (nullptr-ended). `begin()` parses once; no
+  authority, no name, or a certificate without its key is refused (never a
+  connection to whoever answers). `error()`, `verifyFlags()`, `alpn()`.
+  Not thread safe: its user serialises it.
+- `inet_mbedtls_config.h` now has the client, RSA (PKCS#1 v1.5/v2.1),
+  ECDHE-RSA suites and ALPN: AWS's ATS endpoints present RSA certificates under
+  Amazon Root CA 1. Still TLS 1.2 only; without `MBEDTLS_HAVE_TIME_DATE` no
+  certificate's dates are checked (chain, signatures, name are).
+- `xMqttClient::Config::tls`: a handshake on each connection, made before
+  `tcpUp_` is set (no other thread touches the connection then), so publishers
+  never wait for it. mbedTLS can't read and write one context at once: with
+  TLS the MQTT thread waits with `xClient::waitReadable()` (new: sleeps until
+  bytes or a close, takes none) outside the session's mutex, then reads under
+  it (`tlsRecordMs`, 2 s, for the rest of a record); `pending()` skips the wait
+  while decrypted bytes remain. Plain TCP is unchanged.
+- `MbedTlsServer::Config::clientCaPem`: mutual TLS (VERIFY_REQUIRED).
+- Tests: `MbedTlsClient_test` (14) against `openssl s_server` (its `-cert`
+  sends only the leaf: the rest goes in `-cert_chain`), with mbedTLS's heap
+  counted: a connection's peak about 31 KB on a 64-bit PC; the key keeps what
+  its first uses make (RSA blinding values, 1.8 KB over two connections; EC
+  264 B), then each connection gives back all it took. `xMqttTls_test` (56):
+  xMqttClient over MbedTlsClient through `SimW5500` to a TLS terminator
+  (`MbedTlsServer`, client certificates required) in front of `SimMqttBroker`;
+  ThreadSanitizer clean. The terminator must stop sending once its connection
+  is gone: the client reconnects on the same simulated socket, and a late send
+  lands in the next connection (it did, as alternating decode errors).
+  Certificates: `tls/test/make_tls_client_certs.sh` -> `TlsClientCerts.h`.
+- `examples/b_l475e_iot01a_bringup` builds `b_l475e_iot01a_aws` too with
+  `-DMBEDTLS_DIR`: the bring-up's steps, then `Core/Src/aws.cpp` (status to
+  `dt/<thing>/status` every 30 s, QoS 1; `cmd/<thing>/#` logged; handshake
+  failures explained). `aws_secrets.h` (git-ignored, `.example` beside it),
+  `aws_root_ca.h` (Amazon Root CA 1 and 3 from Ubuntu's ca-certificates,
+  fingerprints in the header; amazontrust.com unreachable here). The RNG
+  (`board_rng_init()`) on CLK48 from PLL Q /4 = 40 MHz (`INET_TLS_HARDWARE_RNG`,
+  `hw/stm32/src/TlsStm32Rng.cpp`). mbedTLS's calloc is FreeRTOS's, refusing
+  what heap_4's largest free block can't hold (the malloc-failed hook panics).
+  Heap 76 KB in the AWS build (`BRINGUP_AWS`; heap_4.c compiled per
+  firmware), MQTT thread stack 6 KB (`AWS_MQTT_STACK`; mbedTLS's biggest frame
+  ~1.1 KB by `-fstack-usage`, chains not added up). 138 KB flash, 90.9 KB RAM
+  (with a throwaway thing; without `aws_secrets.h` and a Wi-Fi network the AWS
+  code is gc'd away and the size means nothing). Not run on the board or
+  against AWS; the README has the console steps and an IoT policy (general
+  knowledge of the policy syntax).
+- The ARM build here: xPack GCC 14.2.1-1.1 from GitHub releases; ST's
+  stm32l4xx_hal_driver, cmsis_device_l4, stm32_mw_freertos v10.3.1_20230818
+  (`-DFREERTOS_DIR=<it>/Source`), CMSIS_5 5.9.0 (`-DSTM32_CMSIS_DIR=<it>/CMSIS/Core`),
+  mbedTLS 3.6.2 cloned from GitHub. Host builds share `iNetTransport/lib/`
+  (`INET_LIB_DIR`): a sanitizer build overwrites the plain archives, so
+  rebuild with `--clean-first` after one.
+
 ## Debugging on hardware
 
 The owner captures with a Saleae logic analyser and sends the CSV
@@ -1726,7 +1785,9 @@ cmake -S iWeather -B build -DSENSOR_FW_BUILD_TESTS=ON \
       [-DLITTLEFS_DIR=<littlefs v2.9.3>]                          # rain and wind tests (wind uses itransport's headers)
 ```
 
-Last known results: iNetTransport 43 with ISM43362_REF_DIR and no other
+Last known results: iNetTransport 47 with MBEDTLS_DIR and no other dirs
+(2026-12-07: MbedTlsClient_test and xMqttTls_test new; 46 at ITRANSPORT_DEBUG
+3), PLCTransport 9 against it. iNetTransport 43 with ISM43362_REF_DIR and no other
 dirs (2026-12-06, Stm32EsWifiSpiBus_test new; Ism43362_test and
 Ism43362Ref_test new before it). isensor 47 with HTS221_REF_DIR (2026-12-06, hts221_test and
 hts221_ref_test new; hts221's at levels 0 and 3). iRadio 34 (2026-12-06, levels 0 and 3, with
@@ -2006,6 +2067,9 @@ which records the commit in `SOURCE.txt`; fix bugs here, then sync.
     against.
 53. The B-L475E-IOT01A Wi-Fi bring-up: `Stm32EsWifiSpiBus` (the module's
     SPI3 side) and FreeRTOS firmware that joins and serves echo.
+54. AWS IoT Core from the B-L475E-IOT01A: `MbedTlsClient` (mutual TLS on
+    mbedTLS, checked against OpenSSL), TLS in `xMqttClient`, and the bring-up's
+    AWS build.
 
 ## Open items
 
@@ -2189,6 +2253,13 @@ which records the commit in `SOURCE.txt`; fix bugs here, then sync.
   target (general knowledge). Not written: the photoeye application
   (teach-in, thresholds, the web/PLC tags), several sensors on one bus
   (XSHUT and address change), the VL53L5CX/L7CX/L8 multizone parts.
+- AWS IoT: `MbedTlsClient` and xMqttClient over TLS have run only on the PC
+  (OpenSSL and mbedTLS servers); the AWS build has never connected to AWS or
+  run on the board. No clock, so no certificate dates checked (an SNTP
+  client over the module's UDP, or the time from an HTTP Date header, would
+  give one). The key is in flash in the clear. No Device Shadow, Jobs, OTA,
+  fleet provisioning or port 443 (ALPN is there, untried with AWS). Handshake
+  time, heap and stack on the M4 are estimates.
 - ISM43362: not run on a module; the bring-up firmware and
   `Stm32EsWifiSpiBus` are written and built, not run (WAKEUP's level and
   how fast READY falls after the last word are unknown); SPI3 not shared

@@ -3,11 +3,12 @@
 #include <cstdint>
 #include "iLock.h"
 #include "lfs.h"
-#include "SpiNorFlash.h"
+#include "iNorFlash.h"
 
-// LittleFS on a SpiNorFlash: a file system that survives a power cut at
-// any moment (a file being written is either its old self or its new
-// one), and spreads wear over the chip. Its buffers are all here, so it
+// LittleFS on a NOR flash chip (any iNorFlash: SpiNorFlash, QspiNorFlash):
+// a file system that survives a power cut at any moment (a file being
+// written is either its old self or its new one), and spreads wear over
+// the chip. Its buffers are all here, so it
 // never calls malloc (build lfs.c with LFS_NO_MALLOC).
 //
 //     LittleFsNor::Config c;
@@ -30,7 +31,7 @@ public:
         bool     formatIfNeeded = true; // mount() formats when there is no file system
     };
 
-    LittleFsNor(SpiNorFlash& flash, const Config& cfg);
+    LittleFsNor(iNorFlash& flash, const Config& cfg);
 
     // After the flash's begin(). false: see error() (an lfs_error), or
     // the flash's.
@@ -56,7 +57,7 @@ private:
     static int erase(const struct lfs_config* c, lfs_block_t block);
     static int sync(const struct lfs_config* c);
 
-    SpiNorFlash&      flash_;
+    iNorFlash&        flash_;
     Config            cfg_;
     lfs_t             lfs_;
     struct lfs_config lcfg_;

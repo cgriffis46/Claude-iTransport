@@ -1,7 +1,7 @@
 #include "LittleFsNor.h"
 #include <cstring>
 
-LittleFsNor::LittleFsNor(SpiNorFlash& flash, const Config& cfg) : flash_(flash), cfg_(cfg) {
+LittleFsNor::LittleFsNor(iNorFlash& flash, const Config& cfg) : flash_(flash), cfg_(cfg) {
     std::memset(&lfs_, 0, sizeof lfs_);
     std::memset(&lcfg_, 0, sizeof lcfg_);
     lcfg_.context = this;
@@ -11,7 +11,7 @@ LittleFsNor::LittleFsNor(SpiNorFlash& flash, const Config& cfg) : flash_(flash),
     lcfg_.sync = sync;
     lcfg_.read_size = 16;
     lcfg_.prog_size = 16;
-    lcfg_.block_size = SpiNorFlash::kSectorBytes;
+    lcfg_.block_size = iNorFlash::kSectorBytes;
     lcfg_.cache_size = kCacheBytes;
     lcfg_.lookahead_size = kLookaheadBytes;
     lcfg_.block_cycles = cfg_.blockCycles;
@@ -22,13 +22,13 @@ LittleFsNor::LittleFsNor(SpiNorFlash& flash, const Config& cfg) : flash_(flash),
 
 int LittleFsNor::read(const struct lfs_config* c, lfs_block_t block, lfs_off_t off, void* buf, lfs_size_t size) {
     LittleFsNor& me = *static_cast<LittleFsNor*>(c->context);
-    const uint32_t addr = (me.cfg_.firstSector + block) * SpiNorFlash::kSectorBytes + off;
+    const uint32_t addr = (me.cfg_.firstSector + block) * iNorFlash::kSectorBytes + off;
     return me.flash_.read(addr, buf, size) ? 0 : LFS_ERR_IO;
 }
 
 int LittleFsNor::prog(const struct lfs_config* c, lfs_block_t block, lfs_off_t off, const void* buf, lfs_size_t size) {
     LittleFsNor& me = *static_cast<LittleFsNor*>(c->context);
-    const uint32_t addr = (me.cfg_.firstSector + block) * SpiNorFlash::kSectorBytes + off;
+    const uint32_t addr = (me.cfg_.firstSector + block) * iNorFlash::kSectorBytes + off;
     ++me.programs_;
     return me.flash_.program(addr, buf, size) ? 0 : LFS_ERR_IO;
 }
@@ -36,7 +36,7 @@ int LittleFsNor::prog(const struct lfs_config* c, lfs_block_t block, lfs_off_t o
 int LittleFsNor::erase(const struct lfs_config* c, lfs_block_t block) {
     LittleFsNor& me = *static_cast<LittleFsNor*>(c->context);
     ++me.erases_;
-    return me.flash_.erase((me.cfg_.firstSector + block) * SpiNorFlash::kSectorBytes) ? 0 : LFS_ERR_IO;
+    return me.flash_.erase((me.cfg_.firstSector + block) * iNorFlash::kSectorBytes) ? 0 : LFS_ERR_IO;
 }
 
 int LittleFsNor::sync(const struct lfs_config*) {
@@ -46,7 +46,7 @@ int LittleFsNor::sync(const struct lfs_config*) {
 bool LittleFsNor::mount() {
     iLockGuard g(cfg_.lock);
     if (mounted_) return true;
-    const uint32_t sectors = flash_.size() / SpiNorFlash::kSectorBytes;
+    const uint32_t sectors = flash_.size() / iNorFlash::kSectorBytes;
     if (sectors == 0 || cfg_.firstSector >= sectors) {
         error_ = LFS_ERR_INVAL;
         return false;
@@ -73,7 +73,7 @@ bool LittleFsNor::format() {
     }
     if (lcfg_.block_count == 0) {
         lcfg_.block_count = cfg_.sectors ? cfg_.sectors
-                                         : flash_.size() / SpiNorFlash::kSectorBytes - cfg_.firstSector;
+                                         : flash_.size() / iNorFlash::kSectorBytes - cfg_.firstSector;
     }
     error_ = lfs_format(&lfs_, &lcfg_);
     if (error_ == 0) error_ = lfs_mount(&lfs_, &lcfg_);

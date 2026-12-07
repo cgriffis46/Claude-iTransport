@@ -16,6 +16,7 @@
 #ifdef RAIN_HAVE_LITTLEFS
 #include <mutex>
 #include "LittleFsRainStore.h"
+#include "SpiNorFlash.h"
 #include "SimSpiNor.h"
 #endif
 

@@ -43,6 +43,14 @@ void vApplicationStackOverflowHook(TaskHandle_t, char *name) {
 
 void vApplicationMallocFailedHook(void) { panic("FreeRTOS heap exhausted: raise configTOTAL_HEAP_SIZE"); }
 
+// newlib's assert() (LittleFS's LFS_ASSERT): said on the log, instead of
+// abort(), which would pull in raise() and the _kill/_getpid stubs.
+void __assert_func(const char *file, int line, const char *, const char *expr) {
+	static char msg[128];
+	snprintf(msg, sizeof msg, "assert failed: %s:%d: %s", file, line, expr);
+	panic(msg);
+}
+
 void vAssertCalled(const char *file, int line) {
 	static char msg[96];
 	snprintf(msg, sizeof msg, "assert failed: %s:%d", file, line);

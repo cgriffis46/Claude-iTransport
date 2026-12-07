@@ -10,7 +10,7 @@ pull request, newest first.
 ### 2026-12-07
 
 #### Added
-- `iAuth/`, a new module: users and passwords for a device's ways in, to be
+- `iAuth/`, a new module ([#87](https://github.com/cgriffis46/Claude-iTransport/pull/87)): users and passwords for a device's ways in, to be
   shared by the serial terminal (`xShell`) and the web server (`WebAuth`), so
   one admin works on both. Platform-free: no RTOS, no heap, no mbedTLS
   (iRadio's SHA-256). It is the first part of a terminal login, with a first
@@ -36,7 +36,7 @@ pull request, newest first.
   `loadUsers()`/`saveUsers()` load and save the table through a scratch
   buffer (wiped after); a corrupt or unreadable store leaves the table empty,
   never half loaded.
-- Logins on the serial terminal (`xShell::setAuth()`, iDisplay's
+- Logins on the serial terminal ([#87](https://github.com/cgriffis46/Claude-iTransport/pull/87); `xShell::setAuth()`, iDisplay's
   `idisplay_terminal`, which now links iAuth through `IAUTH_DIR`). With
   logins on, nothing runs until a user logs in, and the role replaces the
   PINs: a viewer reads (help, tags, get, log), an operator also sets fields

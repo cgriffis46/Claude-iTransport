@@ -83,6 +83,9 @@ int main() {
               "/ is index.html, typed, sized, not cached stale");
         r = w.request("GET /app.css");
         check(has(r, "text/css") && Web::body(r) == kCss, "a stylesheet");
+        check(HttpStaticFiles::contentType("/log/20261207.csv") == std::string("text/csv; charset=utf-8") &&
+                  HttpStaticFiles::contentType("/A.CSV") == std::string("text/csv; charset=utf-8"),
+              "a .csv file is text/csv");
         r = w.request("GET /app.js", "Accept-Encoding: br, gzip;q=0.8\r\n");
         check(has(r, "Content-Encoding: gzip\r\n") && has(r, "text/javascript") &&
                   Web::body(r) == std::string(reinterpret_cast<const char*>(kGz), sizeof kGz),

@@ -87,6 +87,57 @@
 #endif
 #endif
 
+/* The time of day (clock.cpp): the RTC on the LSE, set from the Date header
+ * of an HTTP answer from TIME_URL (plain HTTP; any server with a clock sends
+ * one: RFC 9110). Google's generate_204 answers with no body. A date before
+ * TIME_MIN_UTC (2026-01-01) is refused as wrong. Again every TIME_SYNC_MS,
+ * every TIME_RETRY_MS until the first. Not in the AWS build. */
+#ifndef TIME_URL
+#define TIME_URL "http://www.google.com/generate_204"
+#endif
+#ifndef TIME_MIN_UTC
+#define TIME_MIN_UTC 1767225600u
+#endif
+#ifndef TIME_SYNC_MS
+#define TIME_SYNC_MS (6u * 3600u * 1000u)
+#endif
+#ifndef TIME_RETRY_MS
+#define TIME_RETRY_MS 60000u
+#endif
+
+/* The board's HTS221 and LPS22HB on I2C2 (sensors.cpp): their drivers run
+ * every SENSOR_POLL_MS; a reading older than SENSOR_STALE_MS counts as none. */
+#ifndef SENSOR_POLL_MS
+#define SENSOR_POLL_MS 10u
+#endif
+#ifndef SENSOR_STALE_MS
+#define SENSOR_STALE_MS 5000u
+#endif
+
+/* The data log (datalog.cpp, with LittleFS: CMake's BRINGUP_LOG, on with
+ * LITTLEFS_DIR): a record every LOG_PERIOD_MS into a CSV file a day under
+ * /www/log on the QSPI flash, LOG_FLUSH_RECORDS records an append (or the
+ * oldest LOG_FLUSH_MS old). Days are UTC + LOG_DAY_OFFSET_S. Files go,
+ * oldest first, when less than LOG_MIN_FREE_KB is free. */
+#ifndef BRINGUP_LOG
+#define BRINGUP_LOG 0
+#endif
+#ifndef LOG_PERIOD_MS
+#define LOG_PERIOD_MS 60000u
+#endif
+#ifndef LOG_FLUSH_RECORDS
+#define LOG_FLUSH_RECORDS 10u
+#endif
+#ifndef LOG_FLUSH_MS
+#define LOG_FLUSH_MS 600000u
+#endif
+#ifndef LOG_DAY_OFFSET_S
+#define LOG_DAY_OFFSET_S 0
+#endif
+#ifndef LOG_MIN_FREE_KB
+#define LOG_MIN_FREE_KB 512u
+#endif
+
 /* How often the statistics line is logged, ms. */
 #ifndef STATS_PERIOD_MS
 #define STATS_PERIOD_MS 10000

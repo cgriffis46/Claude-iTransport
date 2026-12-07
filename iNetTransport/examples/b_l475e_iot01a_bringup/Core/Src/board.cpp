@@ -8,14 +8,19 @@
 #include "main.h"
 #include "board.h"
 #include "config.h"
+#include "HttpDate.h"
 
 SPI_HandleTypeDef  hspi3;
 UART_HandleTypeDef huart1;
 RNG_HandleTypeDef  hrng;
 QSPI_HandleTypeDef hqspi;
+I2C_HandleTypeDef  hi2c2;
+RTC_HandleTypeDef  hrtc;
 
 static int s_lseOk = 0;
 static int s_qspiOk = 0;
+static int s_rtcOk = 0;
+static int s_rtcSet = 0;
 static uint32_t s_resetFlags = 0;
 
 // Interrupts that call FreeRTOS: numerically at or above
@@ -223,6 +228,123 @@ static void qspi_init(void) {
 
 int board_qspi_ok(void) { return s_qspiOk; }
 
+// I2C2 as ST's BSP (stm32l475e_iot01.c) and the l475_davis_iss example:
+// PB10 SCL, PB11 SDA (AF4, open drain, the internal pull-ups; the board's
+// own resistors aren't known here), I2C2's clock from PCLK1 (80 MHz) and
+// ST's timing word for it, 0x00702681 (100 kHz), the analog filter on. The
+// HTS221 (0x5F) and LPS22HB (0x5D) are on it, among the board's sensors.
+int board_i2c2_init(void) {
+	RCC_PeriphCLKInitTypeDef pc = {};
+	pc.PeriphClockSelection = RCC_PERIPHCLK_I2C2;
+	pc.I2c2ClockSelection = RCC_I2C2CLKSOURCE_PCLK1;
+	if (HAL_RCCEx_PeriphCLKConfig(&pc) != HAL_OK) return 0;
+	hi2c2.Instance = I2C2;
+	hi2c2.Init.Timing = 0x00702681;
+	hi2c2.Init.OwnAddress1 = 0;
+	hi2c2.Init.AddressingMode = I2C_ADDRESSINGMODE_7BIT;
+	hi2c2.Init.DualAddressMode = I2C_DUALADDRESS_DISABLE;
+	hi2c2.Init.OwnAddress2 = 0;
+	hi2c2.Init.OwnAddress2Masks = I2C_OA2_NOMASK;
+	hi2c2.Init.GeneralCallMode = I2C_GENERALCALL_DISABLE;
+	hi2c2.Init.NoStretchMode = I2C_NOSTRETCH_DISABLE;
+	if (HAL_I2C_Init(&hi2c2) != HAL_OK) return 0;
+	return HAL_I2CEx_ConfigAnalogFilter(&hi2c2, I2C_ANALOGFILTER_ENABLE) == HAL_OK;
+}
+
+// ---- the RTC: the time of day, kept through a reset ----
+//
+// On the LSE (the board's 32.768 kHz crystal: /128 /256 = 1 Hz), or the LSI
+// (32 kHz, about 1 %: /128 /250) when the LSE didn't start. The calendar
+// keeps running through a reset (the backup domain keeps its power), not
+// through a power cut (VBAT isn't backed on this board, general knowledge).
+// The backup register DR0 says the calendar was set from a server since the
+// backup domain last started (kRtcSetMagic). 24 hour format, UTC, years
+// 2000..2099. The callers serialise (clock.cpp's mutex).
+
+static const uint32_t kRtcSetMagic = 0x7C10C5E7;
+
+int board_rtc_init(void) {
+	RCC_PeriphCLKInitTypeDef pc = {};
+	if (!s_lseOk) {
+		RCC_OscInitTypeDef lsi = {};
+		lsi.OscillatorType = RCC_OSCILLATORTYPE_LSI;
+		lsi.LSIState = RCC_LSI_ON;
+		lsi.PLL.PLLState = RCC_PLL_NONE;
+		if (HAL_RCC_OscConfig(&lsi) != HAL_OK) return 0;
+	}
+	// A change of source resets the backup domain (the HAL does it): the
+	// calendar and DR0 start again.
+	pc.PeriphClockSelection = RCC_PERIPHCLK_RTC;
+	pc.RTCClockSelection = s_lseOk ? RCC_RTCCLKSOURCE_LSE : RCC_RTCCLKSOURCE_LSI;
+	if (HAL_RCCEx_PeriphCLKConfig(&pc) != HAL_OK) return 0;
+	__HAL_RCC_RTC_ENABLE();
+	hrtc.Instance = RTC;
+	hrtc.Init.HourFormat = RTC_HOURFORMAT_24;
+	hrtc.Init.AsynchPrediv = 127;
+	hrtc.Init.SynchPrediv = s_lseOk ? 255 : 249;
+	hrtc.Init.OutPut = RTC_OUTPUT_DISABLE;
+	hrtc.Init.OutPutRemap = RTC_OUTPUT_REMAP_NONE;
+	hrtc.Init.OutPutPolarity = RTC_OUTPUT_POLARITY_HIGH;
+	hrtc.Init.OutPutType = RTC_OUTPUT_TYPE_OPENDRAIN;
+	// HAL_RTC_Init writes the prescalers and leaves the calendar as it is.
+	if (HAL_RTC_Init(&hrtc) != HAL_OK) return 0;
+	s_rtcOk = 1;
+	s_rtcSet = HAL_RTCEx_BKUPRead(&hrtc, RTC_BKP_DR0) == kRtcSetMagic;
+	return 1;
+}
+
+int board_rtc_ok(void) { return s_rtcOk; }
+int board_rtc_set(void) { return s_rtcOk && s_rtcSet; }
+
+int board_rtc_read(uint32_t *utc) {
+	if (!s_rtcOk) return 0;
+	RTC_TimeTypeDef t = {};
+	RTC_DateTypeDef d = {};
+	// The time first: reading it holds the date's shadow register until
+	// the date is read (BYPSHAD 0).
+	if (HAL_RTC_GetTime(&hrtc, &t, RTC_FORMAT_BIN) != HAL_OK || HAL_RTC_GetDate(&hrtc, &d, RTC_FORMAT_BIN) != HAL_OK)
+		return 0;
+	if (d.Month < 1 || d.Month > 12 || d.Date < 1 || t.Hours > 23 || t.Minutes > 59 || t.Seconds > 59) return 0;
+	const int32_t days = httpdate::daysFromCivil(2000 + d.Year, d.Month, d.Date);
+	*utc = static_cast<uint32_t>(days) * 86400u + t.Hours * 3600u + t.Minutes * 60u + t.Seconds;
+	return 1;
+}
+
+int board_rtc_write(uint32_t utc) {
+	if (!s_rtcOk) return 0;
+	const int32_t days = static_cast<int32_t>(utc / 86400);
+	int32_t y;
+	uint32_t m, dd;
+	httpdate::civilFromDays(days, y, m, dd);
+	if (y < 2000 || y > 2099) return 0;
+	const uint32_t sec = utc % 86400;
+	RTC_DateTypeDef d = {};
+	d.Year = static_cast<uint8_t>(y - 2000);
+	d.Month = static_cast<uint8_t>(m);
+	d.Date = static_cast<uint8_t>(dd);
+	const uint32_t wd = httpdate::weekday(days);   // 0 Sunday
+	d.WeekDay = static_cast<uint8_t>(wd == 0 ? RTC_WEEKDAY_SUNDAY : wd);   // RTC: Monday 1 .. Sunday 7
+	RTC_TimeTypeDef t = {};
+	t.Hours = static_cast<uint8_t>(sec / 3600);
+	t.Minutes = static_cast<uint8_t>(sec / 60 % 60);
+	t.Seconds = static_cast<uint8_t>(sec % 60);
+	t.DayLightSaving = RTC_DAYLIGHTSAVING_NONE;
+	t.StoreOperation = RTC_STOREOPERATION_RESET;
+	// Two init-mode entries (the HAL's way); read back, so a midnight
+	// between them is caught.
+	for (int i = 0; i < 2; ++i) {
+		if (HAL_RTC_SetDate(&hrtc, &d, RTC_FORMAT_BIN) != HAL_OK || HAL_RTC_SetTime(&hrtc, &t, RTC_FORMAT_BIN) != HAL_OK)
+			return 0;
+		uint32_t back = 0;
+		if (board_rtc_read(&back) && back - utc <= 2) {
+			HAL_RTCEx_BKUPWrite(&hrtc, RTC_BKP_DR0, kRtcSetMagic);
+			s_rtcSet = 1;
+			return 1;
+		}
+	}
+	return 0;
+}
+
 void board_init(void) {
 	gpio_init();
 	spi3_init();
@@ -284,6 +406,23 @@ extern "C" void HAL_UART_MspInit(UART_HandleTypeDef *h) {
 	HAL_GPIO_Init(GPIOB, &g);
 }
 
+extern "C" void HAL_I2C_MspInit(I2C_HandleTypeDef *h) {
+	if (h->Instance != I2C2) return;
+	__HAL_RCC_GPIOB_CLK_ENABLE();
+	__HAL_RCC_I2C2_CLK_ENABLE();
+	GPIO_InitTypeDef g = {};
+	g.Mode = GPIO_MODE_AF_OD;
+	g.Pull = GPIO_PULLUP;
+	g.Speed = GPIO_SPEED_FREQ_VERY_HIGH;
+	g.Alternate = GPIO_AF4_I2C2;
+	g.Pin = GPIO_PIN_10 | GPIO_PIN_11;   // SCL, SDA
+	HAL_GPIO_Init(GPIOB, &g);
+	HAL_NVIC_SetPriority(I2C2_EV_IRQn, kIrqPriority, 0);
+	HAL_NVIC_EnableIRQ(I2C2_EV_IRQn);
+	HAL_NVIC_SetPriority(I2C2_ER_IRQn, kIrqPriority, 0);
+	HAL_NVIC_EnableIRQ(I2C2_ER_IRQn);
+}
+
 extern "C" void HAL_QSPI_MspInit(QSPI_HandleTypeDef *h) {
 	if (h->Instance != QUADSPI) return;
 	// Only from the handle's RESET state: not again when Stm32QspiBus
@@ -307,3 +446,5 @@ extern "C" void HAL_QSPI_MspInit(QSPI_HandleTypeDef *h) {
 extern "C" void SPI3_IRQHandler(void) { HAL_SPI_IRQHandler(&hspi3); }
 extern "C" void QUADSPI_IRQHandler(void) { HAL_QSPI_IRQHandler(&hqspi); }
 extern "C" void EXTI1_IRQHandler(void) { HAL_GPIO_EXTI_IRQHandler(WIFI_READY_Pin); }
+extern "C" void I2C2_EV_IRQHandler(void) { HAL_I2C_EV_IRQHandler(&hi2c2); }
+extern "C" void I2C2_ER_IRQHandler(void) { HAL_I2C_ER_IRQHandler(&hi2c2); }

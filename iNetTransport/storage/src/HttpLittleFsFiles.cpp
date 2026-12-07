@@ -173,3 +173,79 @@ void HttpLittleFsFiles::hold(const char* path, bool on) {
     if (on) held_ = h;
     else if (held_ == h) held_ = 0;
 }
+
+namespace {
+iLogStore::Result lfsResult(int err) {
+    return err == 0 ? iLogStore::Result::Ok
+                    : err == LFS_ERR_NOSPC ? iLogStore::Result::NoSpace : iLogStore::Result::Failed;
+}
+} // namespace
+
+iLogStore::Result HttpLittleFsFiles::appendLog(const char* path, const char* prefix, const uint8_t* data, size_t len) {
+    char target[kMaxFullPath];
+    if (!full(path, target, sizeof target)) return Result::Failed;
+    iLockGuard g(fs_.lock());
+    if (!fs_.mounted()) return Result::Failed;
+    if (isOpen(target) || (held_ != 0 && held_ == pathHash(target))) return Result::Busy;
+    // The folders, as makeParents() but keeping LittleFS's error (a full
+    // file system can't make one).
+    {
+        char dir[kMaxFullPath];
+        std::memcpy(dir, target, sizeof dir);
+        for (char* p = dir + 1; (p = std::strchr(p, '/')) != nullptr; ++p) {
+            *p = 0;
+            const int r = lfs_mkdir(fs_.lfs(), dir);
+            *p = '/';
+            if (r != 0 && r != LFS_ERR_EXIST) return lfsResult(r);
+        }
+    }
+    std::memset(&writer_.cfg, 0, sizeof writer_.cfg);
+    writer_.cfg.buffer = writer_.buf;
+    int err = lfs_file_opencfg(fs_.lfs(), &writer_.file, target, LFS_O_WRONLY | LFS_O_CREAT | LFS_O_APPEND, &writer_.cfg);
+    if (err != 0) return lfsResult(err);
+    const lfs_soff_t size = lfs_file_size(fs_.lfs(), &writer_.file);
+    if (size < 0) err = static_cast<int>(size);
+    if (err == 0 && size == 0 && prefix != nullptr && prefix[0] != 0) {
+        const size_t n = std::strlen(prefix);
+        const lfs_ssize_t w = lfs_file_write(fs_.lfs(), &writer_.file, prefix, static_cast<lfs_size_t>(n));
+        if (w < 0) err = static_cast<int>(w);
+        else if (static_cast<size_t>(w) != n) err = LFS_ERR_IO;
+    }
+    if (err == 0 && len != 0) {
+        const lfs_ssize_t w = lfs_file_write(fs_.lfs(), &writer_.file, data, static_cast<lfs_size_t>(len));
+        if (w < 0) err = static_cast<int>(w);
+        else if (static_cast<size_t>(w) != len) err = LFS_ERR_IO;
+    }
+    // close() commits, unless a write failed: then the file stays as it was.
+    const int c = lfs_file_close(fs_.lfs(), &writer_.file);
+    if (err == 0) err = c;
+    return lfsResult(err);
+}
+
+bool HttpLittleFsFiles::listDir(const char* dir, FileFn fn, void* ctx) {
+    char p[kMaxFullPath];
+    if (!full(dir, p, sizeof p)) return false;
+    iLockGuard g(fs_.lock());
+    if (!fs_.mounted()) return false;
+    lfs_dir_t d;
+    const int r = lfs_dir_open(fs_.lfs(), &d, p[0] ? p : "/");
+    if (r == LFS_ERR_NOENT) return true;   // no folder yet: no files
+    if (r != 0) return false;
+    struct lfs_info info;
+    int n;
+    while ((n = lfs_dir_read(fs_.lfs(), &d, &info)) > 0) {
+        if (info.name[0] == '.' || info.type != LFS_TYPE_REG) continue;
+        fn(info.name, info.size, ctx);
+    }
+    lfs_dir_close(fs_.lfs(), &d);
+    return n == 0;
+}
+
+iLogStore::Result HttpLittleFsFiles::removeLog(const char* path) {
+    char target[kMaxFullPath];
+    if (!full(path, target, sizeof target)) return Result::Failed;
+    iLockGuard g(fs_.lock());
+    if (!fs_.mounted()) return Result::Failed;
+    if (isOpen(target)) return Result::Busy;
+    return lfsResult(lfs_remove(fs_.lfs(), target));
+}

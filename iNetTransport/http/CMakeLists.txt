@@ -8,7 +8,8 @@
 # WebAuth: logins, sessions, roles, CSRF (the password check comes from
 # tls/WebPassword). HttpFileAdmin lets an admin upload the UI's files
 # from a browser (into storage/'s LittleFS or FatFs). HttpJson reads small JSON bodies. HttpsRedirect sends
-# plain HTTP on to HTTPS.
+# plain HTTP on to HTTPS. HttpDate reads a Date header (the time for a
+# device without a clock).
 #
 # Added by iNetTransport/CMakeLists.txt. Needs nothing else.
 add_library(inet_http STATIC
@@ -23,6 +24,7 @@ add_library(inet_http STATIC
     inc/HttpRedirect.h
     inc/WebAuth.h
     inc/HttpFileAdmin.h
+    inc/HttpDate.h
     src/HttpLexer.cpp
     src/HttpRequest.cpp
     src/HttpResponse.cpp
@@ -34,6 +36,7 @@ add_library(inet_http STATIC
     src/WebAuth.cpp
     src/HttpFileAdmin.cpp
     src/HttpFileAdminPage.cpp
+    src/HttpDate.cpp
 )
 
 target_include_directories(inet_http PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/inc ${CMAKE_CURRENT_SOURCE_DIR}/../inc)   # ../inc: iLock.h
@@ -60,4 +63,7 @@ if(SENSOR_FW_BUILD_TESTS)
     add_executable(HttpFileAdmin_test test/HttpFileAdmin_test.cpp)
     target_link_libraries(HttpFileAdmin_test PRIVATE inet_http)
     add_test(NAME HttpFileAdmin_test COMMAND HttpFileAdmin_test)
+    add_executable(HttpDate_test test/HttpDate_test.cpp)
+    target_link_libraries(HttpDate_test PRIVATE inet_http)
+    add_test(NAME HttpDate_test COMMAND HttpDate_test)
 endif()

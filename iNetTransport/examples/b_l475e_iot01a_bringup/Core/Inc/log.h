@@ -20,4 +20,10 @@ void panic(const char *msg) __attribute__((noreturn));
 }
 #endif
 
+/* A float as text with decimals ("--" for NAN): newlib-nano's printf has
+ * no %f. buf holds 24 bytes; returns buf. */
+#ifdef __cplusplus
+const char *log_num(float v, unsigned decimals, char *buf);
+#endif
+
 #endif /* BRINGUP_LOG_H */

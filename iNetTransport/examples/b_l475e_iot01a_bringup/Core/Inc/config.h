@@ -49,16 +49,16 @@
 #ifndef WEB_REQUESTS_PER_CONNECTION
 #define WEB_REQUESTS_PER_CONNECTION 1
 #endif
-/* The web HMI's TCP port. On the board (2026-12-08) the ISM43362 took
- * P5=1 on port 80 and answered no connection there, while port 7 worked:
- * perhaps the module's own web server (general knowledge, not checked). */
+/* The web HMI's TCP port. Port 80 works on the board (2026-12-08); it once
+ * seemed not to, but that was the time client's P5=0 stopping the server. */
 #ifndef WEB_PORT
 #define WEB_PORT 80
 #endif
 /* 1: the module's answers to the socket commands (P0..P8, and P? and MR
- * when they change) in the log, the first 60 of them. */
+ * when they change) in the log, the first 60 of them; for chasing the
+ * module's socket behaviour. Off since the web server works on the board. */
 #ifndef WIFI_SOCKET_TAP
-#define WIFI_SOCKET_TAP 1
+#define WIFI_SOCKET_TAP 0
 #endif
 
 /* The serial terminal (console.cpp; CMake's TERMINAL_SHELL, on with LittleFS

@@ -107,7 +107,7 @@ pull request, newest first.
 
 #### Removed
 
-- The B-L475E-IOT01A's examples moved to their own repository,
+- The B-L475E-IOT01A's examples ([#101](https://github.com/cgriffis46/Claude-iTransport/pull/101)) moved to their own repository,
   [cgriffis46/STM32_L475_Examples](https://github.com/cgriffis46/STM32_L475_Examples):
   `iNetTransport/examples/b_l475e_iot01a_bringup`,
   `iNetTransport/examples/b_l475e_iot01a_st_trace` and

@@ -11,6 +11,9 @@
 #                      Both are iNorFlash. hw/stm32's Stm32QspiBus is the
 #                      STM32 QUADSPI side (compiled by the application).
 #   LittleFsNor        LittleFS on it, with static buffers (LFS_NO_MALLOC);
+#   LittleFsBlob       one small file saved whole and atomically (.new +
+#                      rename, CRC-32): settings, iAuth's user table
+#                      (LittleFsUserStore.h); with LITTLEFS_DIR.
 #   HttpLittleFsFiles  its files served (HttpFileSource) and uploaded
 #                      (HttpFileStore), and a log's files (iLogStore).
 #                      With LITTLEFS_DIR (inet_littlefs).
@@ -70,9 +73,12 @@ if(NOT LITTLEFS_DIR STREQUAL "")
     add_library(inet_littlefs STATIC
         inc/LittleFsNor.h
         inc/HttpLittleFsFiles.h
+        inc/LittleFsBlob.h
         inc/LittleFsBlobStore.h
+        inc/LittleFsUserStore.h
         src/LittleFsNor.cpp
         src/HttpLittleFsFiles.cpp
+        src/LittleFsBlob.cpp
         src/LittleFsBlobStore.cpp
     )
     target_link_libraries(inet_littlefs PUBLIC inet_spinor littlefs_inet inet_http)
@@ -96,6 +102,11 @@ if(NOT LITTLEFS_DIR STREQUAL "")
         add_test(NAME CsvDayLog_test COMMAND CsvDayLog_test)
         set_tests_properties(CsvDayLog_test PROPERTIES TIMEOUT 300)
 
+        add_executable(LittleFsBlob_test test/LittleFsBlob_test.cpp)
+        target_include_directories(LittleFsBlob_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../test/sim)
+        target_link_libraries(LittleFsBlob_test PRIVATE inet_littlefs)
+        add_test(NAME LittleFsBlob_test COMMAND LittleFsBlob_test)
+        set_tests_properties(LittleFsBlob_test PROPERTIES TIMEOUT 300)
         add_executable(BlobStore_test test/BlobStore_test.cpp)
         target_include_directories(BlobStore_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../test/sim)
         target_link_libraries(BlobStore_test PRIVATE inet_littlefs)

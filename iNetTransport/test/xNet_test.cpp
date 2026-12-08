@@ -119,6 +119,7 @@ struct FakeWifi : iWifiDevice {
     uint8_t socketCount() const override { return 4; }
     void configure(const NetConfig&) override { host->deviceEvent(DeviceEvent::Ready); }
     uint32_t poll(uint32_t) override {
+        if (pendingScan == 1 || (pendingScan == 2 && releaseScan)) { releaseScan = false; finishScan(); }
         if (pendingJoin) {
             pendingJoin = 0;
             joined = (ssid == "home" && pass == "secret");
@@ -135,6 +136,31 @@ struct FakeWifi : iWifiDevice {
     void join(const char* s, const char* p) override { ssid = s; pass = p; pendingJoin = 1; }
     void leave() override { joined = false; host->deviceEvent(DeviceEvent::LinkDown); }
     int8_t rssi() const override { return joined ? -55 : 0; }
+
+    // Scan: 0 refuse, 1 answer on the next poll, 2 never answer.
+    int scanMode = 1;
+    std::atomic<int> pendingScan{0};
+    std::atomic<bool> releaseScan{false};
+    int scans = 0;
+    WifiNetwork* scanOut = nullptr;
+    uint8_t scanMax = 0;
+    bool scan(WifiNetwork* out, uint8_t max) override {
+        if (scanMode == 0 || pendingScan) return false;
+        ++scans; scanOut = out; scanMax = max; pendingScan = scanMode;
+        return true;
+    }
+    void finishScan() { // from poll(): two networks
+        const char* names[] = {"home", "cafe"};
+        int n = 0;
+        for (; n < 2 && n < scanMax; ++n) {
+            std::strcpy(scanOut[n].ssid, names[n]);
+            scanOut[n].rssi = static_cast<int8_t>(-50 - 20 * n);
+            scanOut[n].channel = static_cast<uint8_t>(1 + 5 * n);
+            scanOut[n].security = n ? WifiSecurity::Open : WifiSecurity::Wpa2;
+        }
+        pendingScan = 0;
+        host->scanned(n);
+    }
 };
 
 int main() {
@@ -409,6 +435,29 @@ int main() {
         check(!wifi.join(longSsid.c_str(), "secret", 100), "over-long SSID refused");
         wifi.leave(1000);
         check(!wifi.linkUp(), "leave(): link down");
+
+        WifiNetwork nets[4];
+        check(wifi.scan(nets, 4, 1000) == 2, "scan(): two networks");
+        check(std::strcmp(nets[0].ssid, "home") == 0 && nets[0].rssi == -50 && nets[0].security == WifiSecurity::Wpa2 &&
+                  std::strcmp(nets[1].ssid, "cafe") == 0 && nets[1].channel == 6 && nets[1].security == WifiSecurity::Open,
+              "scan(): results copied");
+        WifiNetwork one[1];
+        check(wifi.scan(one, 1, 1000) == 2 && std::strcmp(one[0].ssid, "home") == 0,
+              "scan(): count is what was found, only max copied");
+        dev.scanMode = 0;
+        auto t0 = steady_clock::now();
+        check(wifi.scan(nets, 4, 1000) == -1 && msSince(t0) < 500, "refused by the driver: -1 at once");
+        dev.scanMode = 2;
+        t0 = steady_clock::now();
+        check(wifi.scan(nets, 4, 200) == -1 && msSince(t0) >= 190, "no answer: -1 at the timeout");
+        // While the driver still scans, another scan is refused at once.
+        t0 = steady_clock::now();
+        check(wifi.scan(nets, 4, 1000) == -1 && msSince(t0) < 500, "driver still scanning: -1 at once");
+        // The late answer belongs to the scan that timed out: nobody takes it.
+        dev.releaseScan = true;
+        check(eventually([&] { return dev.pendingScan == 0; }), "the old scan ends");
+        dev.scanMode = 1;
+        check(wifi.scan(nets, 4, 1000) == 2, "the next scan gets its own answer");
         quit = true;
         driver.join();
     }

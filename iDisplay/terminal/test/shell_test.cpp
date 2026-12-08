@@ -6,11 +6,11 @@
  * timeout, the audit, line editing, long listings through a small output
  * ring, and full rings. GEN is hmi_gen.py's output (python3 hmi_gen.py
  * plant.json --samples --out-dir GEN), ID the iDisplay folder, IT
- * itransport:
+ * itransport, IA iAuth, IR iRadio:
  *
  *   g++ -std=c++17 -Wall -Wextra -IGEN -I$ID/inc -I$ID/gui/inc -I$ID/hmi/inc -I$ID/terminal/inc \
- *       -I$IT/inc shell_test.cpp GEN/plant_hmi.cpp $ID/terminal/src/x*.cpp $ID/hmi/src/x*.cpp \
- *       $ID/gui/src/x*.cpp $ID/src/[iMFx]*.cpp -o shell_test
+ *       -I$IT/inc -I$IA/inc -I$IR/crypto/inc shell_test.cpp GEN/plant_hmi.cpp $ID/terminal/src/x*.cpp \
+ *       $ID/hmi/src/x*.cpp $ID/gui/src/x*.cpp $ID/src/[iMFx]*.cpp $IA/src/*.cpp -o shell_test
  */
 
 #include <cmath>

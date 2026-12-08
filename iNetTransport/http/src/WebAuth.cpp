@@ -87,7 +87,7 @@ void WebAuth::copyLocked(const WebUser* users, size_t count) {
 }
 
 bool WebAuth::setUsers(const WebUser* users, size_t count) {
-    if (!valid(users, count)) return false;
+    if (shared() || !valid(users, count)) return false;
     lock();
     copyLocked(users, count);
     ++generation_;
@@ -98,10 +98,37 @@ bool WebAuth::setUsers(const WebUser* users, size_t count) {
 }
 
 size_t WebAuth::userCount() {
+    if (shared()) {
+        tlock();
+        const size_t n = cfg_.table->size();
+        tunlock();
+        return n;
+    }
     lock();
     const size_t n = userCount_;
     unlock();
     return n;
+}
+
+// A session's user as the shared table has them now (WebAuth's lock held;
+// the table's taken here). false: removed or given a new password, and the
+// session is ended.
+bool WebAuth::refreshLocked(Session& s) {
+    if (!shared()) return true;
+    tlock();
+    const uint32_t gen = cfg_.table->generation();
+    bool ok = true;
+    if (gen != s.tableGen) {
+        const auth::User* u = cfg_.table->find(s.name);
+        ok = u != nullptr && sameBytes(u->hash, s.stamp, sizeof s.stamp);
+        if (ok) {
+            s.role = static_cast<WebRole>(u->role);
+            s.tableGen = gen;
+        }
+    }
+    tunlock();
+    if (!ok) std::memset(&s, 0, sizeof s);
+    return ok;
 }
 
 void WebAuth::endSessions() {
@@ -188,13 +215,13 @@ bool WebAuth::identify(const HttpRequest& req, Identity& who) {
     if (!cookieToken(req, token)) return false;
     const uint32_t t = now();
     lock();
-    const int i = findLocked(token, t);
+    int i = findLocked(token, t);
+    if (i >= 0 && !refreshLocked(sessions_[i])) i = -1;
     if (i >= 0) {
         Session& s = sessions_[i];
         s.lastUsed = t;
-        const Entry& u = users_[s.user];
-        std::memcpy(who.user, u.name, sizeof who.user);
-        who.role = u.role;
+        std::memcpy(who.user, s.name, sizeof who.user);
+        who.role = s.role;
         std::memcpy(who.csrf, s.csrf, sizeof who.csrf);
     }
     unlock();
@@ -230,24 +257,46 @@ void WebAuth::login(const HttpRequest& req, HttpResponse& res, void* self) {
     WebAuth& a = *static_cast<WebAuth*>(self);
     if (a.cfg_.requireSecure && !req.secure()) return jsonError(res, 403, "log in over https");
     if (!a.originOk(req)) return jsonError(res, 403, "cross-origin request");
-    if (a.cfg_.verify == nullptr || a.cfg_.random == nullptr || !a.hasUsers()) {
+    if ((!a.shared() && a.cfg_.verify == nullptr) || a.cfg_.random == nullptr || !a.hasUsers()) {
         return jsonError(res, 503, "logins are not set up");
     }
     char name[kMaxName + 1], password[kMaxPassword + 1];
     if (!field(req, "user", name, sizeof name) || !field(req, "password", password, sizeof password)) {
+        std::memset(password, 0, sizeof password);
         return jsonError(res, 400, "user and password needed");
     }
 
-    // The user, copied under the lock (setUsers() may replace the table
-    // while the password is checked). An unknown name is checked against
-    // the first user, so it takes as long, and always fails.
+    // The user, copied under the lock (the table may change while the
+    // password is checked). An unknown name is checked against a stand-in
+    // (the first user, or iAuth's made-up one), so it takes as long, and
+    // always fails.
     uint32_t t = a.now();
+    auth::PasswordCheck check;
+    Entry e;
+    std::memset(&e, 0, sizeof e);
     a.lock();
-    const int u = a.userIndexLocked(name);
-    const size_t n = a.userCount_;
-    Entry e = a.users_[u >= 0 ? u : 0];
+    int u = -1;
+    size_t n = 0;
+    uint32_t gen = 0;
+    if (a.shared()) {
+        a.tlock();
+        gen = a.cfg_.table->generation();
+        if (gen != a.tableGen_) {                 // a changed table: old counts mean nothing
+            std::memset(a.failures_, 0, sizeof a.failures_);
+            a.tableGen_ = gen;
+        }
+        n = a.cfg_.table->size();
+        for (uint8_t i = 0; i < n; ++i)
+            if (std::strcmp(a.cfg_.table->at(i).name, name) == 0) u = i;
+        check.begin(*a.cfg_.table, name, password);
+        a.tunlock();
+    } else {
+        u = a.userIndexLocked(name);
+        n = a.userCount_;
+        e = a.users_[u >= 0 ? u : 0];
+        gen = a.generation_;
+    }
     const Failures f = u >= 0 ? a.failures_[u] : Failures{0, 0};
-    const uint32_t gen = a.generation_;
     a.unlock();
     if (n == 0) {
         std::memset(password, 0, sizeof password);
@@ -265,23 +314,53 @@ void WebAuth::login(const HttpRequest& req, HttpResponse& res, void* self) {
         }
     }
 
-    // The slow part, outside the lock.
-    WebUser wu;
-    wu.name = e.name;
-    wu.role = e.role;
-    wu.iterations = e.iterations;
-    std::memcpy(wu.salt, e.salt, sizeof wu.salt);
-    std::memcpy(wu.hash, e.hash, sizeof wu.hash);
-    const bool ok = a.cfg_.verify(wu, password, a.cfg_.verifyCtx) && u >= 0;
-    std::memset(password, 0, sizeof password);
-    std::memset(&wu, 0, sizeof wu);
+    // The slow part, outside WebAuth's lock.
+    bool ok = false, changed = false, moved = false;
+    WebRole role = WebRole::None;
+    uint8_t stamp[8] = {};
+    if (a.shared()) {
+        std::memset(password, 0, sizeof password);       // check has what it needs
+        while (!check.hash(a.cfg_.checkStep ? a.cfg_.checkStep : 1)) {}   // no lock: logins hash in parallel
+        a.tlock();
+        check.finish(*a.cfg_.table);
+        const auth::User* cu = check.ok() ? a.cfg_.table->find(check.name()) : nullptr;
+        if (cu) std::memcpy(stamp, cu->hash, sizeof stamp);
+        moved = a.cfg_.table->generation() != gen;   // u may name someone else now
+        gen = a.cfg_.table->generation();          // the table the session starts from
+        a.tunlock();
+        ok = cu != nullptr;
+        changed = check.changed();
+        role = static_cast<WebRole>(check.role());
+        std::memcpy(e.name, name, sizeof e.name);
+        check.clear();
+    } else {
+        WebUser wu;
+        wu.name = e.name;
+        wu.role = e.role;
+        wu.iterations = e.iterations;
+        std::memcpy(wu.salt, e.salt, sizeof wu.salt);
+        std::memcpy(wu.hash, e.hash, sizeof wu.hash);
+        ok = a.cfg_.verify(wu, password, a.cfg_.verifyCtx) && u >= 0;
+        std::memset(password, 0, sizeof password);
+        std::memset(&wu, 0, sizeof wu);
+        role = e.role;
+    }
     std::memset(&e.hash, 0, sizeof e.hash);
+    std::memset(&e.salt, 0, sizeof e.salt);
     t = a.now();
 
     if (!ok) {
-        if (u >= 0) {
+        if (changed) return jsonError(res, 401, "users changed: log in again");
+        if (u >= 0 && !moved) {
             a.lock();
-            if (a.generation_ != gen) {   // the users changed meanwhile: nothing to count against
+            if (a.shared()) {
+                a.tlock();
+                changed = a.cfg_.table->generation() != gen;
+                a.tunlock();
+            } else {
+                changed = a.generation_ != gen;
+            }
+            if (changed) {   // the users changed meanwhile: nothing to count against
                 a.unlock();
                 return jsonError(res, 401, "wrong user or password");
             }
@@ -306,15 +385,33 @@ void WebAuth::login(const HttpRequest& req, HttpResponse& res, void* self) {
     }
     toHex(csrf, kCsrfBytes, s.csrf);
     s.used = true;
-    s.user = static_cast<uint8_t>(u);
+    std::memcpy(s.name, e.name, sizeof s.name);
+    s.role = role;
+    std::memcpy(s.stamp, stamp, sizeof s.stamp);
+    s.tableGen = gen;
     s.created = s.lastUsed = t;
 
     a.lock();
-    if (a.generation_ != gen) {
+    // (With the shared table, a change since finish() is caught by the
+    // session's next request: its tableGen is the generation seen then.)
+    if (!a.shared() && a.generation_ != gen) {
         a.unlock();
         return jsonError(res, 401, "users changed: log in again");
     }
-    a.failures_[u] = Failures{0, 0};
+    if (a.shared()) {
+        // Found again by name: u is an index into the table the login began
+        // on, and another login may have moved the counts on to a newer one.
+        // (Counts from an older table are cleared by the next login anyway.)
+        a.tlock();
+        int now = -1;
+        const size_t count = a.cfg_.table->size();
+        for (size_t i = 0; i < count; ++i)
+            if (std::strcmp(a.cfg_.table->at(i).name, s.name) == 0) now = static_cast<int>(i);
+        a.tunlock();
+        if (now >= 0) a.failures_[now] = Failures{0, 0};
+    } else {
+        a.failures_[u] = Failures{0, 0};
+    }
     a.expireLocked(t);
     // A free slot, else the session unused for longest.
     int slot = 0;
@@ -331,8 +428,9 @@ void WebAuth::login(const HttpRequest& req, HttpResponse& res, void* self) {
     std::snprintf(cookie, sizeof cookie, "sid=%s; Path=/; HttpOnly; SameSite=Strict; Max-Age=%lu%s", token,
                   static_cast<unsigned long>(a.cfg_.maxSessionMs / 1000), req.secure() ? "; Secure" : "");
     char body[160];
-    std::snprintf(body, sizeof body, "{\"user\":\"%s\",\"role\":\"%s\",\"csrf\":\"%s\"}", e.name,
-                  roleName(e.role), s.csrf);
+    std::snprintf(body, sizeof body, "{\"user\":\"%s\",\"role\":\"%s\",\"csrf\":\"%s\"}", s.name,
+                  roleName(role), s.csrf);
+    std::memset(&s, 0, sizeof s);
     res.header("Set-Cookie", cookie).header("Cache-Control", "no-store");
     res.send("application/json", body);
 }

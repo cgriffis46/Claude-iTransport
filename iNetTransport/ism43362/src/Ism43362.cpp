@@ -352,6 +352,7 @@ void Ism43362::putIp(const IpAddress& ip) {
 
 bool Ism43362::command(Op op, uint32_t timeoutMs, uint32_t nowMs) {
 	if (_txLen & 1) _tx[_txLen++] = 0x0A;   // even, padded with line feed (ST, Zephyr)
+	if (op != Op::Messages && op != Op::Select) _msgFresh = false;   // the next P? needs its own MR
 	_op = op;
 	_phase = Phase::WaitReady;
 	_cmdStart = nowMs;
@@ -549,6 +550,7 @@ uint32_t Ism43362::fault(uint32_t nowMs, bool timeout) {
 	_ready = false;
 	_joining = false;
 	_settling = false;
+	_msgFresh = false;
 	loseLink(false);
 	dropSockets(SocketEvent::Failed);
 	clearLeftovers();   // the reset clears the module
@@ -712,6 +714,7 @@ void Ism43362::finish(Res r, uint32_t nowMs) {
 		// "[SOMA]...[EOMA]": a peer accepted (Zephyr's "[TCP SVR] Accepted
 		// ip:port") makes every listening socket look at once.
 		_nextMsg = nowMs + _p.msgPollMs;
+		_msgFresh = true;   // answered (ERROR too): the P? may follow
 		if (r == Res::Ok) markAccepted(_body, _bodyLen, nowMs);
 		break;
 
@@ -1207,6 +1210,9 @@ bool Ism43362::nextRead(uint8_t s, uint32_t nowMs) {
 
 bool Ism43362::nextPeer(uint8_t s, uint32_t nowMs) {
 	if (select(s, nowMs)) return true;
+	if (_p.msgBeforePeer && !_msgFresh) {   // ST's order: P0, MR, P?
+		return text(Op::Messages, _p.cmdTimeoutMs, nowMs, "MR\r");
+	}
 	_txLen = 0;
 	put("P?\r");
 	return sockCmd(s, Op::Peer, _p.cmdTimeoutMs, nowMs);

@@ -555,6 +555,54 @@ static void testReleaseSettle() {
 }
 
 
+// Connections arriving while the server listens, on a module that hangs on a
+// P? with an async message unread (a guess at the board's later freezes).
+static int serveWithMessages(Rig& r) {
+	r.sim.stopsLikeBoard = true;
+	r.sim.messagesAhead = true;
+	r.sim.peerFreezeWithMsg = true;
+	if (!r.up()) return -1;
+	int served = 0;
+	for (int i = 0; i < 8; ++i) {
+		if (!r.chip->listen(0, 80)) break;
+		if (!r.runUntil(1000, [&] { return r.host.count(0, SocketEvent::Listening) == i + 1; })) break;
+		r.run(static_cast<uint32_t>(37 + 113 * i));   // somewhere in the poll cycle
+		if (r.sim.remoteConnect(80, IpAddress(192, 168, 1, 216), static_cast<uint16_t>(51000 + i)) != 0) break;
+		if (!r.runUntil(2000, [&] { return r.host.count(0, SocketEvent::Connected) == i + 1; })) break;
+		r.chip->close(0);
+		if (!r.runUntil(1000, [&] { return r.host.count(0, SocketEvent::Closed) == i + 1; })) break;
+		++served;
+	}
+	return served;
+}
+
+static void testMsgBeforePeer() {
+	std::printf("MR before every P? (ST's WaitServerConnection)\n");
+	{
+		Rig r;
+		check(serveWithMessages(r) == 8, "8 clients served");
+		check(r.sim.peerFreezes == 0 && r.chip->stats().restarts == 0, "no P? with a message unread, no reset");
+		bool order = true;
+		int peers = 0;
+		for (size_t i = 0; i < r.sim.cmds.size(); ++i) {
+			if (r.sim.cmds[i] != "P?") continue;
+			++peers;
+			size_t j = i;   // back past a P0 to the MR
+			while (j > 0 && r.sim.cmds[j - 1].compare(0, 3, "P0=") == 0) --j;
+			if (j == 0 || r.sim.cmds[j - 1] != "MR") order = false;
+		}
+		check(peers > 8 && order, "each P? right after an MR (a P0 between allowed)");
+		check(r.clean(), "no misuse, no spinning");
+	}
+	{
+		Param p;
+		p.msgBeforePeer = false;
+		Rig r(p);
+		serveWithMessages(r);
+		check(r.sim.peerFreezes >= 1, "without it a P? hangs the module");
+	}
+}
+
 // The old way (keepListening false) on the same module: what the board did.
 static void testServerRestartsLeak() {
 	std::printf("P5=0 / P5=1 per connection on a module that leaks them\n");
@@ -1206,6 +1254,7 @@ int main() {
 	testServerKeptByClients();
 	testServerManyClients();
 	testReleaseSettle();
+	testMsgBeforePeer();
 	testServerRestartsLeak();
 	testServerAfterRejoin();
 	testCleanupFailsOtherServers();

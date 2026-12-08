@@ -10,7 +10,7 @@ pull request, newest first.
 ### 2026-12-08
 
 #### Fixed
-- `xHttpServer`: the daemon spun when the interface ended its listen. On the
+- `xHttpServer` ([#98](https://github.com/cgriffis46/Claude-iTransport/pull/98)): the daemon spun when the interface ended its listen. On the
   B-L475E-IOT01A, `f` (forget) in `wifi setup` left the network, the ISM43362
   driver failed every socket, and `accept(500)` then returned false at once
   for ever: the web daemon (Normal) took the CPU from the console and the

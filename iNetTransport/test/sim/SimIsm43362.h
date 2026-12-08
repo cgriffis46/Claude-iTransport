@@ -98,6 +98,13 @@ public:
 	// leaves ends with it; P? then shows no peer, and no client is taken
 	// until P5=1 again.
 	bool serverOneShot = false;
+	// As the board's module seemed to (2026-12-08): a server stopped with
+	// P5=0 and started again with P5=1 each connection took nothing after
+	// the third start. A server started after this many since the reset
+	// answers OK but takes no connection (0: no limit; made up as a count).
+	int serverStarts = 0;
+	int serverStartsSeen = 0;            // P5=1/P5=11 answered OK since the reset
+	int releases = 0;                    // P5=10 answered OK
 	int csZero = 0;                      // this many CS answers "0" while still joined (a misread)
 	int settingsExtra = 0;               // C?: this many more fields after ST's twelve (the real count isn't known)
 	bool shortEmpty = false;             // an empty answer as "\r\nOK\r\n> " (else "\r\n\r\nOK\r\n> ", as ST's R0 parse implies)
@@ -218,7 +225,7 @@ public:
 		if (!_linked) return -1;
 		for (int i = 0; i < 4; ++i) {
 			MSock& s = _s[i];
-			if (s.st == MSock::Server && s.lport == port) {
+			if (s.st == MSock::Server && s.lport == port && !s.dead) {
 				s.st = MSock::ServerConn;
 				s.peer = from;
 				s.peerPort = fromPort;
@@ -282,6 +289,7 @@ private:
 		IpAddress peer;
 		uint16_t peerPort = 0;
 		bool peerClosed = false;
+		bool dead = false;               // started past serverStarts: takes nothing
 		int server = -1;                 // a Client's index in servers
 		std::deque<uint8_t> rx;
 		std::vector<uint8_t> toPeer;
@@ -312,6 +320,7 @@ private:
 		_g = MSock();
 		_msgs.clear();
 		clearSockets();
+		serverStartsSeen = 0;
 	}
 	void clearSockets() { for (auto& s : _s) s = MSock(); }
 
@@ -518,12 +527,15 @@ private:
 			} else if (v == "10") {      // ST: end the client's connection, keep listening
 				if (s.st != MSock::ServerConn && s.st != MSock::Server) return error("no server");
 				s.st = MSock::Server; s.rx.clear(); s.peerClosed = false;
+				++releases;
 				answerIn(procMs, "");
 			} else if (v == "1" || v == "11") {   // Zephyr's 1, ST's 11 ("multi accept"): the same here
 				if (!_linked || s.st != MSock::Idle || s.lport == 0) return error("can't");
 				for (int i = 0; i < 4; ++i)
 					if (&_s[i] != &s && _s[i].st == MSock::Server && _s[i].lport == s.lport) return error("port in use");
 				s.st = MSock::Server;
+				++serverStartsSeen;
+				s.dead = serverStarts > 0 && serverStartsSeen > serverStarts;
 				answerIn(procMs, "");
 			} else return error("P5");
 		} else if (k == "P6") {

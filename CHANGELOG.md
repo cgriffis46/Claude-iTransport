@@ -33,6 +33,18 @@ pull request, newest first.
 
 #### Fixed
 
+- `eswifi::Ism43362`: servers as ST's code runs them. A server starts once
+  with `P5=11`, each served connection ends with `P5=10` (the module goes on
+  listening) and the next `listen()` on that socket and port sends nothing;
+  `P5=0` only for a listen on another port, a `connect()` or closing a
+  listen. On the B-L475E-IOT01A (2026-12-08) stopping the server with `P5=0`
+  and starting it again with `P5=1` for every connection took no connection
+  after the third start (the web page loaded three times, then never).
+  `Param::keepListening = false` keeps the old way. `SimIsm43362` models the
+  board's limit (`serverStarts`) and counts `releases`; `Ism43362_test` 390
+  checks (a server kept across 12 clients, the old way stopping at 3), 4
+  deliberate breaks caught. ST's `P5=11`/`P5=10` not yet run on the board.
+
 - ISM43362: a listening socket the module said "Accepted" for, whose P? then
   shows no peer (the connection went before it was seen), listens again
   (P5=0, P5=1; `Stats::relistens`). On the board the server ended with such

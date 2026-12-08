@@ -686,6 +686,18 @@ void Ism43362::finish(Res r, uint32_t nowMs) {
 		} else if (k->req) {   // a set-up's stop: nothing runs on this socket now
 			k->mode = Sock::Closed;
 			k->server = false;
+			k->kept = false;
+		}
+		break;
+
+	case Op::Release:       // P5=10: the served connection ended, the server listens on
+		if (!sameReq) break;
+		if (r == Res::Ok) {
+			sockClosed(static_cast<uint8_t>(si));
+			k->kept = true;
+			k->keptPort = k->localPort;
+		} else {
+			k->mode = Sock::Listening;   // the server in an unknown state: the close goes on with P5=0
 		}
 		break;
 
@@ -902,6 +914,7 @@ void Ism43362::markAccepted(const char* text, size_t n, uint32_t nowMs) {
 void Ism43362::dropSockets(SocketEvent ev) {
 	for (uint8_t i = 0; i < kSockets; ++i) {
 		Sock& k = _s[i];
+		k.kept = false;
 		if (k.req && k.want == Sock::Closed) {
 			k.req = false;
 			k.mode = Sock::Closed;
@@ -957,6 +970,7 @@ void Ism43362::sockClosed(uint8_t s) {
 	k.mode = Sock::Closed;
 	k.server = false;
 	k.acceptSeen = false;
+	k.kept = false;
 	emitSock(s, k.closeEv);
 }
 
@@ -983,25 +997,49 @@ bool Ism43362::nextSockReq(uint8_t s, uint32_t nowMs) {
 	Sock& k = _s[s];
 	if (k.want == Sock::Closed) {
 		if (k.mode == Sock::Closed || !_ready) {   // nothing on the module
+			// A server kept by P5=10 stays: xClient closes again after the
+			// peer's close, and the next listen() takes the server back. A
+			// listen() on another port or a connect() stops it.
+			const bool kept = k.kept && _ready;
 			sockClosed(s);
+			k.kept = kept;
 			return false;
 		}
 		if (select(s, nowMs)) return true;
 		_txLen = 0;
+		if (k.server && k.mode == Sock::Established && _p.keepListening) {
+			put("P5=10\r");   // ST's CloseServerConnection: this client goes, the server stays
+			return sockCmd(s, Op::Release, _p.cmdTimeoutMs, nowMs);
+		}
 		put(k.server ? "P5=0\r" : "P6=0\r");
 		return sockCmd(s, Op::Stop, _p.cmdTimeoutMs, nowMs);
 	}
 	if (!_linkUp) return false;   // held until there's an address
+	const bool server = k.want == Sock::Listening;
+	if (server && k.kept && k.keptPort == k.localPort && k.step == 0) {
+		// The module's server still listens on this socket (P5=10 left it):
+		// nothing to send. Starting it again (P5=0, P5=1) is what stopped the
+		// board's module taking connections.
+		k.kept = false;
+		k.server = true;
+		k.mode = Sock::Listening;
+		k.req = false;
+		k.acceptSeen = false;
+		k.nextPeer = nowMs;   // a client may be waiting already
+		emitSock(s, SocketEvent::Listening);
+		return false;
+	}
 	if (select(s, nowMs)) return true;
 	_txLen = 0;
-	const bool server = k.want == Sock::Listening;
 	// Zephyr's order: stop any client, any server, then set up; but only what
 	// this socket is running. On the board (firmware C3.5.2.7, 2026-12-08)
 	// P5=0 on a socket with no server answered "[TCP TSK] Killed" and stopped
 	// the server another socket was running: a time client's set-up ended
 	// the web server's listen.
-	if (k.step == 0 && (k.mode == Sock::Closed || k.server)) k.step = 1;
-	if (k.step == 1 && (k.mode == Sock::Closed || !k.server)) k.step = 2;
+	const bool hasClient = k.mode != Sock::Closed && !k.server;
+	const bool hasServer = (k.mode != Sock::Closed && k.server) || k.kept;   // a kept one on another port, or a connect
+	if (k.step == 0 && !hasClient) k.step = 1;
+	if (k.step == 1 && !hasServer) k.step = 2;
 	switch (k.step) {
 	case 0: put("P6=0\r"); return sockCmd(s, Op::Stop, _p.cmdTimeoutMs, nowMs);
 	case 1: put("P5=0\r"); return sockCmd(s, Op::Stop, _p.cmdTimeoutMs, nowMs);
@@ -1012,7 +1050,7 @@ bool Ism43362::nextSockReq(uint8_t s, uint32_t nowMs) {
 		put("P3="); putIp(k.ip); put("\r");
 		return sockCmd(s, Op::SetRemoteIp, _p.cmdTimeoutMs, nowMs);
 	case 5:
-		if (server) { put("P5=1\r"); return sockCmd(s, Op::Start, _p.cmdTimeoutMs, nowMs); }
+		if (server) { put(_p.keepListening ? "P5=11\r" : "P5=1\r"); return sockCmd(s, Op::Start, _p.cmdTimeoutMs, nowMs); }
 		put("P4="); putU(k.port); put("\r");
 		return sockCmd(s, Op::SetRemotePort, _p.cmdTimeoutMs, nowMs);
 	case 6:

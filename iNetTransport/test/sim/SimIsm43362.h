@@ -86,6 +86,10 @@ public:
 	// "[SOMA]#001,...[EOMA]"; each MR answer starts with a line feed and
 	// "\r\n" before its network, and one more such answer comes before OK.
 	bool somaScan = false;
+	// As the board's module (C3.5.2.7, 2026-12-08): P5=0 on any socket answers
+	// "[TCP TSK] Killed" and stops every socket's server (it stopped another
+	// socket's listen there); P6=0 with no client answers OK too.
+	bool stopsLikeBoard = false;
 	int settingsExtra = 0;               // C?: this many more fields after ST's twelve (the real count isn't known)
 	bool shortEmpty = false;             // an empty answer as "\r\nOK\r\n> " (else "\r\n\r\nOK\r\n> ", as ST's R0 parse implies)
 	uint32_t dropLagMs = 1;
@@ -469,7 +473,13 @@ private:
 		} else if (k == "P8") { if (!num(v, n)) return error("backlog"); answerIn(procMs, "");
 		} else if (k == "P9" || k == "PK") { answerIn(procMs, "");   // ST sends them (P9=2, PK=1,3000); meaning not modelled
 		} else if (k == "P5") {
-			if (v == "0") {
+			if (v == "0" && stopsLikeBoard) {
+				for (int i = 0; i < 4; ++i)
+					if (_s[i].st == MSock::Server || _s[i].st == MSock::ServerConn) {
+						_s[i].st = MSock::Idle; _s[i].rx.clear(); _s[i].peerClosed = false;
+					}
+				answerIn(procMs, "[TCP TSK] Killed");
+			} else if (v == "0") {
 				if (s.st != MSock::Server && s.st != MSock::ServerConn) return error("no server");
 				s.st = MSock::Idle; s.rx.clear(); s.peerClosed = false;
 				answerIn(procMs, "");
@@ -486,6 +496,7 @@ private:
 			} else return error("P5");
 		} else if (k == "P6") {
 			if (v == "0") {
+				if (s.st != MSock::Client && stopsLikeBoard) { answerIn(procMs, ""); return; }
 				if (s.st != MSock::Client) return error("no client");
 				s.st = MSock::Idle; s.rx.clear(); s.peerClosed = false;
 				answerIn(procMs, "");

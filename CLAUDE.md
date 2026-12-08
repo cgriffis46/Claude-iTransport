@@ -1959,6 +1959,56 @@ over the web), in `examples/b_l475e_iot01a_bringup`:
   - 20 deliberate breaks caught.
 - Not run on the board.
 
+### iNetTransport: blob stores and the SPI FRAM (for retained PLC tags)
+Added 2026-12-07 for PLCTransport's retained tags (`PlcRetainSaver`); the
+owner's choice: an SPI FRAM, keeping LittleFS too.
+- `storage/inc/iBlobStore.h`: one blob, `load` (Ok/Missing/Failed), `save`
+  (all or nothing), `erase`.
+  - `LittleFsBlob` (below, from the console work) implements it
+    (2026-12-08, the owner's choice over a second LittleFS class of the
+    same shape). Inline limit: LittleFS's `inline_max` is the smaller of
+    the cache (256), `attr_max` (1022) and block/8 (512), so a file up to
+    256 bytes, 244 of data after LittleFsBlob's 12-byte header, lives in
+    its folder's metadata (read in lfs.c v2.9.3).
+  - `NvRamBlobStore` (`inet_spinor`) on an `iNvRam`: two slots of
+    `slotBytes`, a 16-byte header each (NVB1, sequence, length, CRC-32C).
+    A save goes to the older slot, blob first and header last, then reads
+    it back. Load takes the newest valid slot (`fellBack()` if it had to
+    use the older one); Missing if neither has the magic, Failed if
+    neither is valid.
+  - Why CRC-32C and not CRC-32: PLCTransport's blob ends with its own
+    CRC-32, and a CRC-32 over data that ends with its own CRC-32 is the
+    same constant for every blob of that length. A header written before
+    its blob would then have passed. Found by a deliberate break; a test
+    keeps it. (LittleFsBlob's CRC-32 has the same blind spot for such a
+    blob; harmless there, as LittleFS commits the file whole.)
+- `iNvRam` (size, read, write) and `SpiFram`: MB85RS / FM25V command set
+  (WREN, RDSR, WRSR, READ, WRITE, RDID; 2-byte addresses up to 64 KB, 3
+  above), the size from RDID (Adafruit_FRAM_SPI's table; Cypress parts
+  after their 0x7F continuation codes) or `Config::sizeBytes`. `begin()`
+  clears BP1/BP0/WPEN. Each write: WREN, WEL checked, WRITE. Every wait
+  bounded (`busTimeoutMs`, 200). `test/sim/SimSpiFram.h` simulates it
+  (WEL, block protection, WP, faults, a power cut after N bytes).
+- Wear on the QSPI flash (`BlobStore_test`, LittleFsBlob on `SimQspiChip`):
+  a 200-byte blob is stored inline, 0.143 erases a save, the metadata pair
+  moving every `block_cycles` (500); a 600-byte one costs 1.036 erases a
+  save. Spread over the partition, 100k cycles is 454 or 63 years at a save
+  every 10 s, 45 or 6 years at one a second. The MX25R's 100k cycles is
+  general knowledge.
+- The bring-up: wired once (`-DPLC_RETAIN`, LittleFS or an FRAM on SPI1:
+  D13 PA5 SCK, D12 PA6 MISO, D11 PA7 MOSI, D10 PA2 CS, AF5), then taken
+  out on 2026-12-08 at the owner's word to keep RAM free: with the console
+  the bring-up is at 97.7% of its 96 KB, and retained tags took about
+  1.1 KB more (98.8%). It is in this branch's history (commit "iBlobStore,
+  SpiFram and retained PLC tags in the L475 bring-up"): `retain.cpp`, the
+  SPI1 board code, and `cxx_support.cpp` (`operator new` on FreeRTOS's
+  heap, `abort()` as a panic to keep newlib's `_kill`/`_getpid` out).
+- Tests: `BlobStore_test` (71 checks: both stores through the interface,
+  SpiFram against the simulator, a power cut at each of 322 points of FRAM
+  saves, the wear figures). 22 deliberate breaks caught.
+- Not run on a board; no FRAM has been attached; FRAM datasheets not
+  read (the commands and IDs are Adafruit's).
+
 ### iNetTransport: Wi-Fi scan, stores and the console (B-L475E-IOT01A)
 Phase 4 of the terminal login (the owner's, 2026-12-07; not safety grade, so
 safeTransport isn't run against it):

@@ -9,6 +9,21 @@ pull request, newest first.
 
 ### 2026-12-08
 
+#### Added
+
+- `eswifi::Param::apStartTimeoutMs` (20 s, as before): how long the
+  ISM43362's `AD` or `A0` may go unanswered before the module is reset.
+  Inventek's AT command manual (DOC-UM-20035-4.3, v4.4, the owner's copy)
+  says `A0` blocks: the module runs its own setup page (access point, DHCP,
+  DNS and a web server) and answers only once a network is picked there
+  ("[JOIN ] SSID", "[DHCP ] address", OK) or a ctrl-q (0x11) ends it. That is
+  why it never answered on the board in 20 s; with minutes allowed, the page
+  can be tried. The manual also says `AD` runs a "CSO" web server of the
+  module's own, which on the board answered port 80 with a 404 while our
+  server listened there. Checked: `Ism43362_test` (574; with 120 s no reset
+  at 100 s, a reset by 130 s; the timeout put back to `joinTimeoutMs` is
+  caught), 46 tests. Not run on the board.
+
 #### Fixed
 
 - ISM43362 access point: started on a freshly reset module when the module

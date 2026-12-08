@@ -1748,7 +1748,15 @@ then a bring-up firmware (written, not run on the board yet: below).
   leave/join that restarts the responder); `Ism43362Ref_test` 59: ST's
   `ES_WIFI_ActivateAP`, `WaitAPStateChange` ([AP DHCP]: the MAC and address
   as ST reads them), a UDP `StartServerSingleConn`, `ReceiveDataFrom` and
-  `SendDataTo` on the same simulator. Not verified: none of it on a module;
+  `SendDataTo` on the same simulator. Inventek's AT command manual
+  (DOC-UM-20035-4.3, v4.4; the owner's copy, 2026-12-08): `A0` blocks while
+  the module's own setup page runs (AP, DHCP, DNS, web server) and answers
+  "[JOIN ] SSID", "[DHCP ] ip", OK once a network is picked there, joining it
+  and shutting the AP (ctrl-q 0x11 ends it); `AD` runs a minimal "CSO" web
+  server of the module's own (on the board it answered port 80 with a 404
+  while our server listened there: our pages need another port on the AP);
+  `AE` ends either. No command to turn those web servers off is listed.
+  `Param::apStartTimeoutMs` (20 s) lets A0 wait for its page. Not verified: none of it on a module;
   whether the module keeps ST's space in "AS=0, " (the simulator drops it),
   the AP's address and subnet, A0's answer beyond ST's parse, whether R0
   hands one datagram at a time, which P? field is the sender's, whether

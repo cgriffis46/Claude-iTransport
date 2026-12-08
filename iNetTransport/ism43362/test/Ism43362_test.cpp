@@ -1416,6 +1416,18 @@ static void testAccessPoint() {
 		check(r.runUntil(30000, [&] { return r.host.hasDev(DeviceEvent::Failed); }) && r.sim.a0Silences == 1,
 		      "a silent A0: Failed and reset");
 		check(!r.host.hasDev(DeviceEvent::LinkUp), "no LinkUp");
+		// apStartTimeoutMs: minutes for A0 (its own setup page to be used).
+		Param q;
+		q.apStart = Param::ApStart::A0;
+		q.apStartTimeoutMs = 120000;
+		Rig w(q);
+		w.sim.a0Silent = true;
+		check(w.start(), "Ready");
+		w.chip->startAccessPoint("L475-setup", "k7Qm2pXa9z", 6);
+		check(!w.runUntil(100000, [&] { return w.host.hasDev(DeviceEvent::Failed); }) && w.sim.a0Silences == 1 &&
+		      w.sim.count("A0") == 1, "apStartTimeoutMs 120 s: no reset after 100 s");
+		check(w.runUntil(30000, [&] { return w.host.hasDev(DeviceEvent::Failed); }),
+		      "apStartTimeoutMs 120 s: reset by 130 s");
 		Rig z;
 		z.sim.a0Silent = true;
 		check(z.start(), "Ready");

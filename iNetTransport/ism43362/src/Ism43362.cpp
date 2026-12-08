@@ -1380,7 +1380,7 @@ bool Ism43362::nextJoin(uint32_t nowMs) {
 			return command(Op::ApAddress, _p.cmdTimeoutMs, nowMs);
 		default:
 			put(_p.apStart == Param::ApStart::A0 ? "A0\r" : "AD\r");
-			return command(Op::ApStart, _p.joinTimeoutMs, nowMs);
+			return command(Op::ApStart, _p.apStartTimeoutMs, nowMs);
 		}
 	}
 	switch (_joinStep) {

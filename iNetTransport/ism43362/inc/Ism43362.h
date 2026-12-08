@@ -101,6 +101,12 @@ struct Param {
 	uint32_t scanTimeoutMs = 10000;  // F0 / F0=2: the module scans before it answers
 	uint8_t  scanMode = 0;           // 0 by the firmware (ST's), 1 one F0, 2 F0=2 and MR
 	bool     readyIrq = true;        // the bus wakes the driver (esSetWake); false: poll() asks for 1 ms
+	// ST's server (es_wifi.c, its WIFI_StartServer/CloseServerConnection):
+	// P5=11 starts it once, P5=10 ends a served connection and the server
+	// listens on, so the next listen() on that socket and port sends nothing.
+	// false: P5=1 to listen, P5=0 to end a connection (Zephyr's); on the board
+	// (C3.5.2.7, 2026-12-08) that took no connection after the third start.
+	bool     keepListening = true;
 	// Called from poll() with every answer, before the driver acts on it; must
 	// not call the driver. nullptr: none.
 	void   (*answerTap)(void* ctx, const Answer& a) = nullptr;
@@ -153,7 +159,7 @@ private:
 	enum class Op : uint8_t {
 		None, Prompt, Info, Mac, SetSsid, SetPass, SetSec, SetDhcp, Join, Settings, Leave,
 		LinkState, Rssi, Messages, Select, Stop, SetType, SetLocalPort, SetRemoteIp,
-		SetRemotePort, SetBacklog, Start, Peer, SetReadLen, SetReadWait, Read, SetSendWait,
+		SetRemotePort, SetBacklog, Start, Release, Peer, SetReadLen, SetReadWait, Read, SetSendWait,
 		Send, Dns, ScanAll, ScanFirst, ScanNext
 	};
 	enum class Res : uint8_t { Ok, Error, Other };
@@ -175,6 +181,8 @@ private:
 		uint32_t  gen = 0;               // bumped by each request: an older one's answers are ignored
 		SocketEvent closeEv = SocketEvent::Closed;   // what the close in progress ends with
 		bool      acceptSeen = false;    // the module said "Accepted" for this socket's port; P? to show the peer
+		bool      kept = false;          // Closed here, but the module's server listens on (P5=10)
+		uint16_t  keptPort = 0;          // on this port
 	};
 
 	// The command engine.

@@ -1633,13 +1633,20 @@ then a bring-up firmware (written, not run on the board yet: below).
   seemed to end the server (port 80 shut): an "Accepted" for a listening
   socket's port with no peer at the next P? makes it listen again. Its web
   connections close after one request (WEB_REQUESTS_PER_CONNECTION).
-  Server: P6=0, P5=0, P1=0, P2, P8=1, P5=1 (P6=0 and P5=0 only when that
+  Server: P6=0, P5=0, P1=0, P2, P8=1, P5=11 (P6=0 and P5=0 only when that
   socket runs a client or server: on the board's C3.5.2.7, 2026-12-08, P5=0
   on any socket answered "[TCP TSK] Killed" and stopped another socket's
-  server; whether closing a served connection stops another listener too
-  isn't known yet); a peer is seen when P?'s second
+  server). A served connection ends with P5=10 and the module's server
+  listens on (`keepListening`, ST's WIFI_StartServer/CloseServerConnection);
+  the next listen() on that socket and port sends nothing; a listen on
+  another port, a connect() or closing a listen stops it with P5=0; a
+  close() of the already closed socket leaves it (xClient closes again after
+  the peer's close). Ending every connection with P5=0 and starting again
+  with P5=1 took no connection after the third start on the board
+  (2026-12-08; `keepListening = false` does that still). P5=11/P5=10 are
+  ST's; not yet run on the board. A peer is seen when P?'s second
   field isn't 0.0.0.0 (ST's test; ST's own code disagrees on what that field
-  is, so only that is relied on). Close: P6=0 or P5=0. Receive: R1 (room in
+  is, so only that is relied on). Close: P6=0, P5=10 or P5=0. Receive: R1 (room in
   the host, at most 1460), R2 (`readWaitMs`), R0; data delivered and R0
   again at once, else every `rxPollMs`; an R0 answer with neither OK nor
   ERROR is the peer closing (Closed), ERROR fails it. Send: S2 then

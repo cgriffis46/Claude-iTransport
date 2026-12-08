@@ -440,7 +440,7 @@ static void testServer() {
 	check(r.up(), "LinkUp");
 	check(r.chip->listen(3, 8080), "listen()");
 	check(r.runUntil(500, [&] { return r.host.has(3, SocketEvent::Listening); }), "Listening");
-	check(r.sim.listening(3) && r.sim.count("P2=8080") == 1 && r.sim.count("P5=1") == 1, "P2, P5=1");
+	check(r.sim.listening(3) && r.sim.count("P2=8080") == 1 && r.sim.count("P5=11") == 1, "P2, P5=11");
 	check(r.sim.remoteConnect(8081, IpAddress(192, 168, 1, 77), 50000) < 0, "the wrong port refused");
 	check(r.sim.remoteConnect(8080, IpAddress(192, 168, 1, 77), 50000) == 3, "a client connects");
 	check(r.runUntil(1500, [&] { return r.host.has(3, SocketEvent::Connected); }), "Connected (MR's Accepted: P? at once)");
@@ -456,15 +456,82 @@ static void testServer() {
 	check(r.sim.takeToPeer(3) == rep, "2500 bytes to it");
 	r.sim.remoteClose(3);
 	check(r.runUntil(500, [&] { return r.host.has(3, SocketEvent::Closed); }), "it closed: Closed");
-	check(r.sim.idleSocket(3), "P5=0: the server stopped");
+	check(r.sim.listening(3) && r.sim.count("P5=10") == 1 && r.sim.count("P5=0") == 0,
+	      "P5=10: the client went, the server listens on (ST's flow)");
+	r.chip->close(3);   // xClient closes again after the peer's close
+	r.run(100);
+	check(r.sim.listening(3), "a close() of the closed socket leaves the server");
 	check(r.chip->listen(3, 8080), "listen() again");
 	check(r.runUntil(500, [&] { return r.host.count(3, SocketEvent::Listening) == 2; }), "Listening");
+	check(r.sim.count("P5=11") == 1 && r.sim.count("P2=") == 1, "nothing set up again");
 	check(r.sim.remoteConnect(8080, IpAddress(192, 168, 1, 78), 50001) == 3, "another client");
 	check(r.runUntil(1500, [&] { return r.host.count(3, SocketEvent::Connected) == 2; }), "Connected");
 	r.chip->close(3);
-	check(r.runUntil(500, [&] { return r.host.count(3, SocketEvent::Closed) == 2; }), "close(): Closed");
-	check(r.sim.idleSocket(3), "stopped on the module");
+	check(r.runUntil(500, [&] { return r.host.count(3, SocketEvent::Closed) == 3; }), "close(): Closed");
+	check(r.sim.listening(3) && r.sim.count("P5=10") == 2, "P5=10 again: still listening");
+	check(r.chip->listen(3, 8081), "listen() on another port");
+	check(r.runUntil(500, [&] { return r.host.count(3, SocketEvent::Listening) == 3; }), "Listening");
+	check(r.sim.count("P5=0") == 1 && r.sim.count("P2=8081") == 1 && r.sim.count("P5=11") == 2,
+	      "the kept server stopped (P5=0), the new one set up");
+	check(r.sim.remoteConnect(8080, IpAddress(192, 168, 1, 79), 50002) < 0, "8080 no longer taken");
+	check(r.chip->listen(3, 8081), "listen() while listening");
+	r.chip->close(3);
+	check(r.runUntil(500, [&] { return r.host.count(3, SocketEvent::Closed) == 4; }), "close() of a listen: Closed");
+	check(r.sim.idleSocket(3) && r.sim.count("P5=0") >= 2, "a listen closed: stopped on the module");
 	check(r.clean(), "no misuse, no spinning");
+}
+
+// As on the board (2026-12-08): a server stopped and started again for every
+// connection took nothing after the third start. ST's flow starts it once
+// (P5=11) and ends each connection with P5=10.
+static void testServerManyClients() {
+	std::printf("a server kept across many clients (ST's P5=11 / P5=10)\n");
+	Rig r;
+	r.sim.stopsLikeBoard = true;
+	r.sim.messagesAhead = true;
+	r.sim.serverStarts = 3;
+	check(r.up(), "LinkUp");
+	int served = 0;
+	for (int i = 0; i < 12; ++i) {
+		check(r.chip->listen(0, 80), "listen()");
+		if (!r.runUntil(500, [&] { return r.host.count(0, SocketEvent::Listening) == i + 1; })) break;
+		if (r.sim.remoteConnect(80, IpAddress(192, 168, 1, 216), static_cast<uint16_t>(50000 + i)) != 0) break;
+		if (!r.runUntil(2000, [&] { return r.host.count(0, SocketEvent::Connected) == i + 1; })) break;
+		auto req = pattern(200, static_cast<uint8_t>(i));
+		r.sim.remoteSend(0, req);
+		if (r.drain(0, req.size(), 1000) != req) break;
+		if (i % 2) r.sim.remoteClose(0);   // the browser closes, or the server does
+		r.chip->close(0);
+		if (!r.runUntil(1000, [&] { return r.host.count(0, SocketEvent::Closed) == i + 1; })) break;
+		++served;
+	}
+	check(served == 12, "12 clients served one after another");
+	check(r.sim.serverStartsSeen == 1 && r.sim.count("P5=0") == 0, "the server started once, never stopped");
+	check(r.sim.releases == 12, "each connection ended with P5=10");
+	check(r.clean(), "no misuse, no spinning");
+}
+
+// The old way (keepListening false) on the same module: what the board did.
+static void testServerRestartsLeak() {
+	std::printf("P5=0 / P5=1 per connection on a module that leaks them\n");
+	Param p;
+	p.keepListening = false;
+	Rig r(p);
+	r.sim.stopsLikeBoard = true;
+	r.sim.serverStarts = 3;
+	check(r.up(), "LinkUp");
+	int served = 0;
+	for (int i = 0; i < 5; ++i) {
+		r.chip->listen(0, 80);
+		if (!r.runUntil(500, [&] { return r.host.count(0, SocketEvent::Listening) == i + 1; })) break;
+		if (r.sim.remoteConnect(80, IpAddress(192, 168, 1, 216), static_cast<uint16_t>(50000 + i)) != 0) break;
+		if (!r.runUntil(2000, [&] { return r.host.count(0, SocketEvent::Connected) == i + 1; })) break;
+		r.chip->close(0);
+		if (!r.runUntil(1000, [&] { return r.host.count(0, SocketEvent::Closed) == i + 1; })) break;
+		++served;
+	}
+	check(served == 3, "three served, then none (the simulator's model of the board)");
+	check(r.sim.count("P5=1") >= 4 && r.sim.count("P5=11") == 0, "P5=1 each time");
 }
 
 // As on the board (2026-12-08): a time client's set-up on another socket
@@ -492,14 +559,15 @@ static void testServerKeptByClients() {
 	check(r.runUntil(1500, [&] { return r.host.has(0, SocketEvent::Connected); }), "Connected");
 	r.sim.remoteClose(0);
 	check(r.runUntil(500, [&] { return r.host.has(0, SocketEvent::Closed); }), "it closed: Closed");
-	check(r.sim.count("P5=0") == 1, "its server stopped with P5=0");
+	check(r.sim.count("P5=0") == 0 && r.sim.count("P5=10") == 1 && r.sim.listening(0),
+	      "its connection ended with P5=10, the server listens on");
 	// A client on a socket that last ran a server: P5=0 then, not P6=0.
 	check(r.chip->listen(2, 81), "listen() on socket 2");
 	check(r.runUntil(500, [&] { return r.host.has(2, SocketEvent::Listening); }), "Listening");
 	const int p6 = r.sim.count("P6=0");
 	check(r.chip->connect(2, kEcho, 7, 0), "socket 2 reused for a client");
 	check(r.runUntil(500, [&] { return r.host.has(2, SocketEvent::Connected); }), "Connected");
-	check(r.sim.count("P5=0") == 2 && r.sim.count("P6=0") == p6, "its server stopped first, no P6=0");
+	check(r.sim.count("P5=0") == 1 && r.sim.count("P6=0") == p6, "its server stopped first, no P6=0");
 	check(r.clean(), "no misuse, no spinning");
 }
 
@@ -954,6 +1022,8 @@ int main() {
 	testClientFaults();
 	testServer();
 	testServerKeptByClients();
+	testServerManyClients();
+	testServerRestartsLeak();
 	testPeerAfterMessages();
 	testServerGoneUnseen();
 	testMessagesAheadOfLink();

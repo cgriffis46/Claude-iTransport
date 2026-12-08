@@ -186,8 +186,8 @@ void whyNotReady() {
 }
 
 // The module's answers that say something went wrong or what a scan found, in
-// the log as text: every ERROR with its command, and each line of a scan's
-// answers (at most kTapLines a scan). Non-printable bytes as \xNN.
+// the log as text: every ERROR with its command, each line of a scan's answers
+// (at most kTapLines a scan), and I? and C0's. Non-printable bytes as \xNN.
 const int kTapLines = 24;
 int g_tapScanLines = 0;
 bool g_tapInScan = false;
@@ -236,7 +236,11 @@ void wifiAnswerTap(void*, const eswifi::Answer& a) {
 		if (a.result != 2) g_tapInScan = false;   // OK or ERROR ends a scan
 		return;
 	}
-	if (a.result == 1) tapText("ERROR", a.cmd, a.cmdLen, a.body, a.bodyLen);
+	if (a.result == 1) { tapText("ERROR", a.cmd, a.cmdLen, a.body, a.bodyLen); return; }
+	// The module's firmware and the join's answer (the SSID and the address;
+	// C? isn't logged: it carries the passphrase).
+	const bool info = a.cmdLen == 2 && ((a.cmd[0] == 'I' && a.cmd[1] == '?') || (a.cmd[0] == 'C' && a.cmd[1] == '0'));
+	if (info && a.result == 0) tapText("answer", a.cmd, a.cmdLen, a.body, a.bodyLen);
 }
 
 void wifiStart() {

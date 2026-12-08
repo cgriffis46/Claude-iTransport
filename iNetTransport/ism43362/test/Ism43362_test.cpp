@@ -217,6 +217,24 @@ static void testJoin() {
 		check(r.chip->stats().joins == 1, "one join");
 		check(r.clean(), "no misuse, no spinning");
 	}
+	// C?'s field count after DNS2 isn't known (on the board, 2026-12-08, the
+	// address came out as DNS1): fields more or fewer, an SSID and passphrase
+	// with commas, DNS1 different from the gateway.
+	for (int extra = -2; extra <= 4; ++extra) {
+		Rig r;
+		r.sim.aps.push_back({"a,b,c", "p,w,1,2,3,4", true});
+		r.sim.leaseDns = IpAddress(1, 1, 1, 1);
+		r.sim.settingsExtra = extra;
+		check(r.up("a,b,c", "p,w,1,2,3,4"), "LinkUp");
+		const NetConfig& a = r.host.addrs.back();
+		const bool all = a.ip == IpAddress(192, 168, 1, 50) && a.subnet == IpAddress(255, 255, 255, 0) &&
+		                 a.gateway == IpAddress(192, 168, 1, 1) && a.dns == IpAddress(1, 1, 1, 1);
+		const bool ipOnly = a.ip == IpAddress(192, 168, 1, 50);
+		if (extra >= -1) check(all, extra < 0 ? "C? one field short: address, mask, gateway, DNS1 still found"
+		                                      : "C? with more fields: address, mask, gateway, DNS1 still found");
+		else check(ipOnly, "C? two fields short (DNS1 is the last): C0's address kept");
+		check(r.clean(), "no misuse, no spinning");
+	}
 	{
 		Rig r;
 		check(r.up("cafe", ""), "an open network: LinkUp");

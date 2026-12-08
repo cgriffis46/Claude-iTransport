@@ -9,6 +9,18 @@ pull request, newest first.
 
 ### 2026-12-08
 
+#### Fixed
+- `eswifi::Ism43362`: the address, mask, gateway and DNS from `C?`. Fields
+  counted from a fixed place at the end took DNS1 for the address on the
+  B-L475E-IOT01A (the owner's, 2026-12-08: "1.1.1.1" reported once joined), so
+  the real module's `C?` answer has more fields after DNS2 than ST's code
+  reads. The address `C0` gave is now looked for from the end and mask,
+  gateway and DNS1 taken from the fields after it; not found, `C0`'s address
+  alone. `Ism43362_test` (288 checks) runs `C?` with two fewer to four more
+  fields, an SSID and passphrase with commas and DNS1 apart from the gateway.
+  The bring-up also logs `I?`'s and `C0`'s answers (not `C?`'s: it holds the
+  passphrase).
+
 #### Added
 - `eswifi::Param::answerTap` (`Ism43362`, [#93](https://github.com/cgriffis46/Claude-iTransport/pull/93)): every answer from the module, with
   its command, body, result and whether it belongs to a scan, for a debug log

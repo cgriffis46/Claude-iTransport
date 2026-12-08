@@ -9,6 +9,7 @@ namespace {
 const char kOk[] = "\r\nOK\r\n> ";       // ST's AT_OK_STRING: every good answer ends so
 const uint16_t kOkLen = sizeof(kOk) - 1;
 const uint8_t kPad = 0x15;               // answers are padded with NAK
+const int kSettingsFields = 32;         // C?: the most fields looked through for the address
 const uint8_t kScanMaxSteps = 64;        // F0=2/MR answers at most in one scan
 
 const void* findBytes(const void* hay, size_t n, const char* needle) {
@@ -533,15 +534,24 @@ void Ism43362::finish(Res r, uint32_t nowMs) {
 
 	case Op::Settings: {
 		// C?: SSID, passphrase, security, DHCP, IP version, IP, mask,
-		// gateway, DNS1, DNS2, retries, autoconnect (ST's
-		// AT_ParseConnSettings), counted from the end.
+		// gateway, DNS1, DNS2, then more (ST's AT_ParseConnSettings reads 12
+		// fields: retries, autoconnect). The SSID and passphrase may hold
+		// commas and the real module's count after DNS2 isn't known (fixed
+		// counts from the end took DNS1 for the address on the board,
+		// 2026-12-08), so the address C0 gave is looked for from the end and
+		// mask, gateway and DNS1 taken from the fields after it. Not found:
+		// C0's address alone.
 		if (r == Res::Ok) {
 			char f[16];
 			IpAddress a;
-			if (fieldFromEnd(_body, 6, f, sizeof(f)) && IpAddress::parse(f, a)) _net.subnet = a;
-			if (fieldFromEnd(_body, 5, f, sizeof(f)) && IpAddress::parse(f, a)) _net.gateway = a;
-			if (fieldFromEnd(_body, 4, f, sizeof(f)) && IpAddress::parse(f, a)) _net.dns = a;
-			if (fieldFromEnd(_body, 7, f, sizeof(f)) && IpAddress::parse(f, a) && !a.isZero()) _net.ip = a;
+			for (int k = 4; k <= kSettingsFields; ++k) {
+				if (!fieldFromEnd(_body, k, f, sizeof(f))) break;
+				if (!IpAddress::parse(f, a) || !(a == _net.ip)) continue;
+				if (fieldFromEnd(_body, k - 1, f, sizeof(f)) && IpAddress::parse(f, a)) _net.subnet = a;
+				if (fieldFromEnd(_body, k - 2, f, sizeof(f)) && IpAddress::parse(f, a)) _net.gateway = a;
+				if (fieldFromEnd(_body, k - 3, f, sizeof(f)) && IpAddress::parse(f, a)) _net.dns = a;
+				break;
+			}
 		}
 		_joining = false;
 		_joinNow = false;

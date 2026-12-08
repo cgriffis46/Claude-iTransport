@@ -2060,8 +2060,9 @@ safeTransport isn't run against it):
   now finds `C0`'s address among them (seen right on the board afterwards:
   192.168.4.156). The web HMI page was served from the board and shown in a
   browser. The module's scan answers turned out to be `[SOMA]#001,...[EOMA]`,
-  with a lone line feed answered between networks (firmware not logged yet);
-  the driver now takes that (not yet seen on the board).
+  each MR answer after the first starting with a line feed and "\r\n" before
+  its network, one answer of only that before OK (firmware not logged yet);
+  the driver reads every line of an answer now (not yet seen on the board).
 - SRAM2 for the rest (2026-12-08, the owner's choice of two of the ways
   offered to free SRAM1; removing PLCTransport wasn't one, since the bring-up
   never used it):

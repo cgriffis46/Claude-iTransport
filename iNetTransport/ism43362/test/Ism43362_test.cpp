@@ -580,9 +580,10 @@ struct TapLog {
 	}
 };
 
-// The board's module (2026-12-08): "[SOMA]...[EOMA]" around each line and a
-// lone line feed answered between networks; and more networks than one
-// answer each would allow (the old step limit was 64 answers).
+// The board's module (2026-12-08): "[SOMA]...[EOMA]" around each line, a line
+// feed and "\r\n" before each network after the first in the same answer, an
+// answer of only that before OK; and more networks than the old 64-answer
+// step limit.
 static void testScanSoma() {
 	std::printf("scan, as the board's module answers\n");
 	for (int mode = 0; mode < 2; ++mode) {
@@ -594,7 +595,7 @@ static void testScanSoma() {
 		WifiNetwork out[8];
 		r.chip->scan(out, 8);
 		check(r.runUntil(10000, [&] { return r.host.scannedCount > 0; }) && r.host.scanResult == 4,
-		      mode ? "F0: 4 networks through [SOMA]/[EOMA]" : "F0=2: 4 networks through [SOMA]/[EOMA] and the line feeds");
+		      mode ? "F0: 4 networks through [SOMA]/[EOMA]" : "F0=2: 4 networks through [SOMA]/[EOMA] and the line feed before each");
 		check(std::strcmp(out[0].ssid, "a,b \"c\"") == 0 && out[0].channel == 11 && out[1].channel == 1 &&
 		      out[2].channel == 6 && out[3].channel == 3, "SSIDs and channels (the channel before [EOMA])");
 		check(out[1].security == WifiSecurity::Wpa2 && out[2].security == WifiSecurity::Open, "security");
@@ -618,8 +619,8 @@ static void testScanSoma() {
 		r.chip->scan(out, 16);
 		check(r.runUntil(20000, [&] { return r.host.scannedCount > 0; }) && r.host.scanResult == 16 &&
 		      std::strcmp(out[0].ssid, "net00") == 0 && std::strcmp(out[15].ssid, "net15") == 0,
-		      "60 networks (120 answers): the 16 strongest kept");
-		check(r.sim.count("MR") >= 120 && r.clean(), "read to the end");
+		      "60 networks: the 16 strongest kept");
+		check(r.sim.count("MR") >= 60 && r.clean(), "read to the end");
 	}
 }
 

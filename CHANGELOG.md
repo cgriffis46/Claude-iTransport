@@ -98,6 +98,17 @@ pull request, newest first.
 
 #### Fixed
 
+- ISM43362: while a server listens, every `P?` is sent right after an `MR`,
+  in the order ST's `ES_WIFI_WaitServerConnection` uses ("mandatory to
+  flush MR async messages"; `Param::msgBeforePeer`, on by default). Before
+  this, `MR` went once a second. On the board (2026-12-08), with the
+  settle after `P5=10` in place, a `P?` about 1 s after `P5=10`, with no
+  `MR` before it, still froze the module now and then (READY low, no rise;
+  reset after 3 s). That an unread "Accepted" message causes the freeze is
+  a guess. `SimIsm43362::peerFreezeWithMsg` models it (made up).
+  `Ism43362_test` has 446 checks and fails without the change. Not run on
+  the board.
+
 - ISM43362: nothing is sent to the module for `Param::releaseSettleMs`
   (300 ms) after a `P5=10`. On the board (firmware C3.5.2.7, 2026-12-08),
   with a phone's page open beside a desktop browser's, a `P?` sent 1 ms

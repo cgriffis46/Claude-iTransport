@@ -125,6 +125,12 @@ public:
 	// the board's P? came 1 ms after. 0: no such fault.
 	uint32_t releaseFreezeMs = 0;
 	int releaseFreezes = 0;              // hung that way
+	// A guess at the board's later freezes (2026-12-08: a P? about 1 s after
+	// P5=10, no MR just before it): a P? while an async message ("Accepted")
+	// waits unread hangs the module. ST reads MR before every P? ("mandatory
+	// to flush MR async messages", es_wifi.c). Made up; false: no such fault.
+	bool peerFreezeWithMsg = false;
+	int peerFreezes = 0;                 // hung that way
 	bool stuffForever = false;           // READY stays high through a read
 
 	// --- what was seen ---------------------------------------------------------------
@@ -443,6 +449,10 @@ private:
 			++releaseFreezes;
 		}
 		_released = false;
+		if (peerFreezeWithMsg && c == "P?" && !_msgs.empty()) {
+			hang = true;
+			++peerFreezes;
+		}
 		// after "\r": S3's data, else padding ("\n", ST's 0x0A)
 		std::vector<uint8_t> rest(w.begin() + static_cast<long>(cr) + 1, w.end());
 		if (c.compare(0, 3, "S3=") != 0) {

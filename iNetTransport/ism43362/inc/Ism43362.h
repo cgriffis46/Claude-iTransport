@@ -108,6 +108,10 @@ struct Param {
 	uint32_t rxPollMs = 50;          // R0 on an idle connection
 	uint32_t acceptPollMs = 250;     // P? on a listening socket
 	uint32_t msgPollMs = 1000;       // MR (Zephyr polls it every second)
+	// MR before every P?, as ST's ES_WIFI_WaitServerConnection ("mandatory
+	// to flush MR async messages"): on the board (2026-12-08) a P? with no MR
+	// before it froze the module now and then. false: P? alone.
+	bool     msgBeforePeer = true;
 	uint32_t linkPollMs = 5000;      // CS and CR while joined
 	uint32_t rejoinMs = 10000;       // a failed or lost join is tried again; 0 never
 	uint32_t restartBackoffMs = 1000;
@@ -286,6 +290,7 @@ private:
 	uint32_t _nextLink = 0;
 	uint8_t  _linkStep = 0;
 	uint32_t _nextMsg = 0;
+	bool     _msgFresh = false;   // an MR answered, nothing but P0 since: P? may go
 
 	// Scan.
 	bool         _scanReq = false;

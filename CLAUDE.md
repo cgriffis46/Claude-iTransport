@@ -1650,6 +1650,13 @@ then a bring-up firmware (written, not run on the board yet: below).
   guess): on the board (2026-12-08) a P? 1 ms after it, with a second
   browser's connection waiting, was never answered (READY low, no rise) and
   the module was reset; with one browser it never happened.
+  While a server listens, every P? goes right after an MR (a P0 between
+  allowed), as ST's ES_WIFI_WaitServerConnection does ("mandatory to flush
+  MR async messages"; `msgBeforePeer`, default on): with the settle in, a
+  P? about 1 s after a P5=10, with no MR before it, still froze the module
+  on the board now and then (2026-12-08). That an unread "Accepted" is the
+  cause is a guess (`SimIsm43362::peerFreezeWithMsg` models it, made up).
+  One more command a poll (every 250 ms while listening).
   After a lost link without a module reset (CS 0, C0's "Already connected!",
   CD), or a refused server start, the next set-up sends one P5=0 first (the
   module may keep a server the driver forgot; a guess from the board's error

@@ -10,6 +10,15 @@ pull request, newest first.
 ### 2026-12-08
 
 #### Fixed
+- `eswifi::Ism43362`'s scan on the real module ([#95](https://github.com/cgriffis46/Claude-iTransport/pull/95)): the B-L475E-IOT01A's ISM43362
+  (the owner's log, 2026-12-08) wraps each network's line as
+  `[SOMA]#001,...,2.4GHz,1[EOMA]` and answers a lone line feed to every other
+  `MR`, so every line was skipped ("no networks found"). The wrapping is taken
+  off, and a scan reads up to 200 answers (was 64: two a network now). The
+  simulator answers that way with `somaScan`; `Ism43362_test` (`testScanSoma`:
+  F0=2 and F0, 60 networks). The bring-up's scan log leaves out the line feeds.
+- With the address fix below, the board showed its real address
+  (192.168.4.156) and served the web HMI there.
 - `eswifi::Ism43362` ([#94](https://github.com/cgriffis46/Claude-iTransport/pull/94)): the address, mask, gateway and DNS from `C?`. Fields
   counted from a fixed place at the end took DNS1 for the address on the
   B-L475E-IOT01A (the owner's, 2026-12-08: "1.1.1.1" reported once joined), so

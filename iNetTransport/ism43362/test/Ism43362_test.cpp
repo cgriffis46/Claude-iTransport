@@ -580,6 +580,49 @@ struct TapLog {
 	}
 };
 
+// The board's module (2026-12-08): "[SOMA]...[EOMA]" around each line and a
+// lone line feed answered between networks; and more networks than one
+// answer each would allow (the old step limit was 64 answers).
+static void testScanSoma() {
+	std::printf("scan, as the board's module answers\n");
+	for (int mode = 0; mode < 2; ++mode) {
+		Rig r;
+		if (mode == 1) r.sim.firmware = "C3.5.2.3.BETA9";   // one F0
+		scanWorld(r.sim);
+		r.sim.somaScan = true;
+		check(r.start(), "Ready");
+		WifiNetwork out[8];
+		r.chip->scan(out, 8);
+		check(r.runUntil(10000, [&] { return r.host.scannedCount > 0; }) && r.host.scanResult == 4,
+		      mode ? "F0: 4 networks through [SOMA]/[EOMA]" : "F0=2: 4 networks through [SOMA]/[EOMA] and the line feeds");
+		check(std::strcmp(out[0].ssid, "a,b \"c\"") == 0 && out[0].channel == 11 && out[1].channel == 1 &&
+		      out[2].channel == 6 && out[3].channel == 3, "SSIDs and channels (the channel before [EOMA])");
+		check(out[1].security == WifiSecurity::Wpa2 && out[2].security == WifiSecurity::Open, "security");
+		check(r.sim.scanMisuse == 0 && r.clean(), "no misuse");
+	}
+	{
+		Rig r;
+		r.sim.aps.clear();
+		for (int i = 0; i < 60; ++i) {
+			char n[16];
+			std::snprintf(n, sizeof n, "net%02d", i);
+			SimIsm43362::Ap ap{n, "pw123456"};
+			char b[20];
+			std::snprintf(b, sizeof b, "A0:11:22:33:44:%02X", i);
+			ap.bssid = b; ap.rssi = -30 - i; ap.channel = 1 + i % 11; ap.security = "WPA2 AES";
+			r.sim.aps.push_back(ap);
+		}
+		r.sim.somaScan = true;
+		check(r.start(), "Ready");
+		WifiNetwork out[16];
+		r.chip->scan(out, 16);
+		check(r.runUntil(20000, [&] { return r.host.scannedCount > 0; }) && r.host.scanResult == 16 &&
+		      std::strcmp(out[0].ssid, "net00") == 0 && std::strcmp(out[15].ssid, "net15") == 0,
+		      "60 networks (120 answers): the 16 strongest kept");
+		check(r.sim.count("MR") >= 120 && r.clean(), "read to the end");
+	}
+}
+
 static void testAnswerTap() {
 	std::printf("answer tap\n");
 	TapLog t;
@@ -769,6 +812,7 @@ int main() {
 	testDns();
 	testScan();
 	testAnswerTap();
+	testScanSoma();
 	testClient(true, false);
 	testClient(false, false);
 	testClient(true, true);

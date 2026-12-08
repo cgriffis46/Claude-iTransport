@@ -79,6 +79,10 @@ public:
 	std::string firmware = "C3.5.2.5.STM";
 	uint32_t scanMs = 2500;              // F0: the module scans first (made up)
 	bool scanError = false;              // F0 / F0=2 answer ERROR
+	// As the board's module answered F0=2 (2026-12-08): each line as
+	// "[SOMA]#001,...[EOMA]", and a lone line feed (an answer of its own)
+	// after each network.
+	bool somaScan = false;
 	int settingsExtra = 0;               // C?: this many more fields after ST's twelve (the real count isn't known)
 	bool shortEmpty = false;             // an empty answer as "\r\nOK\r\n> " (else "\r\n\r\nOK\r\n> ", as ST's R0 parse implies)
 	uint32_t dropLagMs = 1;
@@ -312,6 +316,11 @@ public:
 		              ap.hidden ? "" : ap.ssid.c_str(), ap.bssid.c_str(), ap.rssi, ap.security.c_str(), ap.channel);
 		return b;
 	}
+	std::string framed(const std::string& l) {
+		if (!somaScan) return l;
+		_scanGap = true;
+		return "[SOMA]" + l + "[EOMA]";
+	}
 	std::vector<std::string> scanLines() const {
 		std::vector<std::string> v;
 		int i = 0;
@@ -379,7 +388,7 @@ private:
 			_scanList = scanLines();
 			if (v.empty()) {                 // one answer: every line
 				std::string body;
-				for (size_t j = 0; j < _scanList.size(); ++j) body += (j ? "\r\n" : "") + _scanList[j];
+				for (size_t j = 0; j < _scanList.size(); ++j) body += (j ? "\r\n" : "") + framed(_scanList[j]);
 				answerIn(scanMs, body);
 				return;
 			}
@@ -389,10 +398,12 @@ private:
 			_scanPos = 0;
 			_scanning = true;
 			if (_scanList.empty()) { _scanning = false; answerRaw(scanMs, "\r\nOK\r\n> "); return; }
-			answerRaw(scanMs, "\r\n" + _scanList[_scanPos++] + "\r\n> ");
+			_scanGap = false;
+			answerRaw(scanMs, "\r\n" + framed(_scanList[_scanPos++]) + "\r\n> ");
 		} else if (k == "MR" && _scanning) {
+			if (somaScan && _scanGap) { _scanGap = false; answerRaw(procMs, "\r\n\n\r\n> "); return; }
 			if (_scanPos >= _scanList.size()) { _scanning = false; answerRaw(procMs, "\r\nOK\r\n> "); return; }
-			answerRaw(procMs, "\r\n" + _scanList[_scanPos++] + "\r\n> ");
+			answerRaw(procMs, "\r\n" + framed(_scanList[_scanPos++]) + "\r\n> ");
 		} else if (k == "Z5") {
 			answerIn(procMs, "C4:7F:51:0A:B3:5E");
 		} else if (k == "C1") { _ssid = v; answerIn(procMs, "");
@@ -533,6 +544,7 @@ private:
 	int _sec = 0, _dhcp = 1;
 	MSock _s[4];
 	MSock _g;                            // R1/R2/S2 when not per socket
+	bool _scanGap = false;
 	bool _scanning = false;
 	std::vector<std::string> _scanList;
 	size_t _scanPos = 0;

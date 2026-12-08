@@ -66,6 +66,7 @@ public:
         uint32_t timeouts;       // connections closed for idling or a slow request
         uint32_t spawnFailures;  // no thread could be created (answered 503, or closed under TLS)
         uint32_t tlsFailures;    // TLS handshakes that failed, or no TLS session free
+        uint32_t listenEnded;    // listens the interface ended with no connection (a lost link)
         uint8_t  active;         // client threads now
     };
 
@@ -132,6 +133,6 @@ private:
     std::atomic<bool> stopping_{false};
 
     std::atomic<uint32_t> stAccepted_{0}, stRequests_{0}, stErrors_{0}, stTimeouts_{0}, stSpawnFailures_{0},
-                          stTlsFailures_{0};
+                          stTlsFailures_{0}, stListenEnded_{0};
     std::atomic<uint8_t>  active_{0};
 };

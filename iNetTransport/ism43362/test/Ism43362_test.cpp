@@ -671,6 +671,40 @@ static void testBackpressure() {
 	check(r.clean(), "no misuse, no spinning");
 }
 
+// Each reset reported: the command, where it stuck, and never the passphrase.
+static void testFaultTap() {
+	std::printf("faultTap: the command and step of each reset\n");
+	struct Seen { std::vector<std::string> v; } seen;
+	Param p;
+	p.faultCtx = &seen;
+	p.faultTap = [](void* ctx, const Fault& f) {
+		static_cast<Seen*>(ctx)->v.push_back(std::string(f.cmd, f.cmdLen) + " " + f.step + (f.timeout ? " t " : " f ") +
+		                                     std::to_string(f.ms));
+	};
+	Rig r(p);
+	check(r.up(), "LinkUp");
+	check(seen.v.empty(), "nothing while all is well");
+	r.sim.hang = true;
+	check(r.runUntil(8000, [&] { return !seen.v.empty(); }), "a hang reported");
+	std::printf("        %s\n", seen.v.empty() ? "" : seen.v[0].c_str());
+	check(!seen.v.empty() && seen.v[0].find(" answer t ") != std::string::npos && seen.v[0][0] != ' ',
+	      "the command, waiting for its answer, timed out");
+	r.sim.hang = false;
+	check(r.runUntil(6000, [&] { return r.host.countDev(DeviceEvent::LinkUp) == 2; }), "joined again");
+	const size_t before = seen.v.size();
+	r.sim.hangOn = "C2=";
+	r.chip->leave();
+	r.run(500);
+	r.chip->join("home", "correct horse");
+	check(r.runUntil(8000, [&] { return seen.v.size() > before; }), "a hang at the passphrase reported");
+	bool leaked = false;
+	for (auto& x : seen.v) leaked |= x.find("correct") != std::string::npos;
+	check(seen.v.size() > before && seen.v[before].compare(0, 4, "C2= ") == 0 && !leaked,
+	      "\"C2=\" and never the passphrase");
+	r.sim.hangOn.clear();
+	r.sim.hang = false;
+}
+
 static void testHang() {
 	std::printf("the module stops answering\n");
 	Rig r;
@@ -1029,6 +1063,7 @@ int main() {
 	testMessagesAheadOfLink();
 	testBackpressure();
 	testHang();
+	testFaultTap();
 	testConfigureAgain();
 	testWrap();
 	std::printf("\n%s (%d failure%s)\n", g_failures ? "FAILED" : "passed", g_failures, g_failures == 1 ? "" : "s");

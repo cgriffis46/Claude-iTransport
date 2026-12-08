@@ -80,6 +80,15 @@ struct Answer {
 	bool        scan;
 };
 
+// A command the module didn't finish: the driver resets it.
+struct Fault {
+	const char* cmd;                 // the command (up to its "\r"; C2's passphrase cut off); "" for the prompt
+	uint16_t    cmdLen;
+	const char* step;                // "ready" (READY before writing), "write", "answer" (READY to rise), "read"
+	bool        timeout;             // else the bus failed or a read was too long
+	uint32_t    ms;                  // since the command started
+};
+
 struct Param {
 	uint8_t  security = 4;           // C3 with a passphrase: 4 WPA/WPA2 (ST's ES_WIFI_SEC_WPA_WPA2); 0 without
 	uint32_t cmdTimeoutMs = 2000;    // an answer to an ordinary command
@@ -111,6 +120,10 @@ struct Param {
 	// not call the driver. nullptr: none.
 	void   (*answerTap)(void* ctx, const Answer& a) = nullptr;
 	void*    answerCtx = nullptr;
+	// Called from poll() when a command fails and the module is reset; must
+	// not call the driver. nullptr: none.
+	void   (*faultTap)(void* ctx, const Fault& f) = nullptr;
+	void*    faultCtx = nullptr;
 };
 
 struct Stats {

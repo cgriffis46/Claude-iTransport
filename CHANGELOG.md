@@ -11,6 +11,13 @@ pull request, newest first.
 
 #### Added
 
+- `eswifi::Param::faultTap`: each time a command fails and the ISM43362 is
+  reset, the command (C2's passphrase cut off), the step it stuck at (READY
+  before writing, writing, the answer, reading it), whether it timed out and
+  after how long. The B-L475E-IOT01A bring-up logs it as `[wifi] reset: ...`:
+  the board reset the module 6 times in 17 minutes (2026-12-08) without
+  saying which command. `SimIsm43362::hangOn`; `Ism43362_test` 397 checks.
+
 - B-L475E-IOT01A bring-up ([#99](https://github.com/cgriffis46/Claude-iTransport/pull/99)): `b_l475e_iot01a_bringup.launch`, STM32CubeIDE's
   debug configuration (ST-LINK, SWD, connect under reset), committed so it
   isn't lost with the working copy; made from the L432 bring-up's.

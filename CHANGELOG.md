@@ -17,6 +17,11 @@ pull request, newest first.
 
 #### Changed
 
+- B-L475E-IOT01A bring-up: `WIFI_SOCKET_TAP` defaults to 0 now that the web
+  page loads and updates on the board, from a PC and a phone (2026-12-08);
+  set it to 1 to log the module's socket answers again. `WEB_PORT`'s comment
+  no longer says port 80 doesn't work.
+
 - B-L475E-IOT01A bring-up: `WEB_CLIENTS` 1. The ISM43362 refused a second
   server on the web's port ("[TCP SVR] Could not create TCP socket") while
   one held it, so the second slot only retried a refused listen every

@@ -693,7 +693,8 @@ GNSS receivers on a UART (`iTransport`): `nmea/` holds what they share,
   allocation. The page opens in Live mode at `...#live` (a device's `/`
   redirects there). `tag_json_test`, `tag_json_page_test.cjs` (node, the
   page's own `hmi_render.js`); `hmi_preview_ui_test.cjs` (Chromium) checks
-  `#live`. First user: hydroponics-projects' `dwc-bucket-8in/firmware`.
+  `#live` (Live polls one request at a time, each given up after max(4 s,
+3 x refreshMs)). First user: hydroponics-projects' `dwc-bucket-8in/firmware`.
 - `terminal/` (`idisplay_terminal`, needs itransport's `iTransport`):
   `xTerminal<COLS, ROWS, LOG_ROWS, LOG_COLS>` (a VT100 terminal as an
   `iDisplayDevice`: shadow buffers, only changed cells sent with cursor

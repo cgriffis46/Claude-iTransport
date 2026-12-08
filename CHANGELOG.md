@@ -76,6 +76,17 @@ pull request, newest first.
 
 #### Fixed
 
+- iDisplay's HMI preview page in Live mode: one request at a time, each
+  given up after `max(4 s, 3 x refreshMs)` ("no answer in N ms"), the next
+  one period after the last ends. It started a fetch every period with no
+  timeout: on the B-L475E-IOT01A (2026-12-08) the page stopped updating
+  after the Wi-Fi module's resets, until it was reopened. The requests the
+  device never answered took the browser's connections to it, and later
+  ones queued behind them. `hmi_preview_ui_test.cjs` adds a device that
+  stops answering for 4 s: the page says so, carries on, never has more
+  than one request out. The old page never recovers. The bring-up rewrites
+  its flash copy of the page at the next start.
+
 - B-L475E-IOT01A web HMI ([#99](https://github.com/cgriffis46/Claude-iTransport/pull/99)): the page's Live values never updated. The page asks
   for all 32 tags at once, and their JSON (about 1.1 KB) didn't fit the 1 KB
   buffer, so every poll got a 500 (a handled answer, so the web stats showed

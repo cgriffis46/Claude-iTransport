@@ -689,7 +689,15 @@ void Ism43362::finish(Res r, uint32_t nowMs) {
 		// WaitServerConnection). ST reads the peer's address from field 2
 		// there, but its AT_ParseTransportSettings calls field 2 the local
 		// address and field 4 the remote one: only "not 0.0.0.0" is relied on.
-		const char* c = strchr(_body, ',');
+		// The board's module put waiting messages ("[SOMA][TCP SVR] Accepted
+		// ip:port[EOMA]") ahead of the fields: read after the last of them.
+		const char* from = _body;
+		for (const char* m = strstr(from, "[EOMA]"); m != nullptr; m = strstr(from, "[EOMA]")) from = m + 6;
+		if (from != _body && findBytes(_body, static_cast<size_t>(from - _body), "Accepted") != nullptr)
+			for (uint8_t i = 0; i < kSockets; ++i)
+				if (_s[i].mode == Sock::Listening && static_cast<int>(i) != si) _s[i].nextPeer = nowMs;
+		while (*from == '\r' || *from == '\n') ++from;
+		const char* c = strchr(from, ',');
 		char f[16] = {0};
 		IpAddress ip;
 		if (c) {

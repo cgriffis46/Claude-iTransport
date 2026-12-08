@@ -503,6 +503,27 @@ static void testServerKeptByClients() {
 	check(r.clean(), "no misuse, no spinning");
 }
 
+// As on the board: a message waiting for MR came at the start of P?'s answer.
+// A comma in a message must not be taken for the fields'.
+static void testPeerAfterMessages() {
+	std::printf("P? answers that start with messages\n");
+	Param p;
+	p.msgPollMs = 100000;   // MR not polled: P? alone sees the peer
+	Rig r(p);
+	r.sim.messagesInPeer = true;
+	check(r.up(), "LinkUp");
+	check(r.chip->listen(0, 80), "listen()");
+	check(r.runUntil(500, [&] { return r.host.has(0, SocketEvent::Listening); }), "Listening");
+	r.run(1000);
+	const int before = r.sim.count("P?");
+	check(r.sim.remoteConnect(80, IpAddress(192, 168, 1, 216), 50000) == 0, "a browser connects");
+	r.sim.pushMessage("[TCP SVR] note 1,0.0.0.0,3");   // read as the fields: nobody
+	check(r.runUntil(1000, [&] { return r.host.has(0, SocketEvent::Connected); }), "Connected");
+	check(r.sim.count("P?") == before + 1, "seen at the first P? after it");
+	check(r.sim.pendingMessages() == 0, "the messages went with P?'s answer");
+	check(r.clean(), "no misuse, no spinning");
+}
+
 static void testBackpressure() {
 	std::printf("receive back-pressure\n");
 	Rig r;
@@ -878,6 +899,7 @@ int main() {
 	testClientFaults();
 	testServer();
 	testServerKeptByClients();
+	testPeerAfterMessages();
 	testBackpressure();
 	testHang();
 	testConfigureAgain();

@@ -33,6 +33,11 @@ pull request, newest first.
 
 #### Fixed
 
+- ISM43362: a P? answer that starts with waiting messages
+  ("[SOMA][TCP SVR] Accepted ip:port[EOMA]", as the board's module sent) is
+  read after them, and an Accepted among them makes the other listening
+  sockets look at once. `SimIsm43362::messagesInPeer`; `Ism43362_test` 340.
+
 - ISM43362: a socket's set-up stops only what that socket runs (P6=0 for a
   client, P5=0 for a server). On the board (firmware C3.5.2.7) the time
   client's P5=0 on another socket answered "[TCP TSK] Killed" and stopped

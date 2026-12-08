@@ -876,6 +876,18 @@ static void testFaultTap() {
 	      "\"C2=\" and never the passphrase");
 	r.sim.hangOn.clear();
 	r.sim.hang = false;
+	// The same for the access point's A2.
+	check(r.runUntil(15000, [&] { return r.chip->linkUp(); }), "joined again");
+	const size_t before2 = seen.v.size();
+	r.sim.hangOn = "A2=";
+	r.chip->startAccessPoint("L475-setup", "k7Qm2pXa9z", 6);
+	check(r.runUntil(15000, [&] { return seen.v.size() > before2; }), "a hang at the AP's passphrase reported");
+	leaked = false;
+	for (auto& x : seen.v) leaked |= x.find("k7Qm") != std::string::npos;
+	check(seen.v.size() > before2 && seen.v[before2].compare(0, 4, "A2= ") == 0 && !leaked,
+	      "\"A2=\" and never the passphrase");
+	r.sim.hangOn.clear();
+	r.sim.hang = false;
 }
 
 // An answer later than slowAnswerMs but in time: reported, not a reset.
@@ -1238,6 +1250,268 @@ static void testScan() {
 	}
 }
 
+// --- the access point --------------------------------------------------------------
+
+static void testAccessPoint() {
+	std::printf("access point\n");
+	{
+		Rig r;
+		check(r.start(), "Ready");
+		const uint32_t before = static_cast<uint32_t>(r.sim.cmds.size());
+		check(r.chip->startAccessPoint("L475-setup", "k7Qm2pXa9z", 6), "startAccessPoint() taken");
+		check(r.runUntil(5000, [&] { return r.host.hasDev(DeviceEvent::LinkUp); }), "LinkUp");
+		std::vector<std::string> c;  // the A commands (an MR poll can come between)
+		for (size_t i = before; i < r.sim.cmds.size(); ++i)
+			if (r.sim.cmds[i][0] == 'A') c.push_back(r.sim.cmds[i]);
+		check(c.size() >= 6 && c[0] == "AS=0,L475-setup" && c[1] == "A1=3" && c[2] == "A2=k7Qm2pXa9z" && c[3] == "AC=6" &&
+		      c[4] == "AT=2" && c[5] == "A0", "AS, A1=3, A2, AC, AT, A0 (ST's order)");
+		check(r.sim.apUp() && r.sim.apSsid() == "L475-setup" && r.sim.apSecurity() == 3 && r.sim.apChannel() == 6,
+		      "the module's access point is up as asked");
+		check(!r.host.addrs.empty() && r.host.addrs.back().ip == IpAddress(192, 168, 10, 1) &&
+		      r.host.addrs.back().gateway == IpAddress(192, 168, 10, 1), "the address from A0's [JOIN] line");
+		check(r.chip->accessPoint() && r.chip->linkUp() && r.chip->rssi() == 0, "accessPoint(), no RSSI");
+		const int cs = r.sim.count("CS"), cr = r.sim.count("CR");
+		r.run(20000);
+		check(r.sim.count("CS") == cs && r.sim.count("CR") == cr, "no CS or CR on the access point");
+		// a phone joins, then opens the setup page
+		r.sim.apClientJoin("3A:11:22:33:44:55", IpAddress(192, 168, 10, 2));
+		r.run(1500);
+		check(r.chip->stats().apAssigned == 1, "[AP DHCP] counted");
+		check(r.chip->listen(0, 80), "listen on the access point");
+		check(r.runUntil(2000, [&] { return r.host.has(0, SocketEvent::Listening); }), "Listening");
+		check(r.sim.remoteConnect(80, IpAddress(192, 168, 10, 2), 50123) == 0, "the phone connects");
+		check(r.runUntil(2000, [&] { return r.host.has(0, SocketEvent::Connected); }), "Connected");
+		r.sim.remoteSend(0, {'G', 'E', 'T'});
+		auto got = r.drain(0, 3, 1000);
+		check(got.size() == 3 && got[0] == 'G', "its request read");
+		// leave(): the module is reset
+		const int resets = r.sim.resets;
+		r.chip->leave();
+		check(r.runUntil(3000, [&] { return r.host.hasDev(DeviceEvent::LinkDown); }), "leave(): LinkDown");
+		check(r.sim.resets == resets + 1 && !r.sim.apUp(), "by a module reset");
+		check(r.host.has(0, SocketEvent::Failed), "the connection Failed");
+		check(r.runUntil(3000, [&] { return r.host.countDev(DeviceEvent::Ready) == 2; }), "Ready again");
+		r.run(15000);
+		check(!r.chip->linkUp() && !r.chip->accessPoint() && !r.sim.apUp(), "and nothing joined after");
+		check(r.clean(), "no misuse, no spinning");
+	}
+	{
+		Rig r;
+		check(r.start(), "Ready");
+		check(!r.chip->startAccessPoint("", "k7Qm2pXa9z", 6), "refused: no SSID");
+		check(!r.chip->startAccessPoint("123456789012345678901234567890123", "k7Qm2pXa9z", 6), "refused: 33 characters");
+		check(!r.chip->startAccessPoint("x", "short12", 6), "refused: a 7 character passphrase");
+		check(!r.chip->startAccessPoint("x", std::string(64, 'a').c_str(), 6), "refused: a 64 character passphrase");
+		check(!r.chip->startAccessPoint("x", "k7Qm2pXa9z", 0) && !r.chip->startAccessPoint("x", "k7Qm2pXa9z", 14),
+		      "refused: channels 0 and 14");
+		check(!r.chip->startAccessPoint("a\rb", "k7Qm2pXa9z", 6), "refused: a control character in the SSID");
+		r.run(3000);
+		check(r.sim.count("A") == 0 && !r.host.hasDev(DeviceEvent::JoinFailed), "nothing sent, no event");
+		check(r.chip->startAccessPoint("open-setup", "", 1), "an open access point taken");
+		check(r.runUntil(5000, [&] { return r.host.hasDev(DeviceEvent::LinkUp); }), "LinkUp");
+		check(r.sim.count("A1=0") == 1 && r.sim.count("A2") == 0, "A1=0 and no A2");
+	}
+	{
+		Rig r;
+		check(r.up(), "joined as a station");
+		const int resets = r.sim.resets;
+		check(r.chip->startAccessPoint("L475-setup", "k7Qm2pXa9z", 11), "then the access point asked");
+		check(r.runUntil(5000, [&] { return r.chip->accessPoint(); }), "the access point up");
+		check(r.sim.count("CD") == 1 && r.sim.resets == resets, "the network left with CD first, no reset");
+		check(r.host.countDev(DeviceEvent::LinkDown) == 1 && r.host.countDev(DeviceEvent::LinkUp) == 2,
+		      "LinkDown, then LinkUp");
+		r.chip->join("home", "correct horse");
+		check(r.runUntil(8000, [&] { return r.chip->linkUp() && !r.chip->accessPoint(); }), "join(): a station again");
+		check(r.sim.resets == resets + 1 && !r.sim.apUp() && r.sim.linked(), "by way of a reset");
+		check(r.host.addrs.back().ip == r.sim.leaseIp, "the network's lease");
+		check(r.clean(), "no misuse, no spinning");
+	}
+	{
+		Rig r;
+		check(r.start(), "Ready");
+		r.sim.hangOn = "A0";
+		r.chip->startAccessPoint("L475-setup", "k7Qm2pXa9z", 6);
+		check(r.runUntil(30000, [&] { return r.host.hasDev(DeviceEvent::Failed); }), "A0 never answered: Failed");
+		r.sim.hangOn.clear();
+		r.sim.hang = false;
+		check(r.runUntil(10000, [&] { return r.chip->accessPoint(); }), "after the reset the access point comes up");
+	}
+	{
+		std::vector<std::string> taps;
+		Param p;
+		p.answerTap = [](void* ctx, const Answer& a) {
+			static_cast<std::vector<std::string>*>(ctx)->push_back(std::string(a.cmd, a.cmdLen) + "|" + std::string(a.body, a.bodyLen));
+		};
+		p.answerCtx = &taps;
+		Rig r(p);
+		check(r.start(), "Ready");
+		r.chip->startAccessPoint("L475-setup", "k7Qm2pXa9z", 6);
+		check(r.runUntil(5000, [&] { return r.chip->accessPoint(); }), "up");
+		bool leak = false, a2 = false;
+		for (auto& t : taps) {
+			if (t.find("k7Qm2pXa9z") != std::string::npos) leak = true;
+			if (t.compare(0, 4, "A2=|") == 0) a2 = true;
+		}
+		check(a2 && !leak, "the tap sees \"A2=\" and never the passphrase");
+	}
+}
+
+// --- the UDP responder -------------------------------------------------------------
+
+struct TestResponder : iUdpResponder {
+	int calls = 0;
+	IpAddress from;
+	uint16_t port = 0;
+	std::vector<uint8_t> last;
+	size_t respond(const IpAddress& f, uint16_t p, uint8_t* buf, size_t len, size_t cap, uint32_t) override {
+		++calls;
+		from = f;
+		port = p;
+		last.assign(buf, buf + len);
+		if (len && buf[0] == 'x') return 0;          // nothing to say
+		if (len + 1 > cap) return 0;
+		std::reverse(buf, buf + len);
+		buf[len] = '!';
+		return len + 1;
+	}
+};
+
+static void testResponder() {
+	std::printf("UDP responder\n");
+	{
+		Rig plain;
+		check(plain.chip->socketCount() == 4, "without one: four sockets");
+		check(plain.up(), "joined");
+		plain.run(3000);
+		check(plain.sim.count("P1=1") == 0, "and no UDP server");
+	}
+	TestResponder resp;
+	Param p;
+	p.responder = &resp;
+	p.responderPort = 53;
+	{
+		Rig r(p);
+		check(r.chip->socketCount() == 3, "with one: three sockets for the interface");
+		check(!r.chip->listen(3, 80) && !r.chip->connect(3, kEcho, 7, 0), "socket 3 refused to the interface");
+		check(r.up(), "joined");
+		check(r.runUntil(3000, [&] { return r.chip->responderRunning(); }), "its server runs");
+		check(r.sim.udpServer(3) && r.sim.count("P1=1") == 1 && r.sim.count("P2=53") == 1 && r.sim.count("P5=1") == 1,
+		      "P1=1, P2=53, P5=1 on socket 3");
+		const IpAddress phone(192, 168, 1, 77);
+		r.sim.udpSend(53, phone, 5353, {'a', 'b', 'c'});
+		check(r.runUntil(2000, [&] { return !r.sim.udpSent.empty(); }), "a datagram answered");
+		check(resp.calls == 1 && resp.from == phone && resp.port == 5353 && resp.last == std::vector<uint8_t>({'a', 'b', 'c'}),
+		      "the responder saw the datagram and its sender");
+		check(r.sim.udpSent.size() == 1 && r.sim.udpSent[0].to == phone && r.sim.udpSent[0].port == 5353 &&
+		      r.sim.udpSent[0].data == std::vector<uint8_t>({'c', 'b', 'a', '!'}), "the reply went back to it");
+		check(r.sim.count("P4=5353") == 1 && r.sim.count("P3=192.168.1.77") == 1, "by P4 and P3 (ST's SendDataTo)");
+		// nothing to say
+		r.sim.udpSend(53, phone, 5353, {'x'});
+		r.run(500);
+		check(resp.calls == 2 && r.sim.udpSent.size() == 1, "a responder that says nothing: nothing sent");
+		// too long
+		r.sim.udpSend(53, phone, 5353, std::vector<uint8_t>(600, 'q'));
+		r.run(500);
+		check(resp.calls == 2 && r.chip->stats().udpDropped == 1, "a 600 byte datagram dropped");
+		// several waiting, with TCP traffic at the same time
+		check(r.chip->connect(0, kEcho, 7, 0), "connect on socket 0");
+		check(r.runUntil(2000, [&] { return r.host.has(0, SocketEvent::Connected); }), "Connected");
+		auto data = pattern(3000, 3);
+		r.host.send(0, data);
+		for (uint8_t i = 0; i < 3; ++i) r.sim.udpSend(53, IpAddress(192, 168, 1, static_cast<uint8_t>(80 + i)), 1000 + i, {static_cast<uint8_t>('0' + i)});
+		auto back = r.drain(0, data.size(), 5000);
+		r.run(1000);
+		check(back == data, "TCP echo whole meanwhile");
+		bool order = r.sim.udpSent.size() == 4;
+		for (size_t i = 0; order && i < 3; ++i)
+			order = r.sim.udpSent[i + 1].to == IpAddress(192, 168, 1, static_cast<uint8_t>(80 + i)) &&
+			        r.sim.udpSent[i + 1].port == 1000 + i && r.sim.udpSent[i + 1].data[0] == '0' + i;
+		check(order, "three waiting datagrams answered, each to its sender, in order");
+		// MR before every P?
+		bool mr = true;
+		for (size_t i = 0; i < r.sim.cmds.size(); ++i) {
+			if (r.sim.cmds[i] != "P?") continue;
+			size_t j = i;
+			while (j > 0 && r.sim.cmds[j - 1].compare(0, 3, "P0=") == 0) --j;
+			if (j == 0 || r.sim.cmds[j - 1] != "MR") mr = false;
+		}
+		check(mr, "every P? right after an MR (a P0 between allowed)");
+		const Stats st = r.chip->stats();
+		check(st.udpIn == 6 && st.udpOut == 4 && st.udpDropped == 1 && st.udpStarts == 1,
+		      "counted: 6 in (the 600 byte one too), 4 out, 1 dropped, one start");
+		check(r.clean(), "no misuse, no spinning");
+	}
+	{
+		Rig r(p);
+		check(r.up(), "joined");
+		check(r.runUntil(3000, [&] { return r.chip->responderRunning(); }), "running");
+		r.sim.dropLink();
+		check(r.runUntil(8000, [&] { return r.host.hasDev(DeviceEvent::LinkDown); }), "the network lost");
+		check(!r.chip->responderRunning(), "the responder stopped with it");
+		check(r.runUntil(20000, [&] { return r.chip->linkUp() && r.chip->responderRunning(); }), "rejoined, running again");
+		r.sim.udpSent.clear();
+		r.sim.udpSend(53, IpAddress(192, 168, 1, 9), 4000, {'z'});
+		check(r.runUntil(2000, [&] { return r.sim.udpSent.size() == 1; }), "and answering");
+		check(r.chip->stats().udpStarts == 2, "started twice");
+	}
+	{
+		// leave() and join() again: no reset, and nothing failed on the
+		// responder's socket first, so only the lost link says the module's
+		// UDP server may live on. Stopped before it starts again.
+		Rig r(p);
+		check(r.up(), "joined");
+		check(r.runUntil(3000, [&] { return r.chip->responderRunning(); }), "running");
+		const int on = r.sim.count("P5=1"), off = r.sim.count("P5=0");
+		r.chip->leave();
+		check(r.runUntil(3000, [&] { return r.host.hasDev(DeviceEvent::LinkDown); }), "left");
+		r.chip->join("home", "correct horse");
+		check(r.runUntil(8000, [&] { return r.chip->linkUp() && r.chip->responderRunning(); }), "joined, running again");
+		check(r.sim.count("P5=0") == off + 1 && r.sim.count("P5=1") == on + 1, "one P5=0 first, then one P5=1");
+	}
+	{
+		Rig r(p);
+		check(r.up(), "joined");
+		check(r.runUntil(3000, [&] { return r.chip->responderRunning(); }), "running");
+		r.sim.hangOn = "R0";
+		check(r.runUntil(10000, [&] { return r.host.hasDev(DeviceEvent::Failed); }), "a hung R0: Failed, reset");
+		r.sim.hangOn.clear();
+		r.sim.hang = false;
+		check(r.runUntil(20000, [&] { return r.chip->linkUp() && r.chip->responderRunning(); }), "after it: joined and running");
+		r.sim.udpSent.clear();
+		r.sim.udpSend(53, IpAddress(192, 168, 1, 9), 4000, {'z'});
+		check(r.runUntil(2000, [&] { return r.sim.udpSent.size() == 1; }), "answering");
+	}
+	{
+		// The captive portal's case: on the module's own access point.
+		Rig r(p);
+		check(r.start(), "Ready");
+		r.chip->startAccessPoint("L475-setup", "k7Qm2pXa9z", 6);
+		check(r.runUntil(5000, [&] { return r.chip->accessPoint(); }), "the access point up");
+		check(r.runUntil(3000, [&] { return r.chip->responderRunning(); }), "the responder on it");
+		r.sim.udpSend(53, IpAddress(192, 168, 10, 2), 33000, {'q', 'r'});
+		check(r.runUntil(2000, [&] { return r.sim.udpSent.size() == 1; }), "a phone's datagram answered");
+		check(r.sim.udpSent[0].to == IpAddress(192, 168, 10, 2) && r.sim.udpSent[0].port == 33000, "to the phone");
+		r.chip->leave();
+		check(r.runUntil(3000, [&] { return r.host.hasDev(DeviceEvent::LinkDown); }), "left");
+		r.run(5000);
+		check(!r.chip->responderRunning() && r.sim.count("P5=1") == 1, "the responder not started again without a link");
+		check(r.clean(), "no misuse, no spinning");
+	}
+	{
+		// P5=1 refused (a server already there): P5=0 first next time.
+		Rig r(p);
+		check(r.up(), "joined");
+		r.run(1);
+		r.sim.hangOn.clear();
+		check(r.runUntil(3000, [&] { return r.chip->responderRunning(); }), "running");
+		r.sim.dropLink();                         // the module forgets...
+		r.run(1);
+		r.sim.aps[0].online = true;
+		check(r.runUntil(20000, [&] { return r.chip->responderRunning() && r.chip->stats().udpStarts == 2; }), "back");
+		check(r.sim.count("P5=0") >= 1, "a P5=0 before the second start (the server may have lived on)");
+	}
+}
+
 int main() {
 	testStartup();
 	testJoin();
@@ -1267,6 +1541,8 @@ int main() {
 	testSlowAnswer();
 	testConfigureAgain();
 	testWrap();
+	testAccessPoint();
+	testResponder();
 	std::printf("\n%s (%d failure%s)\n", g_failures ? "FAILED" : "passed", g_failures, g_failures == 1 ? "" : "s");
 	return g_failures ? 1 : 0;
 }

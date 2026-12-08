@@ -217,6 +217,57 @@ int main() {
 	check(ES_WIFI_Disconnect(&g_obj) == ES_WIFI_STATUS_OK && !g_sim.linked(), "Disconnect (CD)");
 	check(ES_WIFI_IsConnected(&g_obj) == 0, "CS: not connected");
 
+	// ST's access point (ES_WIFI_ActivateAP: AS, A1, A2, AC, AT, A0), a
+	// phone given an address (MR's [AP DHCP]), and ST's UDP server on it
+	// (P0, P1=1, P8, P2, P5=11), ReceiveDataFrom (R1, R2, R0, P?) and
+	// SendDataTo (P0, P2, P4, P3, S2, S3): the commands the driver sends
+	// for the same things, in the same simulator.
+	ES_WIFI_APConfig_t ap;
+	std::memset(&ap, 0, sizeof ap);
+	std::strcpy(reinterpret_cast<char*>(ap.SSID), "L475-setup");
+	std::strcpy(reinterpret_cast<char*>(ap.Pass), "k7Qm2pXa9z");
+	ap.Security = ES_WIFI_SEC_WPA2;
+	ap.Channel = 6;
+	ap.MaxConnections = 2;
+	check(ES_WIFI_ActivateAP(&g_obj, &ap) == ES_WIFI_STATUS_OK, "ActivateAP");
+	check(g_sim.apUp() && g_sim.apSsid() == "L475-setup" && g_sim.apSecurity() == 3 && g_sim.apChannel() == 6 &&
+	          g_sim.apPass() == "k7Qm2pXa9z" && g_sim.apSsidSpaced == 1,
+	      "the AP as asked (ST's \"AS=0, \" space dropped by the simulator: a guess)");
+	check(g_obj.NetSettings.IP_Addr[0] == 192 && g_obj.NetSettings.IP_Addr[2] == 10 && g_obj.NetSettings.IP_Addr[3] == 1,
+	      "A0's [JOIN   ] line: ST reads the AP's address");
+	g_sim.apClientJoin("a4:83:e7:12:34:56", IpAddress(192, 168, 10, 2));
+	check(ES_WIFI_WaitAPStateChange(&g_obj) == ES_WIFI_AP_ASSIGNED && g_obj.APSettings.IP_Addr[3] == 2 &&
+	          g_obj.APSettings.MAC_Addr[0] == 0xA4 && g_obj.APSettings.MAC_Addr[5] == 0x56,
+	      "WaitAPStateChange: MR's [AP DHCP] line, the phone's MAC and address");
+
+	ES_WIFI_Conn_t uc;
+	std::memset(&uc, 0, sizeof uc);
+	uc.Number = 3;
+	uc.Type = ES_WIFI_UDP_CONNECTION;
+	uc.LocalPort = 53;
+	uc.Backlog = 1;
+	check(ES_WIFI_StartServerSingleConn(&g_obj, &uc) == ES_WIFI_STATUS_OK && g_sim.udpServer(3), "StartServerSingleConn, UDP on 53");
+	uint8_t from[4] = {0, 0, 0, 0};
+	uint16_t fromPort = 0;
+	check(ES_WIFI_ReceiveDataFrom(&g_obj, 3, rx.data(), 1200, &got, 100, from, 4, &fromPort) == ES_WIFI_STATUS_OK && got == 0,
+	      "ReceiveDataFrom: nothing");
+	check(g_sim.udpSend(53, IpAddress(192, 168, 10, 2), 51000, pattern(40, 7)), "a datagram from the phone");
+	check(ES_WIFI_ReceiveDataFrom(&g_obj, 3, rx.data(), 1200, &got, 100, from, 4, &fromPort) == ES_WIFI_STATUS_OK && got == 40 &&
+	          std::memcmp(rx.data(), pattern(40, 7).data(), 40) == 0 && fromPort == 51000,
+	      "ReceiveDataFrom: the datagram, the sender's port from P?'s field 4");
+	// ST's two readers of P? disagree on field 1 and 3 (WaitServerConnection
+	// takes 1 as the peer, AT_ParseTransportSettings 3); the simulator puts
+	// the peer in 1 and the module's own address in 3, so ST's
+	// ReceiveDataFrom reports the AP's address. The driver takes whichever
+	// of the two isn't its own.
+	check(from[0] == 192 && from[2] == 10 && from[3] == 1, "ReceiveDataFrom's address: field 3 (the module's own here)");
+	const uint8_t phone[4] = {192, 168, 10, 2};
+	check(ES_WIFI_SendDataTo(&g_obj, 3, d.data(), 60, &sent, 1000, phone, 51000) == ES_WIFI_STATUS_OK && sent == 60 &&
+	          g_sim.udpSent.size() == 1 && g_sim.udpSent[0].to == IpAddress(192, 168, 10, 2) && g_sim.udpSent[0].port == 51000 &&
+	          g_sim.udpSent[0].data == std::vector<uint8_t>(d.begin(), d.begin() + 60),
+	      "SendDataTo: the reply to the phone (P4, P3, S3)");
+	check(ES_WIFI_StopServerSingleConn(&g_obj, 3) == ES_WIFI_STATUS_OK && !g_sim.udpServer(3), "StopServerSingleConn (P5=0): UDP stopped");
+
 	for (auto& m : g_sim.misuseWhat) std::printf("    misuse: %s\n", m.c_str());
 	check(g_sim.misuse == 0, "no misuse");
 	std::printf("\n%s (%d failure%s)\n", g_failures ? "FAILED" : "passed", g_failures, g_failures == 1 ? "" : "s");

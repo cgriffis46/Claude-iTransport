@@ -79,6 +79,7 @@ public:
 	std::string firmware = "C3.5.2.5.STM";
 	uint32_t scanMs = 2500;              // F0: the module scans first (made up)
 	bool scanError = false;              // F0 / F0=2 answer ERROR
+	int settingsExtra = 0;               // C?: this many more fields after ST's twelve (the real count isn't known)
 	bool shortEmpty = false;             // an empty answer as "\r\nOK\r\n> " (else "\r\n\r\nOK\r\n> ", as ST's R0 parse implies)
 	uint32_t dropLagMs = 1;
 	std::string closedAnswer = "\r\nSocket closed\r\n> ";              // READY stays high this long after a command's window
@@ -413,7 +414,10 @@ private:
 			std::snprintf(line, sizeof line, "%s,%s,%d,%d,0,%s,%s,%s,%s,0.0.0.0,3,0", _ssid.c_str(),
 			              _pass.c_str(), _sec, _dhcp, _linked ? leaseIp.format(b) : "0.0.0.0",
 			              leaseMask.format(m), leaseGw.format(g), leaseDns.format(d));
-			answerIn(procMs, line);
+			std::string a = line;
+			for (int x = 0; x < settingsExtra; ++x) a += ",1";   // fields after ST's twelve
+			for (int x = 0; x > settingsExtra && a.rfind(',') != std::string::npos; --x) a.erase(a.rfind(','));   // or fewer
+			answerIn(procMs, a);
 		} else if (k == "CS") { answerIn(procMs, _linked ? "1" : "0");
 		} else if (k == "CR") { std::snprintf(line, sizeof line, "%d", rssiDbm); answerIn(procMs, line);
 		} else if (k == "CD") { _linked = false; clearSockets(); answerIn(procMs, "");

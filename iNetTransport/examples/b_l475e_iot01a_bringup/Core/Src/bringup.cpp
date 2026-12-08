@@ -294,8 +294,14 @@ void wifiFaultTap(void*, const eswifi::Fault& f) {
 	memcpy(cmd, f.cmd, n);
 	cmd[n] = 0;
 	for (unsigned i = 0; i < n; ++i) if (cmd[i] < ' ' || cmd[i] > '~') cmd[i] = '.';
-	log_printf("[wifi] reset: %s %s at %s after %lu ms", n ? cmd : "(the prompt)",
-	           f.timeout ? "timed out" : "failed", f.step, static_cast<unsigned long>(f.ms));
+	if (!f.reset) {
+		log_printf("[wifi] slow: %s answered after %lu ms", n ? cmd : "(the prompt)", static_cast<unsigned long>(f.ms));
+		return;
+	}
+	// READY high with no rise since the command: an edge missed, not a busy module.
+	log_printf("[wifi] reset: %s %s at %s after %lu ms (READY %s, rose %lu)", n ? cmd : "(the prompt)",
+	           f.timeout ? "timed out" : "failed", f.step, static_cast<unsigned long>(f.ms),
+	           f.ready ? "high" : "low", static_cast<unsigned long>(f.rises));
 }
 
 void wifiStart() {
@@ -310,6 +316,11 @@ void wifiStart() {
 	eswifi::Param param;
 	param.answerTap = wifiAnswerTap;     // errors and scan answers in the log
 	param.faultTap = wifiFaultTap;       // each reset: the command and where it stuck
+	// The board's module left P? unanswered past 2 s about once a minute
+	// (2026-12-08), and each reset dropped every connection. ST waits far
+	// longer (es_wifi_conf_template.h: ES_WIFI_TIMEOUT 0xFFFF ms).
+	param.cmdTimeoutMs = WIFI_CMD_TIMEOUT_MS;
+	param.slowAnswerMs = 1000;           // logged as "[wifi] slow: ..."
 	RAM2_BSS static eswifi::Ism43362 chip(param, bus);
 	xNetInterface::Config cfg;
 	cfg.maxSockets = eswifi::kSockets;   // the echo clients and one spare

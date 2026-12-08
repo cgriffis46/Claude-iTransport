@@ -11,6 +11,13 @@ pull request, newest first.
 
 #### Added
 
+- `eswifi::Param::slowAnswerMs`: an answer later than it, but in time, goes
+  to `faultTap` with `Fault::reset` false. `Fault` also carries READY's
+  level and its rises since the command, to tell a module still busy (READY
+  low, no rise) from a missed edge (READY high, no rise). The B-L475E-IOT01A
+  bring-up logs `[wifi] slow: <cmd> answered after N ms` (over 1 s) and adds
+  `(READY high|low, rose N)` to each reset line. `Ism43362_test` 436 checks.
+
 - `eswifi::Ism43362`: after a lost link without a module reset (a CS that
   reads 0, C0's "Already connected!" and CD), or after a server start the
   module refuses, the next socket set-up sends one `P5=0` first, for a
@@ -39,6 +46,14 @@ pull request, newest first.
   isn't lost with the working copy; made from the L432 bring-up's.
 
 #### Changed
+
+- B-L475E-IOT01A bring-up: `WIFI_CMD_TIMEOUT_MS` (10000) for the
+  ISM43362's answers; the driver's default stays 2000. On the board
+  (2026-12-08) every reset was `P?` unanswered after 2 s, at 28, 115 and
+  123 s of one run, and each reset dropped every connection for about 4 s.
+  ST's driver waits up to 65.5 s (`ES_WIFI_TIMEOUT` 0xFFFF in
+  es_wifi_conf_template.h). Whether the module answers late or never is
+  what the new slow and READY lines will show.
 
 - B-L475E-IOT01A bring-up ([#99](https://github.com/cgriffis46/Claude-iTransport/pull/99)): `WIFI_SOCKET_TAP` defaults to 0 now that the web
   page loads and updates on the board, from a PC and a phone (2026-12-08);

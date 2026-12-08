@@ -54,6 +54,12 @@
 #ifndef WEB_PORT
 #define WEB_PORT 80
 #endif
+/* How long the ISM43362 may take to answer a command before it is reset
+ * (the driver's default is 2000 ms; P? took longer about once a minute on
+ * the board, 2026-12-08). */
+#ifndef WIFI_CMD_TIMEOUT_MS
+#define WIFI_CMD_TIMEOUT_MS 10000
+#endif
 /* 1: the module's answers to the socket commands (P0..P8, and P? and MR
  * when they change) in the log, the first 60 of them; for chasing the
  * module's socket behaviour. Off since the web server works on the board. */

@@ -169,6 +169,16 @@ SECTIONS
     _esram2 = .;       /* create a global symbol at sram2 end */
   } >SRAM2 AT> ROM
 
+  /* Not loaded, not zeroed: storage the application builds itself (the
+   * console's, console.cpp). */
+  .ram2_noload (NOLOAD) :
+  {
+    . = ALIGN(8);
+    *(.ram2_noload)
+    *(.ram2_noload*)
+    . = ALIGN(8);
+  } >SRAM2
+
   /* Uninitialized data section into "RAM" Ram type memory */
   . = ALIGN(4);
   .bss :

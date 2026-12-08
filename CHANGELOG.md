@@ -7,6 +7,32 @@ pull request, newest first.
 
 ## Unreleased
 
+### 2026-12-08
+
+#### Added
+- The B-L475E-IOT01A bring-up's console: logins and Wi-Fi set-up on the
+  ST-LINK's serial port (`-DTERMINAL_SHELL`, on by default with LittleFS and
+  the web HMI). `console.cpp` runs iDisplay's `xShell` on USART1 (now
+  interrupt-driven) with iAuth's logins: the users in `/etc/users` on the
+  QSPI flash (`LittleFsUserStore`), the first admin made at the terminal on
+  a new board, salts from the L475's RNG. `wifisetup.cpp` is the shell's
+  `iWifiSetup`: a thread that scans, joins and leaves through `xWifi`, the
+  network kept in `/etc/wifi` (`LittleFsBlob`, `WifiSettings`) and joined at
+  every start (the compiled `WIFI_SSID` only while nothing is stored; the
+  AWS build joins the stored one too). The Wi-Fi passphrase is stored in the
+  clear, since the module needs it. Once the shell runs, log lines go to a
+  ring of the last 32 (`log [n]`) instead of the port. The services and the
+  web server start when the link first has an address, so a board set up at
+  the terminal brings them up when it joins. The console's storage (9.3 KB)
+  is in SRAM2, in a new no-load section of the linker script; the heap is 72
+  KB for its threads. 208 KB of flash, 93.8 KB of RAM plus 9.3 KB of SRAM2,
+  no warnings (also built without LittleFS, without the web HMI and without
+  the console). Not run on the board or in PuTTY with this firmware.
+
+#### Fixed
+- `xShell`: a format-truncation warning on ARM in the scan listing's "more"
+  line (the buffer is now 12 bytes).
+
 ### 2026-12-07
 
 #### Added

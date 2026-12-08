@@ -11,6 +11,21 @@ pull request, newest first.
 
 #### Added
 
+- The ISM43362 takes a network picked on the module's own setup page: when
+  `A0` answers with a "[JOIN   ]" line for an SSID other than the access
+  point's (on the board, 2026-12-08, the module joined the network picked on
+  its page and answered in C0's form; Inventek's manual shows "[JOIN ] SSID"
+  and "[DHCP ] ip": both are read), the driver is a station on that network,
+  reads `C?` and hands the SSID, passphrase and security to
+  `Param::provisioned`, then polls and rejoins that network as after any
+  join (C1/C2/C0, never the access point again). Before, it took the answer
+  for the access point coming up: no link checks, nothing to store.
+  `stats().provisioned`. `SimIsm43362::pageJoin()`. Checked: `Ism43362_test`
+  605 (both answer forms, commas in the SSID and passphrase, a minute of
+  waiting, the link lost and rejoined; ST's assumption, A0 answering at once
+  with the access point's own line, still the access point); 5 deliberate
+  breaks caught; 46 tests. Not run on the board.
+
 - `eswifi::Param::apStartTimeoutMs` (20 s, as before): how long the
   ISM43362's `AD` or `A0` may go unanswered before the module is reset.
   Inventek's AT command manual (DOC-UM-20035-4.3, v4.4, the owner's copy)

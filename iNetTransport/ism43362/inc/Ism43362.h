@@ -174,6 +174,16 @@ struct Param {
 	iUdpResponder* responder = nullptr;
 	uint16_t responderPort = 53;
 	uint32_t responderRetryMs = 1000; // its set-up failed: tried again after this
+	// A0's own setup page (Inventek's manual DOC-UM-20035-4.3): once a network
+	// is picked there the module joins it as a station and A0 answers with
+	// its "[JOIN   ]" line (an SSID other than the access point's). The
+	// driver then reads C? and calls this from poll() with the network's
+	// SSID, passphrase (empty: open) and C?'s security field, so the
+	// application can store them; it rejoins that network itself from then
+	// on. Must not call the driver; the strings are valid only during the
+	// call. nullptr: none.
+	void   (*provisioned)(void* ctx, const char* ssid, const char* pass, uint8_t security) = nullptr;
+	void*    provisionedCtx = nullptr;
 	// Called from poll() with every answer, before the driver acts on it; must
 	// not call the driver. nullptr: none.
 	void   (*answerTap)(void* ctx, const Answer& a) = nullptr;
@@ -191,6 +201,7 @@ struct Stats {
 	uint32_t apAssigned;  // "[AP DHCP]" messages: the module's DHCP gave a phone an address
 	uint32_t udpIn, udpOut, udpDropped;   // responder datagrams read, replies sent, given up
 	uint32_t udpStarts;   // its UDP server started
+	uint32_t provisioned; // networks joined from A0's setup page, passphrase read (Param::provisioned)
 };
 
 enum class State : uint8_t {
@@ -300,6 +311,7 @@ private:
 	void udpOff(bool stopFirst, uint32_t retryAt);
 	void udpNext(uint32_t nowMs) { _udp.phase = 0; _udp.nextRx = nowMs; }
 	bool secretCmd() const;
+	void pageSettings(int k);
 
 	void startReset(uint32_t nowMs);
 	void loseLink(bool lost);
@@ -417,6 +429,9 @@ private:
 	// UDP server were running, every P5=1/P5=11 on the access point answered
 	// "[TCP  RC] Already Connected" and P5=0 didn't clear it.
 	bool _usedSinceReset = false;
+	// A0's page joined a network: C? next gives its passphrase for
+	// Param::provisioned.
+	bool _fromPage = false;
 	bool _staleJoin = false;      // C0 said "Already connected!": leave (CD) first, then join
 	// The module may still run a server the driver no longer knows of (the
 	// link was lost without a reset, or a server start was refused): the next
@@ -428,7 +443,7 @@ private:
 
 	std::atomic<uint32_t> _stCommands{0}, _stErrors{0}, _stTimeouts{0}, _stRestarts{0},
 		_stJoins{0}, _stLinkLosses{0}, _stRx{0}, _stTx{0}, _stRelistens{0}, _stCleanups{0},
-		_stApAssigned{0}, _stUdpIn{0}, _stUdpOut{0}, _stUdpDropped{0}, _stUdpStarts{0};
+		_stApAssigned{0}, _stUdpIn{0}, _stUdpOut{0}, _stUdpDropped{0}, _stUdpStarts{0}, _stProvisioned{0};
 };
 
 } // namespace eswifi

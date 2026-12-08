@@ -17,6 +17,10 @@ pull request, newest first.
 
 #### Changed
 
+- B-L475E-IOT01A bring-up: `WEB_CLIENTS` 1. The ISM43362 refused a second
+  server on the web's port ("[TCP SVR] Could not create TCP socket") while
+  one held it, so the second slot only retried a refused listen every
+  200 ms. The Wi-Fi answer log counts a repeated line instead of logging it.
 - B-L475E-IOT01A bring-up: `WIFI_SOCKET_TAP` (on) logs the ISM43362's answers
   to the socket commands (P0..P8, and the polled P? and MR when they change;
   the first 60), to see why the web server's listen takes no connection.

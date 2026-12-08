@@ -37,8 +37,11 @@
 #ifndef BRINGUP_WEB
 #define BRINGUP_WEB 0
 #endif
+/* 1: on the board (2026-12-08) the ISM43362 refused a second server on
+ * the web's port ("[TCP SVR] Could not create TCP socket") while one
+ * already had it, so a second client slot only retried a refused listen. */
 #ifndef WEB_CLIENTS
-#define WEB_CLIENTS 2
+#define WEB_CLIENTS 1
 #endif
 /* The web HMI's TCP port. On the board (2026-12-08) the ISM43362 took
  * P5=1 on port 80 and answered no connection there, while port 7 worked:

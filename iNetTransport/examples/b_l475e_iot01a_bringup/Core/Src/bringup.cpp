@@ -167,9 +167,10 @@ bool waitFor(const char *what, uint32_t ms, F done) {
 
 void logChipStats(const char *prefix) {
 	const eswifi::Stats s = g_chip->stats();
-	log_printf("%s%lu commands, %lu errors, %lu timeouts, %lu resets, READY rose %lu times, %lu transfers aborted",
+	log_printf("%s%lu commands, %lu errors, %lu timeouts, %lu resets, %lu relistens, READY rose %lu times, %lu transfers aborted",
 	           prefix, static_cast<unsigned long>(s.commands), static_cast<unsigned long>(s.errors),
 	           static_cast<unsigned long>(s.timeouts), static_cast<unsigned long>(s.restarts),
+	           static_cast<unsigned long>(s.relistens),
 	           static_cast<unsigned long>(g_bus->esReadyRises()), static_cast<unsigned long>(g_bus->aborts()));
 }
 
@@ -383,6 +384,7 @@ void netStart() {
 	WebConfig wc;
 	wc.clients = WEB_CLIENTS;
 	wc.port = WEB_PORT;
+	wc.requestsPerConnection = WEB_REQUESTS_PER_CONNECTION;
 #if BRINGUP_LOG
 	if (datalog_values().on) wc.logs = flash_files();   // /logs, /api/logs
 #endif

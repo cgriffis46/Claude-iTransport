@@ -1627,7 +1627,10 @@ then a bring-up firmware (written, not run on the board yet: below).
   server on the same port answered "[TCP SVR] Could not create TCP socket"
   (the bring-up's WEB_CLIENTS is 1), R0 on a connection the peer dropped
   answered "-1" and ERROR, and messages waiting for MR came at the start of
-  P?'s answer.
+  P?'s answer. A connection the module took and lost before P? saw it
+  seemed to end the server (port 80 shut): an "Accepted" for a listening
+  socket's port with no peer at the next P? makes it listen again. Its web
+  connections close after one request (WEB_REQUESTS_PER_CONNECTION).
   Server: P6=0, P5=0, P1=0, P2, P8=1, P5=1 (P6=0 and P5=0 only when that
   socket runs a client or server: on the board's C3.5.2.7, 2026-12-08, P5=0
   on any socket answered "[TCP TSK] Killed" and stopped another socket's

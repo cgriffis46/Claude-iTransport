@@ -94,6 +94,10 @@ public:
 	// start of a P? answer instead ("[SOMA]...[EOMA]\r\n\r\n0,..."), and are
 	// taken by it.
 	bool messagesInPeer = false;
+	// As the board's module seemed to (2026-12-08): a server whose client
+	// leaves ends with it; P? then shows no peer, and no client is taken
+	// until P5=1 again.
+	bool serverOneShot = false;
 	int settingsExtra = 0;               // C?: this many more fields after ST's twelve (the real count isn't known)
 	bool shortEmpty = false;             // an empty answer as "\r\nOK\r\n> " (else "\r\n\r\nOK\r\n> ", as ST's R0 parse implies)
 	uint32_t dropLagMs = 1;
@@ -221,7 +225,8 @@ public:
 				s.rx.clear();
 				s.toPeer.clear();
 				char b[16], m[64];
-				std::snprintf(m, sizeof m, "[TCP SVR] Accepted %s:%u", from.format(b), fromPort);
+				// The board's said ":80" for browsers: the listening port, not theirs.
+				std::snprintf(m, sizeof m, "[TCP SVR] Accepted %s:%u", from.format(b), port);
 				_msgs.push_back(m);
 				return i;
 			}
@@ -232,7 +237,16 @@ public:
 	void remoteSend(int s, const std::vector<uint8_t>& d) {
 		if (connected(s) && !_s[s].peerClosed) _s[s].rx.insert(_s[s].rx.end(), d.begin(), d.end());
 	}
-	void remoteClose(int s) { if (connected(s)) _s[s].peerClosed = true; }
+	void remoteClose(int s) {
+		if (!connected(s)) return;
+		if (serverOneShot && _s[s].st == MSock::ServerConn) {   // the server ends with its connection
+			_s[s].st = MSock::Idle;
+			_s[s].rx.clear();
+			_s[s].peerClosed = false;
+			return;
+		}
+		_s[s].peerClosed = true;
+	}
 	// What the module's socket s sent its peer (taken).
 	std::vector<uint8_t> takeToPeer(int s) {
 		std::vector<uint8_t> v;

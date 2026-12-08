@@ -72,6 +72,7 @@ Stats Ism43362::stats() const {
 	s.linkLosses = _stLinkLosses.load(std::memory_order_relaxed);
 	s.rxBytes = _stRx.load(std::memory_order_relaxed);
 	s.txBytes = _stTx.load(std::memory_order_relaxed);
+	s.relistens = _stRelistens.load(std::memory_order_relaxed);
 	return s;
 }
 
@@ -633,9 +634,7 @@ void Ism43362::finish(Res r, uint32_t nowMs) {
 		// "[SOMA]...[EOMA]": a peer accepted (Zephyr's "[TCP SVR] Accepted
 		// ip:port") makes every listening socket look at once.
 		_nextMsg = nowMs + _p.msgPollMs;
-		if (r == Res::Ok && findBytes(_body, _bodyLen, "Accepted"))
-			for (uint8_t i = 0; i < kSockets; ++i)
-				if (_s[i].mode == Sock::Listening) _s[i].nextPeer = nowMs;
+		if (r == Res::Ok) markAccepted(_body, _bodyLen, nowMs);
 		break;
 
 	case Op::Select:
@@ -670,6 +669,7 @@ void Ism43362::finish(Res r, uint32_t nowMs) {
 		// Running on the module even if superseded: a close that follows stops it.
 		k->server = server;
 		k->mode = server ? Sock::Listening : Sock::Established;
+		k->acceptSeen = false;
 		if (!sameReq) break;
 		k->req = false;
 		if (server) {
@@ -693,9 +693,7 @@ void Ism43362::finish(Res r, uint32_t nowMs) {
 		// ip:port[EOMA]") ahead of the fields: read after the last of them.
 		const char* from = _body;
 		for (const char* m = strstr(from, "[EOMA]"); m != nullptr; m = strstr(from, "[EOMA]")) from = m + 6;
-		if (from != _body && findBytes(_body, static_cast<size_t>(from - _body), "Accepted") != nullptr)
-			for (uint8_t i = 0; i < kSockets; ++i)
-				if (_s[i].mode == Sock::Listening && static_cast<int>(i) != si) _s[i].nextPeer = nowMs;
+		markAccepted(_body, static_cast<size_t>(from - _body), nowMs);
 		while (*from == '\r' || *from == '\n') ++from;
 		const char* c = strchr(from, ',');
 		char f[16] = {0};
@@ -706,10 +704,22 @@ void Ism43362::finish(Res r, uint32_t nowMs) {
 			if (len < sizeof(f)) { memcpy(f, c + 1, len); f[len] = 0; }
 		}
 		if (IpAddress::parse(f, ip) && !ip.isZero()) {
+			k->acceptSeen = false;
 			k->mode = Sock::Established;
 			k->ip = ip;
 			k->nextRx = nowMs;
 			emitSock(static_cast<uint8_t>(si), SocketEvent::Connected);
+		} else if (k->acceptSeen) {
+			// The module took a connection for this port and P? shows no peer:
+			// it went before it was seen, and on the board (2026-12-08) the
+			// server ended with it (no connection was taken after). Listen
+			// again: P5=0 (this socket runs a server), set up, P5=1.
+			k->acceptSeen = false;
+			k->req = true;
+			k->want = Sock::Listening;
+			k->step = 0;
+			++k->gen;
+			_stRelistens.fetch_add(1, std::memory_order_relaxed);
 		} else {
 			k->nextPeer = nowMs + _p.acceptPollMs;
 		}
@@ -828,6 +838,36 @@ void Ism43362::loseLink(bool lost) {
 	emitDev(DeviceEvent::LinkDown);
 }
 
+// "[TCP SVR] Accepted ip:port" (MR's answer, or ahead of P?'s fields): the
+// port is the listening one (the board's said ":80" for browsers). Those
+// sockets look with P? at once; with no port read, every listening one.
+void Ism43362::markAccepted(const char* text, size_t n, uint32_t nowMs) {
+	const char* p = text;
+	const char* end = text + n;
+	while (p < end) {
+		const char* a = static_cast<const char*>(findBytes(p, static_cast<size_t>(end - p), "Accepted"));
+		if (a == nullptr) return;
+		p = a + 8;
+		uint32_t port = 0;
+		bool digits = false;
+		const char* colon = nullptr;
+		for (const char* q = p; q < end && *q != '[' && *q != '\r' && *q != '\n'; ++q)
+			if (*q == ':') colon = q;
+		if (colon != nullptr)
+			for (const char* q = colon + 1; q < end && *q >= '0' && *q <= '9' && port <= 65535; ++q) {
+				port = port * 10 + static_cast<uint32_t>(*q - '0');
+				digits = true;
+			}
+		for (uint8_t i = 0; i < kSockets; ++i) {
+			Sock& k = _s[i];
+			if (k.mode != Sock::Listening || k.req) continue;
+			if (digits && k.localPort != port) continue;
+			k.acceptSeen = true;
+			k.nextPeer = nowMs;
+		}
+	}
+}
+
 // Everything on the module is gone (a reset, a lost network).
 void Ism43362::dropSockets(SocketEvent ev) {
 	for (uint8_t i = 0; i < kSockets; ++i) {
@@ -886,6 +926,7 @@ void Ism43362::sockClosed(uint8_t s) {
 	k.req = false;
 	k.mode = Sock::Closed;
 	k.server = false;
+	k.acceptSeen = false;
 	emitSock(s, k.closeEv);
 }
 

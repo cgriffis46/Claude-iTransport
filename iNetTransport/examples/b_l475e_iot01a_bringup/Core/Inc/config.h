@@ -43,6 +43,12 @@
 #ifndef WEB_CLIENTS
 #define WEB_CLIENTS 1
 #endif
+/* Requests a web connection serves before it is closed. 1: with one client
+ * a browser's kept-alive connection (the page asks for its values every
+ * few seconds) kept a second device out (the board, 2026-12-08). */
+#ifndef WEB_REQUESTS_PER_CONNECTION
+#define WEB_REQUESTS_PER_CONNECTION 1
+#endif
 /* The web HMI's TCP port. On the board (2026-12-08) the ISM43362 took
  * P5=1 on port 80 and answered no connection there, while port 7 worked:
  * perhaps the module's own web server (general knowledge, not checked). */

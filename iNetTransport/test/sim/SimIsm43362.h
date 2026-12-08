@@ -41,7 +41,17 @@
 
 class SimIsm43362 : public iEsWifiBus {
 public:
-	struct Ap { std::string ssid, pass; bool online = true; };
+	struct Ap {
+		std::string ssid, pass;
+		bool online = true;
+		// What a scan (F0) reports: the BSSID, RSSI, channel and security
+		// text (ST's ParseSecurity reads "Open", "WEP", "WPA", "WPA2", "WPA
+		// WPA2", "WPA2 TKIP"; the rest of each, such as " AES", made up).
+		std::string bssid = "00:11:22:33:44:55";
+		int rssi = -60, channel = 6;
+		std::string security = "WPA2 AES";
+		bool hidden = false;             // scanned with an empty SSID
+	};
 	struct Server {                      // a TCP server out on the network
 		IpAddress ip;
 		uint16_t port;
@@ -64,6 +74,11 @@ public:
 	uint32_t connectMs = 20, connectFailMs = 500;
 	uint32_t dnsMs = 20;
 	bool perSocketSettings = true;       // R1/R2/S2 kept per socket (else once)
+	// The firmware I? reports: from C3.5.2.5 ST scans with F0=2 and MR, before
+	// it with one F0. Either is answered whatever this says.
+	std::string firmware = "C3.5.2.5.STM";
+	uint32_t scanMs = 2500;              // F0: the module scans first (made up)
+	bool scanError = false;              // F0 / F0=2 answer ERROR
 	bool shortEmpty = false;             // an empty answer as "\r\nOK\r\n> " (else "\r\n\r\nOK\r\n> ", as ST's R0 parse implies)
 	uint32_t dropLagMs = 1;
 	std::string closedAnswer = "\r\nSocket closed\r\n> ";              // READY stays high this long after a command's window
@@ -79,6 +94,8 @@ public:
 	std::vector<std::string> misuseWhat;
 	int resets = 0;
 	int mrRead = 0;                      // MR answers carrying a message
+	int scans = 0;                       // F0 and F0=2 taken
+	int scanMisuse = 0;                  // anything but MR during an F0=2 scan
 
 	SimIsm43362() { for (auto& s : _s) s = MSock(); }
 
@@ -259,7 +276,7 @@ private:
 		_xfer = Xfer::None;
 		_linked = false;
 		_sel = 0;
-		_ssid.clear(); _pass.clear(); _sec = 0; _dhcp = 1;
+		_ssid.clear(); _pass.clear(); _sec = 0; _dhcp = 1; _scanning = false;
 		_g = MSock();
 		_msgs.clear();
 		clearSockets();
@@ -281,6 +298,27 @@ private:
 		_pendingAt = _now + (ms ? ms : 1);
 	}
 	void error(const char* why) { (void)why; answerIn(procMs, "", false); }
+	void answerRaw(uint32_t ms, const std::string& a) {
+		_answer.assign(a.begin(), a.end());
+		later(ms);
+	}
+public:
+	// F0's line for one network (ST's AT_ParseAP fields): index, quoted
+	// SSID, BSSID, RSSI, max rate, network type, security, band, channel.
+	static std::string scanLine(int i, const Ap& ap) {
+		char b[200];
+		std::snprintf(b, sizeof b, "#%03d,\"%s\",%s,%d,72.20,Infrastructure,%s,2.4GHz,%d", i,
+		              ap.hidden ? "" : ap.ssid.c_str(), ap.bssid.c_str(), ap.rssi, ap.security.c_str(), ap.channel);
+		return b;
+	}
+	std::vector<std::string> scanLines() const {
+		std::vector<std::string> v;
+		int i = 0;
+		for (const auto& ap : aps)
+			if (ap.online) v.push_back(scanLine(++i, ap));
+		return v;
+	}
+private:
 
 	bool hasData(int s) const { return !_s[s].rx.empty() || (_s[s].peerClosed && connected(s)); }
 	MSock& cfg(int s) { return perSocketSettings ? _s[s] : _g; }
@@ -331,8 +369,29 @@ private:
 		MSock& s = _s[_sel];
 		char b[16], line[160];
 
+		if (_scanning && k != "MR") { ++scanMisuse; _scanning = false; }
 		if (k == "I?") {
-			answerIn(procMs, "ISM43362-M3G-L44-SPI,C3.5.2.5.STM,v3.5.2,v1.4.0.rc1,v8.2.1,120000000,Inventek eS-WiFi");
+			answerIn(procMs, "ISM43362-M3G-L44-SPI," + firmware + ",v3.5.2,v1.4.0.rc1,v8.2.1,120000000,Inventek eS-WiFi");
+		} else if (k == "F0") {
+			++scans;
+			if (scanError) return answerIn(scanMs, "", false);
+			_scanList = scanLines();
+			if (v.empty()) {                 // one answer: every line
+				std::string body;
+				for (size_t j = 0; j < _scanList.size(); ++j) body += (j ? "\r\n" : "") + _scanList[j];
+				answerIn(scanMs, body);
+				return;
+			}
+			if (v != "2") return error("F0=?");
+			// F0=2: the first network now, each MR the next, then OK (no OK
+			// before: ST stops at the first answer that has one).
+			_scanPos = 0;
+			_scanning = true;
+			if (_scanList.empty()) { _scanning = false; answerRaw(scanMs, "\r\nOK\r\n> "); return; }
+			answerRaw(scanMs, "\r\n" + _scanList[_scanPos++] + "\r\n> ");
+		} else if (k == "MR" && _scanning) {
+			if (_scanPos >= _scanList.size()) { _scanning = false; answerRaw(procMs, "\r\nOK\r\n> "); return; }
+			answerRaw(procMs, "\r\n" + _scanList[_scanPos++] + "\r\n> ");
 		} else if (k == "Z5") {
 			answerIn(procMs, "C4:7F:51:0A:B3:5E");
 		} else if (k == "C1") { _ssid = v; answerIn(procMs, "");
@@ -470,5 +529,8 @@ private:
 	int _sec = 0, _dhcp = 1;
 	MSock _s[4];
 	MSock _g;                            // R1/R2/S2 when not per socket
+	bool _scanning = false;
+	std::vector<std::string> _scanList;
+	size_t _scanPos = 0;
 	std::deque<std::string> _msgs;
 };

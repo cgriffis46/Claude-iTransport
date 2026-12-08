@@ -7,7 +7,10 @@
  *      RTC (clock.cpp); the HTS221 and LPS22HB on I2C2 (sensors.cpp); with
  *      LittleFS and the web HMI, the data log (datalog.cpp);
  *   1. the module: RSTN, the prompt, its firmware (I?) and MAC (Z5);
- *   2. joining the network (C1..C4, C0), the address the module's DHCP got;
+ *   2. joining the network (C1..C4, C0), the address the module's DHCP got:
+ *      with LittleFS, the one stored in /etc/wifi (set at the terminal:
+ *      console.cpp, wifisetup.cpp), else WIFI_SSID; steps 3 and 4 run once
+ *      the link first has an address, whenever that is;
  *   3. a DNS lookup (D0). The module gives no time (no SNTP command is
  *      known): the RTC is set from an HTTP answer's Date header instead
  *      (clock.cpp's thread, from here on);
@@ -34,6 +37,8 @@
 #include "clock.h"
 #include "sensors.h"
 #include "datalog.h"
+#include "console.h"
+#include "wifisetup.h"
 #include "services.h"
 #if BRINGUP_AWS
 #include "aws.h"
@@ -223,6 +228,9 @@ void wifiStart() {
 	           static_cast<unsigned long>(osKernelGetTickCount() - t0), chip.firmware()[0] ? chip.firmware() : "(none)",
 	           mac.b[0], mac.b[1], mac.b[2], mac.b[3], mac.b[4], mac.b[5]);
 
+#if BRINGUP_LITTLEFS
+	wifisetup_attach(wifi, chip);   // its thread joins the stored network (or WIFI_SSID)
+#else
 	if (strcmp(WIFI_SSID, "your-ssid") == 0) {
 		log_printf("[wifi] no network to join: copy Core/Inc/wifi_secrets.h.example to wifi_secrets.h and fill it in "
 		           "(or -DWIFI_SSID/-DWIFI_PASS), then rebuild. The module checks above still count.");
@@ -236,15 +244,19 @@ void wifiStart() {
 		logChipStats("[wifi] ");
 		return;
 	}
-	if (wifi.waitAddress(5000)) {
-		log_printf("[wifi] joined in %lu ms, RSSI %d dBm", static_cast<unsigned long>(osKernelGetTickCount() - t0),
-		           chip.rssi());
-		logAddress(wifi.address());
-	}
+	log_printf("[wifi] joined in %lu ms, RSSI %d dBm", static_cast<unsigned long>(osKernelGetTickCount() - t0),
+	           chip.rssi());
 
+#endif
+}
+
+// Steps 3 and 4, once: the link is up and has an address.
+void netStart() {
+	xWifi &wifi = *g_wifi;
+	logAddress(wifi.address());
 	IpAddress ip;
 	char a[16];
-	t0 = osKernelGetTickCount();
+	const uint32_t t0 = osKernelGetTickCount();
 	if (wifi.resolve("pool.ntp.org", ip, 12000)) {
 		log_printf("[wifi] DNS: pool.ntp.org is %s (%lu ms)", ip.format(a),
 		           static_cast<unsigned long>(osKernelGetTickCount() - t0));
@@ -380,6 +392,10 @@ void bringupThread(void *) {
 #if BRINGUP_RETAIN
 	retain_start();   // the retained tags back before anything else uses them
 #endif
+	wifisetup_init();   // the stored network (needs the flash)
+#if BRINGUP_SHELL
+	console_start(g_tags);   // the shell on USART1: the log goes to its ring from here
+#endif
 	clock_start();
 	sensors_start();
 	datalog_start();
@@ -392,6 +408,11 @@ void bringupThread(void *) {
 		osDelay(500);
 		HAL_GPIO_TogglePin(LED_GPIO_Port, LED_Pin);
 		const uint32_t now = osKernelGetTickCount();
+		static bool netStarted = false;
+		if (!netStarted && g_wifi != nullptr && g_wifi->linkUp() && g_wifi->hasAddress()) {
+			netStarted = true;
+			netStart();
+		}
 #if BRINGUP_WEB
 		updateValues(now - t0);
 #endif

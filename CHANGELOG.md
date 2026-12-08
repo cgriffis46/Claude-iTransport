@@ -7,6 +7,32 @@ pull request, newest first.
 
 ## Unreleased
 
+### 2026-12-08
+
+#### Added
+- The B-L475E-IOT01A bring-up's console ([#90](https://github.com/cgriffis46/Claude-iTransport/pull/90)): logins and Wi-Fi set-up on the
+  ST-LINK's serial port (`-DTERMINAL_SHELL`, on by default with LittleFS and
+  the web HMI). `console.cpp` runs iDisplay's `xShell` on USART1 (now
+  interrupt-driven) with iAuth's logins: the users in `/etc/users` on the
+  QSPI flash (`LittleFsUserStore`), the first admin made at the terminal on
+  a new board, salts from the L475's RNG. `wifisetup.cpp` is the shell's
+  `iWifiSetup`: a thread that scans, joins and leaves through `xWifi`, the
+  network kept in `/etc/wifi` (`LittleFsBlob`, `WifiSettings`) and joined at
+  every start (the compiled `WIFI_SSID` only while nothing is stored; the
+  AWS build joins the stored one too). The Wi-Fi passphrase is stored in the
+  clear, since the module needs it. Once the shell runs, log lines go to a
+  ring of the last 32 (`log [n]`) instead of the port. The services and the
+  web server start when the link first has an address, so a board set up at
+  the terminal brings them up when it joins. The console's storage (9.3 KB)
+  is in SRAM2, in a new no-load section of the linker script; the heap is 72
+  KB for its threads. 208 KB of flash, 93.8 KB of RAM plus 9.3 KB of SRAM2,
+  no warnings (also built without LittleFS, without the web HMI and without
+  the console). Not run on the board or in PuTTY with this firmware.
+
+#### Fixed
+- `xShell` ([#90](https://github.com/cgriffis46/Claude-iTransport/pull/90)): a format-truncation warning on ARM in the scan listing's "more"
+  line (the buffer is now 12 bytes).
+
 ### 2026-12-07
 
 #### Added
@@ -27,6 +53,129 @@ pull request, newest first.
   SPI FRAM on the Arduino header's SPI1 (`FRAM`, every change). Builds
   without new warnings; with it off the firmware is the same size as
   before. Not run on the board. ([#89](https://github.com/cgriffis46/Claude-iTransport/pull/89))
+- Wi-Fi on the serial terminal ([#90](https://github.com/cgriffis46/Claude-iTransport/pull/90)): `xShell::setWifi(iWifiSetup*)` (iDisplay's
+  `terminal/inc/iWifiSetup.h`: a non-blocking scan, save, forget and status,
+  implemented by the application) adds admin-only `wifi` commands (status,
+  `scan`, `join <n>` from the scan, `join` with a typed SSID, `forget`) and
+  `wifi setup`, a full screen in the terminal: the scan's networks picked
+  with Up/Down and Enter, `t` to type an SSID, `r` to scan again, `f` to
+  forget, Esc or Ctrl-C back to the prompt. Passwords are echoed as stars,
+  checked by WPA2's rule (8..63 printable or 64 hex digits; empty for an
+  open network), handed to the setup and wiped from the shell. The screen
+  redraws on each key and when the status changes; idle logout closes it.
+  `shell_auth_test` (now 139 checks, ASan/UBSan clean), 13 deliberate
+  breaks caught. Not run in PuTTY.
+- A Wi-Fi scan for the B-L475E-IOT01A's ISM43362 ([#90](https://github.com/cgriffis46/Claude-iTransport/pull/90)): `iWifiDevice::scan()`
+  (`WifiNetwork`: SSID, BSSID, RSSI, channel, `WifiSecurity`) answered
+  through `iNetDeviceHost::scanned()`, and `xWifi::scan(out, max,
+  timeoutMs)`. `eswifi::Ism43362` follows ST's `ES_WIFI_ListAccessPoints`:
+  firmware 3.5.2.5 and later `F0=2` then `MR` a network at a time (`scanMode`
+  to force either), older `F0` in one answer, read whole even when it's
+  longer than the buffer. The fields after the SSID are taken from the end
+  of each line, so an SSID with commas or quotes is read whole; hidden
+  networks are left out; strongest first. The scan holds the module from its
+  first command to its last; one asked during a join waits for it.
+  `SimIsm43362` answers both ways; `Ism43362_test` (now 259 checks) and
+  `Ism43362Ref_test` (48, ST's `ES_WIFI_ListAccessPoints` in both modes on
+  the same simulator); `xNet_test` covers `xWifi::scan()` (copied results,
+  -1 refused or timed out, a late answer not taken by the next scan). 8
+  deliberate breaks caught. About 1.2 KB of code (M4F, -Os). The `F0=2`/`MR`
+  answer's exact text, timings and how WPA3 is named are inferred from ST's
+  code (Inventek's manual not read); not run on a module.
+- `LittleFsBlob` (`iNetTransport/storage`, [#90](https://github.com/cgriffis46/Claude-iTransport/pull/90)): one small file on LittleFS
+  saved whole: a 12 byte header (length, CRC-32) and the data written to
+  `<path>.new`, then renamed over the old file (atomic in LittleFS). `load()`
+  is Missing only when no file is there; anything unreadable is Failed.
+  `LittleFsUserStore.h` keeps iAuth's user table in one (`/etc/users`), and
+  `WifiSettings` (`iNetTransport/inc`) is the stored network (SSID,
+  passphrase, auto-join; WPA2's passphrase rules), kept the same way. The
+  passphrase is stored in the clear: the module needs it to join.
+  `LittleFsBlob_test` (75 checks) on the simulated MX25R6435F: damaged
+  files, paths, a full file system, a power cut at every program and erase
+  of a save (the old file or the new one, never Failed), the user table
+  through `loadUsers()`/`saveUsers()`. 11 deliberate breaks caught.
+- `WebAuth` on the device's shared user table ([#88](https://github.com/cgriffis46/Claude-iTransport/pull/88); `Config::table`,
+  `Config::tableLock`, `Config::checkStep`): the web server logs in against
+  iAuth's `auth::UserTable`, the one the serial terminal's `xShell` uses, so
+  a user made or changed at the terminal works on both. `setUsers()` is
+  refused in this mode (the table is the only source). The PBKDF2 hash runs
+  a step at a time with no lock held, so logins don't wait on each other or
+  on the terminal. Sessions follow the table: a user removed or given a new
+  password loses their sessions at their next request; a new role applies
+  at once; a user added back with the same hash doesn't revive an ended
+  session. Failure counts are cleared when the table changes, and a login
+  only charges or clears the count of the user it was checked against, found
+  by name in the current table. A password changed while being checked
+  answers 401 "users changed: log in again". The lock order is WebAuth's,
+  then the table's. Without a table, WebAuth behaves as before (`WebUser`
+  and `Config::verify`). `inet_http` links iAuth; `http/CMakeLists.txt`
+  finds it (`IAUTH_DIR`, default `../../iAuth`), so PLCTransport, which adds
+  that folder alone, gets it too. `WebAuthTable_test` (32 checks; TSan,
+  ASan and UBSan clean): logins, sessions following the table, the lockout,
+  changes during a check with another login on another thread in between, the
+  lock order, and 6 threads logging in while another changes the table. 12
+  deliberate breaks, 11 caught (the one not caught: the re-check between the
+  hash's end and the count, which only matters if another login lands in that
+  window, and no hook reaches it). 4.4 KB of code (3.5 KB before) and 2580
+  bytes a `WebAuth` (2212 before: a session holds its user's name), M4F
+  gnu++14 -Os. PLCTransport (9 tests) and safeTransport (27) pass against it.
+  Not run on a board.
+- `iAuth/`, a new module ([#87](https://github.com/cgriffis46/Claude-iTransport/pull/87)): users and passwords for a device's ways in, to be
+  shared by the serial terminal (`xShell`) and the web server (`WebAuth`), so
+  one admin works on both. Platform-free: no RTOS, no heap, no mbedTLS
+  (iRadio's SHA-256). It is the first part of a terminal login, with a first
+  admin made at the terminal on a new device and Wi-Fi set up over PuTTY.
+  - `Pbkdf2`: PBKDF2-HMAC-SHA256 (one 32 byte block), worked a few
+    iterations at a time so the slow hash never holds up a thread.
+  - `UserTable`: up to 16 users with roles (Viewer, Operator, Admin, as
+    WebAuth's), unique valid names, and the last admin never removed or
+    demoted. One stored blob ("AUTH", version 1, 85 bytes a user, an 8 byte
+    SHA-256 check) taken whole or refused.
+  - `makeUser()`/`UserMaker`: a fresh salt from a hardware RNG and the hash,
+    the same entry iNetTransport's `tools/web_user.py` makes.
+  - `PasswordCheck`: a login a step at a time. An unknown name costs as much
+    as a wrong password, the hash is compared in constant time, and a table
+    changed mid-check is a refusal.
+  - `Lockout`: after 3 wrong passwords, 30 s, doubling to 15 minutes.
+  - `iUserStore`: load (Ok, Missing, or Failed, which is never taken as "no
+    users"), save, erase.
+
+  `auth_test` (152 checks, ASan and UBSan) uses RFC 7914's PBKDF2-HMAC-SHA256
+  vector and values from Python's hashlib. 9 deliberate breaks were caught.
+  It compiles for Cortex-M4F, gnu++14 -Os, with no warnings (5.0 KB of code).
+  `loadUsers()`/`saveUsers()` load and save the table through a scratch
+  buffer (wiped after); a corrupt or unreadable store leaves the table empty,
+  never half loaded.
+- Logins on the serial terminal ([#87](https://github.com/cgriffis46/Claude-iTransport/pull/87); `xShell::setAuth()`, iDisplay's
+  `idisplay_terminal`, which now links iAuth through `IAUTH_DIR`). With
+  logins on, nothing runs until a user logs in, and the role replaces the
+  PINs: a viewer reads (help, tags, get, log), an operator also sets fields
+  with no level or the operator's, an admin also the engineer's fields and
+  manages users (`user list`, `user add <name> <role>`, `user del <name>`,
+  `user passwd <name>`). Everyone has `whoami`, `passwd` (the current password
+  first) and `logout`.
+  - A new device (nothing stored) asks at the terminal for its first admin's
+    name and password, typed twice: there is no password in the firmware. A
+    store that can't be read, or one with no users, refuses every login and
+    never offers that setup.
+  - Passwords are echoed as stars and wiped from the line, the receive ring
+    and the shell's buffers once used; only PBKDF2 hashes are kept.
+  - The hashing runs a few hundred iterations a `poll()`, so the shell's
+    thread never stalls; typing waits in the ring meanwhile.
+  - 3 wrong passwords lock logins out (30 s, doubling); 10 minutes without a
+    line logs out; a user removed while logged in is logged out at their next
+    command.
+  - Every change is saved at once; if the store refuses, the table is loaded
+    back from it. An optional lock guards the table for the web server to
+    share it later.
+
+  `shell_auth_test` (78 checks, also under ASan and UBSan; 14 deliberate
+  breaks caught) and `auth_test` (163) pass, with `shell_test` and the rest
+  of iDisplay's tests at `ITRANSPORT_DEBUG` 0 and 3. Compiled for
+  Cortex-M4F (gnu++14 -Os) with no warnings: the logins add 3.3 KB of code
+  plus iAuth, and the shell grows from 968 to 1976 bytes of RAM. Not run on
+  a board or in PuTTY yet; STM32_Static_Lib_Src's iDisplay projects will
+  need iAuth's sources at their next sync.
 - A data log on the B-L475E-IOT01A's QSPI flash
   (`iNetTransport/examples/b_l475e_iot01a_bringup`): the board's HTS221 and
   LPS22HB on I2C2, the time from an HTTP Date header, and a record a minute
@@ -208,6 +357,13 @@ pull request, newest first.
   X-CUBE-AWS v3.0.0 wasn't used: it is for the B-U585I-IOT02A only. ([#81](https://github.com/cgriffis46/Claude-iTransport/pull/81))
 
 #### Changed
+- iAuth's `PasswordCheck` now hashes with no table ([#88](https://github.com/cgriffis46/Claude-iTransport/pull/88)): `hash(iterations)` runs
+  the PBKDF2 without a lock, `finish(table)` (under the table's lock) compares.
+  `step()` still does both. A check is refused only if that user's entry
+  (salt, iterations, hash) changed or the user went: changes to other users
+  no longer refuse it, and a role changed meanwhile is the one given.
+  `changed()` tells a right password for a changed entry from a wrong one.
+  `xShell` hashes outside its table lock. `auth_test` 172 checks.
 - The simulated ISS (`iRadio/examples/stm32/l475_davis_iss`) no longer makes
   up wind, rain, UV and solar unless asked: they go out as "no sensor" by
   default, beside the board's HTS221. A CMake level, `ISS_DEBUG` (0..3),

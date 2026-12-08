@@ -21,6 +21,7 @@
 # Needs itransport's sensor_transport and isensor's SensorStateMachine
 # (for the drivers). Built on its own, this file adds itransport from
 # ITRANSPORT_DIR and finds SensorStateMachine.h in ISENSOR_DIR/inc.
+# xShell's logins need iAuth (IAUTH_DIR, which needs iRadio's SHA-256).
 #
 # Building and running the host tests on a PC:
 #   cmake -B build -DSENSOR_FW_HARDWARE=HOST -DITRANSPORT_BUILD_WIRINGPI=OFF \
@@ -44,6 +45,12 @@ set(ISENSOR_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../isensor
 
 if(NOT TARGET sensor_transport)
     add_subdirectory(${ITRANSPORT_DIR} itransport)
+endif()
+
+# iAuth (users and passwords) for xShell's logins.
+set(IAUTH_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../iAuth CACHE PATH "The iAuth folder")
+if(NOT TARGET iauth)
+    add_subdirectory(${IAUTH_DIR} iauth)
 endif()
 
 # isensor defines this target when it is in the same build.
@@ -126,9 +133,11 @@ add_library(idisplay_terminal STATIC
     terminal/src/xLogLines.cpp
     terminal/src/xLogScreen.cpp
     terminal/src/xShell.cpp
+    terminal/src/xShellAuth.cpp
+    terminal/src/xShellWifi.cpp
 )
 target_include_directories(idisplay_terminal PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/terminal/inc)
-target_link_libraries(idisplay_terminal PUBLIC idisplay_hmi sensor_transport)
+target_link_libraries(idisplay_terminal PUBLIC idisplay_hmi sensor_transport iauth)
 set_target_properties(idisplay_terminal PROPERTIES ARCHIVE_OUTPUT_DIRECTORY ${IDISPLAY_LIB_DIR})
 
 # idisplay_add_hmi(<target> <json> [NAME <name>] [SAMPLES])
@@ -237,6 +246,11 @@ if(SENSOR_FW_BUILD_TESTS)
         idisplay_add_hmi(shell_test hmi/examples/plant.json NAME plant SAMPLES)
         target_link_libraries(shell_test PRIVATE idisplay_terminal)
         add_test(NAME shell_test COMMAND shell_test)
+        # shell_auth_test: xShell's logins (iAuth).
+        add_executable(shell_auth_test terminal/test/shell_auth_test.cpp)
+        idisplay_add_hmi(shell_auth_test hmi/examples/plant.json NAME plant SAMPLES)
+        target_link_libraries(shell_auth_test PRIVATE idisplay_terminal)
+        add_test(NAME shell_auth_test COMMAND shell_auth_test)
         add_test(NAME hmi_gen_test COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/hmi/test/test_hmi_gen.py)
         find_program(NODE_EXECUTABLE node)
         if(NODE_EXECUTABLE)

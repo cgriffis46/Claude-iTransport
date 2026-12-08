@@ -456,6 +456,10 @@ extern "C" void HAL_UART_MspInit(UART_HandleTypeDef *h) {
 	g.Alternate = GPIO_AF7_USART1;
 	g.Pin = GPIO_PIN_6 | GPIO_PIN_7;
 	HAL_GPIO_Init(GPIOB, &g);
+	// Its interrupt, for the console (Stm32HalUartTransport); the log's
+	// blocking transmit before that doesn't use it.
+	HAL_NVIC_SetPriority(USART1_IRQn, kIrqPriority, 0);
+	HAL_NVIC_EnableIRQ(USART1_IRQn);
 }
 
 extern "C" void HAL_I2C_MspInit(I2C_HandleTypeDef *h) {
@@ -501,5 +505,6 @@ extern "C" void SPI1_IRQHandler(void) { HAL_SPI_IRQHandler(&hspi1); }   // the F
 #endif
 extern "C" void QUADSPI_IRQHandler(void) { HAL_QSPI_IRQHandler(&hqspi); }
 extern "C" void EXTI1_IRQHandler(void) { HAL_GPIO_EXTI_IRQHandler(WIFI_READY_Pin); }
+extern "C" void USART1_IRQHandler(void) { HAL_UART_IRQHandler(&huart1); }
 extern "C" void I2C2_EV_IRQHandler(void) { HAL_I2C_EV_IRQHandler(&hi2c2); }
 extern "C" void I2C2_ER_IRQHandler(void) { HAL_I2C_ER_IRQHandler(&hi2c2); }

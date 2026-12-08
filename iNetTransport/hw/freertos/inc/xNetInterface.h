@@ -152,6 +152,10 @@ protected:
     // Driver thread. Ops this class doesn't know (xWifi's Join/Leave).
     virtual void handleOther(const Msg& m) { (void)m; }
 
+    // iNetDeviceHost, driver thread: xWifi follows the device's access
+    // point at LinkUp, then calls this.
+    void deviceEvent(DeviceEvent ev) override;
+
     // Interface-wide event bits.
     static constexpr EventBits_t kIfReady      = 1u << 0;
     static constexpr EventBits_t kIfFailed     = 1u << 1;
@@ -206,7 +210,6 @@ private:
     size_t txPending(uint8_t s) override;
     size_t txTake(uint8_t s, uint8_t* dst, size_t max) override;
     void   socketEvent(uint8_t s, SocketEvent ev) override;
-    void   deviceEvent(DeviceEvent ev) override;
     void   addressChanged(const NetConfig& cfg) override;
     void   resolved(bool ok, const IpAddress& ip) override;
     void   timeReceived(bool ok, uint64_t unixMs, uint32_t atMs) override;

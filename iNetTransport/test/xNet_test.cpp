@@ -123,6 +123,7 @@ struct FakeWifi : iWifiDevice {
         if (pendingJoin == 2) {
             pendingJoin = 0;
             joined = true;
+            if (apAsStation) ap = false;   // the module's own page joined a network
             host->deviceEvent(DeviceEvent::LinkUp);
         }
         if (pendingJoin) {
@@ -144,6 +145,7 @@ struct FakeWifi : iWifiDevice {
 
     // Access point: refused while apRefuse, else up on the next poll.
     bool apRefuse = false;
+    bool apAsStation = false;   // taken, but comes up as a station (ISM43362's A0 page)
     bool ap = false;
     std::string apSsid, apPass;
     int apChannel = 0;
@@ -493,6 +495,12 @@ int main() {
         check(wifi.startAccessPoint("setup-1234", "", 1, 1000) && dev.apPass.empty() && wifi.accessPoint(), "open");
         wifi.leave(1000);
         check(!wifi.linkUp() && !wifi.accessPoint(), "leave() ends it");
+        // Asked for the access point, the device came up as a station.
+        dev.apAsStation = true;
+        check(wifi.startAccessPoint("setup-1234", "abcdefgh12", 6, 1000) && wifi.linkUp() && !wifi.accessPoint(),
+              "came up as a station: not accessPoint()");
+        dev.apAsStation = false;
+        wifi.leave(1000);
         quit = true;
         driver.join();
     }

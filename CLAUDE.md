@@ -1975,6 +1975,17 @@ over the web), in `examples/b_l475e_iot01a_bringup`:
     escaping. At most `kMaxListed` (40); the rest are counted. No log routes
     when the flash's pages aren't served. `web_start()` takes the
     `HttpLittleFsFiles*`.
+  - `resetlog.cpp` (`ResetLog`, 2026-12-08): each ISM43362 reset's report
+    (its time, the commands answered before it, the reset line; what the
+    console logs as `[wifi]   before:`/`reset:`) appended to
+    `/log/wifiNNNN.txt` (0001..9999, 32 KB each, the newest two kept; at
+    start the highest number is taken up again with its size). The Wi-Fi
+    thread builds it in a 1 KB buffer (begin/line/end), the bring-up thread
+    writes it with `appendLog()`: one waits at a time, a second is dropped
+    and counted; Busy (a download) retried, Failed/NoSpace dropped and
+    counted. Listed by `/logs` and `/api/logs` after the CSV files ("Wi-Fi
+    resets N"); the stats line names the file. Bodies only for P commands,
+    as the console's lines, so never C?'s passphrase. 1 KB of SRAM1.
   - `flash.cpp` no longer walks the file system each stats line:
     `flash_note_free()` takes the log's figure.
   - `log_num()` formats floats (newlib-nano's printf has no `%f`).
@@ -1989,7 +2000,8 @@ over the web), in `examples/b_l475e_iot01a_bringup`:
     The LittleFS part covers 40 days in a 64-block partition, a full file
     system, and power cuts at each of an append's flash operations (old or
     new, never partial).
-  - `BringupWeb_test` (now 57).
+  - `BringupWeb_test` (now 57; 78 with the reset reports, 3 deliberate
+    breaks caught).
   - 20 deliberate breaks caught.
 - Not run on the board.
 

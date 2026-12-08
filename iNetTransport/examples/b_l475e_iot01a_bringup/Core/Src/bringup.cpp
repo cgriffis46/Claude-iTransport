@@ -46,6 +46,8 @@
 #endif
 #if BRINGUP_LOG
 #include "HttpLittleFsFiles.h"
+#include "resetlog.h"
+#include "HttpDate.h"
 #endif
 #include "Stm32EsWifiSpiBus.h"
 #include "Ism43362.h"
@@ -270,13 +272,29 @@ void rememberCmd(const eswifi::Answer& a) {
 	r.result = a.result;
 }
 
+#if BRINGUP_LOG
+// Each reset's report also goes to /log/wifiNNNN.txt on the flash (written by
+// the bring-up thread: resetlog.h), so it outlives the console's 32 lines.
+ResetLog *g_resetLog = nullptr;
+#endif
+
+// A report line: to the console's log and, with the data log, to the file.
+void reportLine(const char* text) {
+	log_printf("[wifi] %s", text);
+#if BRINGUP_LOG
+	if (g_resetLog != nullptr) g_resetLog->line(text);
+#endif
+}
+
 void logRecentCmds() {
 	const unsigned n = g_recentNext < kRecentCmds ? g_recentNext : kRecentCmds;
 	for (unsigned i = g_recentNext - n; i != g_recentNext; ++i) {
 		const RecentCmd& r = g_recent[i % kRecentCmds];
-		log_printf("[wifi]   before: %lu.%03lu %s %s %s", static_cast<unsigned long>(r.ms / 1000),
-		           static_cast<unsigned long>(r.ms % 1000), r.cmd,
-		           r.result == 0 ? "OK" : r.result == 1 ? "ERROR" : "-", r.body);
+		char text[96];
+		snprintf(text, sizeof text, "  before: %lu.%03lu %s %s %s", static_cast<unsigned long>(r.ms / 1000),
+		         static_cast<unsigned long>(r.ms % 1000), r.cmd,
+		         r.result == 0 ? "OK" : r.result == 1 ? "ERROR" : "-", r.body);
+		reportLine(text);
 	}
 }
 
@@ -342,11 +360,36 @@ void wifiFaultTap(void*, const eswifi::Fault& f) {
 		log_printf("[wifi] slow: %s answered after %lu ms", n ? cmd : "(the prompt)", static_cast<unsigned long>(f.ms));
 		return;
 	}
+#if BRINGUP_LOG
+	if (g_resetLog != nullptr) {
+		g_resetLog->begin();
+		char when[48];
+		const uint32_t up = osKernelGetTickCount();
+		uint32_t utc = 0;
+		char head[96];
+		if (clock_utc(&utc) && httpdate::format(utc, when, sizeof when)) {
+			snprintf(head, sizeof head, "%s, up %lu.%03lu s:", when, static_cast<unsigned long>(up / 1000),
+			         static_cast<unsigned long>(up % 1000));
+		} else {
+			snprintf(head, sizeof head, "(no time), up %lu.%03lu s:", static_cast<unsigned long>(up / 1000),
+			         static_cast<unsigned long>(up % 1000));
+		}
+		g_resetLog->line(head);
+	}
+#endif
 	logRecentCmds();
 	// READY high with no rise since the command: an edge missed, not a busy module.
-	log_printf("[wifi] reset: %s %s at %s after %lu ms (READY %s, rose %lu)", n ? cmd : "(the prompt)",
-	           f.timeout ? "timed out" : "failed", f.step, static_cast<unsigned long>(f.ms),
-	           f.ready ? "high" : "low", static_cast<unsigned long>(f.rises));
+	char text[128];
+	snprintf(text, sizeof text, "reset: %s %s at %s after %lu ms (READY %s, rose %lu)", n ? cmd : "(the prompt)",
+	         f.timeout ? "timed out" : "failed", f.step, static_cast<unsigned long>(f.ms),
+	         f.ready ? "high" : "low", static_cast<unsigned long>(f.rises));
+	reportLine(text);
+#if BRINGUP_LOG
+	if (g_resetLog != nullptr) {
+		g_resetLog->line("");
+		g_resetLog->end();
+	}
+#endif
 }
 
 void wifiStart() {
@@ -542,6 +585,16 @@ void statsLine(uint32_t upMs) {
 	           static_cast<unsigned long>(s.rxBytes), static_cast<unsigned long>(s.txBytes),
 	           static_cast<unsigned long>(g_stats.connections));
 	logChipStats("[stats] wifi: ");
+#if BRINGUP_LOG
+	if (g_resetLog != nullptr) {
+		const ResetLog::Stats r = g_resetLog->stats();
+		char name[ResetLog::kNameBytes];
+		g_resetLog->fileName(name);
+		log_printf("[stats] wifi: %lu reset reports kept%s%s, %lu dropped, %lu failed", static_cast<unsigned long>(r.written),
+		           name[0] ? " in /log/" : "", name, static_cast<unsigned long>(r.dropped),
+		           static_cast<unsigned long>(r.failures));
+	}
+#endif
 #if BRINGUP_AWS
 	aws_stats();
 	return;
@@ -575,6 +628,12 @@ void bringupThread(void *) {
 	clock_start();
 	sensors_start();
 	datalog_start();
+#if BRINGUP_LOG
+	if (flash_files() != nullptr) {
+		static ResetLog resetLog(flash_files(), "/log");
+		g_resetLog = &resetLog;
+	}
+#endif
 	wifiStart();
 
 	// Heartbeat on LED2, statistics every STATS_PERIOD_MS.
@@ -593,6 +652,13 @@ void bringupThread(void *) {
 		updateValues(now - t0);
 #endif
 		datalog_poll(now, g_chip != nullptr && g_wifi != nullptr && g_wifi->linkUp() ? g_chip->rssi() : 0);
+#if BRINGUP_LOG
+		if (g_resetLog != nullptr && g_resetLog->poll() && g_resetLog->stats().written == 1) {
+			char name[ResetLog::kNameBytes];
+			g_resetLog->fileName(name);
+			log_printf("[wifi] reset reports are kept in /log/%s (on the web: /log/%s)", name, name);
+		}
+#endif
 		if (now - lastStats >= STATS_PERIOD_MS) {
 			lastStats = now;
 			statsLine(now - t0);

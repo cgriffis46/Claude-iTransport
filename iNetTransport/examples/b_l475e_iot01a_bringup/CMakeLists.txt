@@ -8,6 +8,9 @@
 #
 #   cmake -S . -B build -G "Unix Makefiles"     (or -G Ninja; not Visual Studio)
 #   cmake --build build
+#
+# Or in STM32CubeIDE: File > Import > Existing Projects into Workspace, this folder
+# (.project/.cproject: a CubeIDE CMake project, its compiler and make on PATH).
 #   -> build/b_l475e_iot01a_bringup.bin (drag it onto the board's DIS_L4IOT drive), .elf, .hex, .map
 #
 # With -DMBEDTLS_DIR=<mbedTLS 3.6 source> it also builds b_l475e_iot01a_aws:
@@ -25,7 +28,9 @@
 #                                    USART1, logins from /etc/users, Wi-Fi set up with "wifi setup")
 #   -DLITTLEFS_DIR=...               LittleFS 2.9 (git clone --branch v2.9.3
 #                                    https://github.com/littlefs-project/littlefs): the file system
-#                                    on the QSPI flash (without it: the flash only)
+#                                    on the QSPI flash (without it: the flash only). Default: a
+#                                    "littlefs" clone next to the repository's folder, if there is
+#                                    one; -DLITTLEFS_DIR=OFF for none
 #   -DMBEDTLS_DIR=...                mbedTLS 3.6 (git clone --branch mbedtls-3.6.2
 #                                    https://github.com/Mbed-TLS/mbedtls): the AWS build too
 #   -DSTM32CUBE_L4_DIR=...           the STM32Cube_FW_L4_V1.x.y folder (default: the newest in
@@ -55,6 +60,16 @@ set(MBEDTLS_DIR "" CACHE PATH "mbedTLS 3.6 source tree: builds b_l475e_iot01a_aw
 set(LITTLEFS_DIR "" CACHE PATH "LittleFS 2.9 source tree: LittleFS on the QSPI flash")
 option(WEB_HMI "The web HMI on port 80 (the HMI page, from LittleFS with LITTLEFS_DIR)" ON)
 option(TERMINAL_SHELL "Logins and Wi-Fi set-up on the ST-LINK's serial port (needs LITTLEFS_DIR and WEB_HMI)" ON)
+# LittleFS: a clone next to the repository's folder is taken when none is given
+# (the STM32CubeIDE project gives none); -DLITTLEFS_DIR=OFF builds without it.
+if(LITTLEFS_DIR STREQUAL "")
+    get_filename_component(_lfs "${CMAKE_CURRENT_SOURCE_DIR}/../../../../littlefs" ABSOLUTE)
+    if(EXISTS "${_lfs}/lfs.c")
+        set(LITTLEFS_DIR "${_lfs}")
+    endif()
+elseif(LITTLEFS_DIR STREQUAL "OFF")
+    set(LITTLEFS_DIR "")
+endif()
 
 # --- ST's package ---------------------------------------------------------------
 set(STM32CUBE_L4_DIR "" CACHE PATH "STM32CubeL4 firmware package (STM32Cube_FW_L4_V1.x.y)")

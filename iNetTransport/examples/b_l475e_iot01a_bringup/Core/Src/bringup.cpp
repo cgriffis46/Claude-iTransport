@@ -335,8 +335,12 @@ void netStart() {
 	aws_start(wifi);
 #endif
 #else
+#if WIFI_ECHO_CLIENTS > 0
 	services_start(wifi, "wifi", g_stats, SERVICE_ECHO, WIFI_ECHO_CLIENTS);
 	log_printf("[wifi] services: echo :7, %u clients at once", static_cast<unsigned>(WIFI_ECHO_CLIENTS));
+#else
+	log_printf("[wifi] services: echo off (WIFI_ECHO_CLIENTS 0)");
+#endif
 #if BRINGUP_WEB
 	WebConfig wc;
 	wc.clients = WEB_CLIENTS;

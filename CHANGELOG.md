@@ -11,11 +11,80 @@ pull request, newest first.
 
 #### Added
 
+- `iNetTransport/examples/b_l475e_iot01a_st_trace` ([#100](https://github.com/cgriffis46/Claude-iTransport/pull/100)): ST's own WiFi_HTTP_Server
+  for the B-L475E-IOT01A, built from the STM32CubeL4 package unchanged, with
+  every ISM43362 command and answer traced on USART1 (time, how long the
+  answer took, its bytes) through `-Wl,--wrap` on es_wifi_io.c's
+  `SPI_WIFI_SendData`/`ReceiveData`, `__io_putchar` and `WIFI_Connect` (the
+  network from the bring-up's `wifi_secrets.h`; C2's passphrase and C?'s
+  answer never written). The reference to compare `eswifi::Ism43362` with on
+  the same module. Built here (36 KB of flash, the 8 KB ring in SRAM2, no
+  warnings in `trace.c`); not run on the board.
+- B-L475E-IOT01A bring-up ([#100](https://github.com/cgriffis46/Claude-iTransport/pull/100)): the ISM43362's reset reports kept on the QSPI
+  flash (`ResetLog`, `Core/Src/resetlog.cpp`): each report (its time, the
+  commands answered before the one that stuck, the reset line) is appended
+  to `/log/wifiNNNN.txt`, 32 KB a file, the newest two kept, so it outlives
+  the console's 32 lines and a restart. Written by the bring-up thread, not
+  the Wi-Fi thread; one waits at a time (more are dropped and counted).
+  Listed on `/logs` and `/api/logs` after the CSV files and downloadable;
+  the stats line names the file. `BringupWeb_test` 78 checks, 3 deliberate
+  breaks caught. 1 KB of SRAM1 (73.2 KB of 96 with the console). Not run
+  on the board.
+
+- B-L475E-IOT01A bring-up ([#100](https://github.com/cgriffis46/Claude-iTransport/pull/100)): each `[wifi] reset:` line is preceded by the
+  last 8 commands answered (`[wifi]   before: <s.ms> <cmd> OK|ERROR|-
+  <body>`; bodies for the socket commands only, as C?'s carries the
+  passphrase and R0's the data). On the board (2026-12-08) a P? went
+  unanswered for 10 s with READY low and no rise: the module froze, rather
+  than the driver missing an edge. What came before it is the clue.
+
+- `eswifi::Param::slowAnswerMs` ([#100](https://github.com/cgriffis46/Claude-iTransport/pull/100)): an answer later than it, but in time, goes
+  to `faultTap` with `Fault::reset` false. `Fault` also carries READY's
+  level and its rises since the command, to tell a module still busy (READY
+  low, no rise) from a missed edge (READY high, no rise). The B-L475E-IOT01A
+  bring-up logs `[wifi] slow: <cmd> answered after N ms` (over 1 s) and adds
+  `(READY high|low, rose N)` to each reset line. `Ism43362_test` 436 checks.
+
+- `eswifi::Ism43362` ([#100](https://github.com/cgriffis46/Claude-iTransport/pull/100)): after a lost link without a module reset (a CS that
+  reads 0, C0's "Already connected!" and CD), or after a server start the
+  module refuses, the next socket set-up sends one `P5=0` first, for a
+  server the module may have kept and the driver forgot. On the board
+  (2026-12-08), after a rejoin with no reset, the web server took no more
+  connections while Wi-Fi errors rose about 280 a minute, about one every
+  200 ms (xHttpServer's re-listen). That a kept server causes it is a guess:
+  the repeated line wasn't in the log. Since `P5=0` stopped every socket's
+  server on the board, the other server sockets are failed with it and
+  listen again. `Stats::cleanups` counts them. `SimIsm43362::leavesServers`
+  (made up: CD and a lost network leave a server that takes nothing) and
+  `plantServer()`. `Ism43362_test` 429 checks, 5 deliberate breaks caught.
+- B-L475E-IOT01A bring-up ([#100](https://github.com/cgriffis46/Claude-iTransport/pull/100)): the Wi-Fi answer log's repeat count names the
+  line, as `[wifi] (N more) <line>`, since the first copy scrolls out of the
+  console's 32-line log. The stats line shows `cleanups`.
+
+- `eswifi::Param::faultTap` ([#100](https://github.com/cgriffis46/Claude-iTransport/pull/100)): each time a command fails and the ISM43362 is
+  reset, the command (C2's passphrase cut off), the step it stuck at (READY
+  before writing, writing, the answer, reading it), whether it timed out and
+  after how long. The B-L475E-IOT01A bring-up logs it as `[wifi] reset: ...`:
+  the board reset the module 6 times in 17 minutes (2026-12-08) without
+  saying which command. `SimIsm43362::hangOn`; `Ism43362_test` 397 checks.
+
 - B-L475E-IOT01A bring-up ([#99](https://github.com/cgriffis46/Claude-iTransport/pull/99)): `b_l475e_iot01a_bringup.launch`, STM32CubeIDE's
   debug configuration (ST-LINK, SWD, connect under reset), committed so it
   isn't lost with the working copy; made from the L432 bring-up's.
 
 #### Changed
+
+- B-L475E-IOT01A bring-up ([#100](https://github.com/cgriffis46/Claude-iTransport/pull/100)): `WIFI_CMD_TIMEOUT_MS` is 3 s (was 10 s): the
+  module that didn't answer was frozen, not slow, so a shorter wait only
+  recovers sooner.
+
+- B-L475E-IOT01A bring-up ([#100](https://github.com/cgriffis46/Claude-iTransport/pull/100)): `WIFI_CMD_TIMEOUT_MS` (10000) for the
+  ISM43362's answers; the driver's default stays 2000. On the board
+  (2026-12-08) every reset was `P?` unanswered after 2 s, at 28, 115 and
+  123 s of one run, and each reset dropped every connection for about 4 s.
+  ST's driver waits up to 65.5 s (`ES_WIFI_TIMEOUT` 0xFFFF in
+  es_wifi_conf_template.h). Whether the module answers late or never is
+  what the new slow and READY lines will show.
 
 - B-L475E-IOT01A bring-up ([#99](https://github.com/cgriffis46/Claude-iTransport/pull/99)): `WIFI_SOCKET_TAP` defaults to 0 now that the web
   page loads and updates on the board, from a PC and a phone (2026-12-08);
@@ -37,6 +106,37 @@ pull request, newest first.
   (port 7 accepted, port 80 never did).
 
 #### Fixed
+
+- ISM43362 ([#100](https://github.com/cgriffis46/Claude-iTransport/pull/100)): while a server listens, every `P?` is sent right after an `MR`,
+  in the order ST's `ES_WIFI_WaitServerConnection` uses ("mandatory to
+  flush MR async messages"; `Param::msgBeforePeer`, on by default). Before
+  this, `MR` went once a second. On the board (2026-12-08), with the
+  settle after `P5=10` in place, a `P?` about 1 s after `P5=10`, with no
+  `MR` before it, still froze the module now and then (READY low, no rise;
+  reset after 3 s). That an unread "Accepted" message causes the freeze is
+  a guess. `SimIsm43362::peerFreezeWithMsg` models it (made up).
+  `Ism43362_test` has 446 checks and fails without the change. Not run on
+  the board.
+
+- ISM43362 ([#100](https://github.com/cgriffis46/Claude-iTransport/pull/100)): nothing is sent to the module for `Param::releaseSettleMs`
+  (300 ms) after a `P5=10`. On the board (firmware C3.5.2.7, 2026-12-08),
+  with a phone's page open beside a desktop browser's, a `P?` sent 1 ms
+  after `P5=10` was never answered (READY low, no rise) and the module was
+  reset: twice, each time right after `P5=10`; one browser alone ran 12
+  minutes without it. The 300 ms is a guess. `SimIsm43362::releaseFreezeMs`
+  models it (made up), and `Ism43362_test`'s new check fails without the
+  settle.
+
+- iDisplay's HMI preview page in Live mode ([#100](https://github.com/cgriffis46/Claude-iTransport/pull/100)): one request at a time, each
+  given up after `max(4 s, 3 x refreshMs)` ("no answer in N ms"), the next
+  one period after the last ends. It started a fetch every period with no
+  timeout: on the B-L475E-IOT01A (2026-12-08) the page stopped updating
+  after the Wi-Fi module's resets, until it was reopened. The requests the
+  device never answered took the browser's connections to it, and later
+  ones queued behind them. `hmi_preview_ui_test.cjs` adds a device that
+  stops answering for 4 s: the page says so, carries on, never has more
+  than one request out. The old page never recovers. The bring-up rewrites
+  its flash copy of the page at the next start.
 
 - B-L475E-IOT01A web HMI ([#99](https://github.com/cgriffis46/Claude-iTransport/pull/99)): the page's Live values never updated. The page asks
   for all 32 tags at once, and their JSON (about 1.1 KB) didn't fit the 1 KB

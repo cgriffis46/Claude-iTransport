@@ -22,6 +22,7 @@
 #include "cmsis_os2.h"
 #include "log.h"
 #include "ram2.h"
+#include "resetlog.h"
 #include "web.h"
 #include "xTagJson.h"
 #if BRINGUP_LITTLEFS
@@ -116,8 +117,9 @@ struct LogList {
 	bool ok = false;
 };
 
-// "YYYYMMDD.csv" or "bNNNNN.csv" (CsvDayLog::fileName()'s).
-bool logName(const char *s) {
+// "YYYYMMDD.csv" or "bNNNNN.csv" (CsvDayLog::fileName()'s), or the Wi-Fi
+// module's reset reports, "wifiNNNN.txt" (resetlog.h).
+bool csvName(const char *s) {
 	const bool undated = s[0] == 'b';
 	const size_t digits = undated ? 5 : 8, from = undated ? 1 : 0;
 	if (strlen(s) != from + digits + 4 || strcmp(s + from + digits, ".csv") != 0) return false;
@@ -127,10 +129,19 @@ bool logName(const char *s) {
 	return true;
 }
 
-// true: a goes before b (newer).
+bool logName(const char *s) {
+	return csvName(s) || ResetLog::isName(s);
+}
+
+// 0 dated, 1 undated, 2 reset reports.
+int kind(const char *s) {
+	return ResetLog::isName(s) ? 2 : s[0] == 'b' ? 1 : 0;
+}
+
+// true: a goes before b (newer; the CSV files first).
 bool newer(const char *a, const char *b) {
-	const bool da = a[0] != 'b', db = b[0] != 'b';
-	if (da != db) return da;
+	const int ka = kind(a), kb = kind(b);
+	if (ka != kb) return ka < kb;
 	return strcmp(a, b) > 0;
 }
 
@@ -159,7 +170,10 @@ void listLogs(const WebConfig &cfg, LogList &l) {
 
 // "2026-12-07" for a dated name, "start 42" for an undated one.
 void describe(const char *name, char *out) {
-	if (name[0] == 'b') {
+	uint32_t r = 0;
+	if (ResetLog::isName(name, &r)) {
+		snprintf(out, 24, "Wi-Fi resets %lu", static_cast<unsigned long>(r));
+	} else if (name[0] == 'b') {
 		unsigned long n = strtoul(name + 1, nullptr, 10);
 		snprintf(out, 24, "start %lu (no time)", n);
 	} else {
@@ -182,7 +196,8 @@ void WebHmi::logsPage(const HttpRequest &, HttpResponse &res, void *ctx) {
 	res.print("<!DOCTYPE html><html><head><meta charset=\"utf-8\"><meta name=\"viewport\" "
 	          "content=\"width=device-width\"><title>Data log</title><style>body{font-family:sans-serif;"
 	          "margin:1em}td,th{padding:.2em .8em;text-align:left}td.n{text-align:right}</style></head><body>"
-	          "<h1>Data log</h1><p>CSV files, a day each (UTC), newest first. <a href=\"/\">HMI</a></p>");
+	          "<h1>Data log</h1><p>CSV files, a day each (UTC), newest first; then the Wi-Fi module's reset "
+	          "reports. <a href=\"/\">HMI</a></p>");
 	if (l.n == 0) {
 		res.print("<p>No files yet.</p>");
 	} else {

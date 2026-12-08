@@ -46,6 +46,8 @@
 #endif
 #if BRINGUP_LOG
 #include "HttpLittleFsFiles.h"
+#include "resetlog.h"
+#include "HttpDate.h"
 #endif
 #include "Stm32EsWifiSpiBus.h"
 #include "Ism43362.h"
@@ -167,10 +169,10 @@ bool waitFor(const char *what, uint32_t ms, F done) {
 
 void logChipStats(const char *prefix) {
 	const eswifi::Stats s = g_chip->stats();
-	log_printf("%s%lu commands, %lu errors, %lu timeouts, %lu resets, %lu relistens, READY rose %lu times, %lu transfers aborted",
+	log_printf("%s%lu commands, %lu errors, %lu timeouts, %lu resets, %lu relistens, %lu cleanups, READY rose %lu times, %lu transfers aborted",
 	           prefix, static_cast<unsigned long>(s.commands), static_cast<unsigned long>(s.errors),
 	           static_cast<unsigned long>(s.timeouts), static_cast<unsigned long>(s.restarts),
-	           static_cast<unsigned long>(s.relistens),
+	           static_cast<unsigned long>(s.relistens), static_cast<unsigned long>(s.cleanups),
 	           static_cast<unsigned long>(g_bus->esReadyRises()), static_cast<unsigned long>(g_bus->aborts()));
 }
 
@@ -223,19 +225,81 @@ void tapText(const char* tag, const char* cmd, unsigned cmdLen, const char* p, u
 	char now[128];
 	snprintf(now, sizeof now, "%s %.*s: %s%s", tag, static_cast<int>(cmdLen), cmd, line, k + 4 >= sizeof line ? "..." : "");
 	if (strcmp(now, last) == 0) {
+		// The summary repeats the line: the first one scrolls out of the
+		// console's 32-line log long before 100 repeats.
 		if (++repeats == 100) {
-			log_printf("[wifi] (the line above 100 more times)");
+			log_printf("[wifi] (100 more) %s", now);
 			repeats = 0;
 		}
 		return;
 	}
-	if (repeats > 0) log_printf("[wifi] (the line above %u more times)", repeats);
+	if (repeats > 0) log_printf("[wifi] (%u more) %s", repeats, last);
 	repeats = 0;
 	memcpy(last, now, sizeof last);
 	log_printf("[wifi] %s", now);
 }
 
+// The last commands answered, printed with each reset: the board's module
+// froze (READY low, no answer) about once a minute (2026-12-08), and what
+// came before is the clue. Bodies only for the socket commands (P...): C?'s
+// carries the passphrase, R0's the data.
+struct RecentCmd {
+	uint32_t ms;
+	char     cmd[14];
+	char     body[26];
+	uint8_t  result;
+};
+constexpr unsigned kRecentCmds = 8;
+RecentCmd g_recent[kRecentCmds];
+unsigned g_recentNext = 0;
+
+void keepPrintable(char* out, size_t cap, const char* p, size_t n) {
+	size_t k = 0;
+	for (size_t i = 0; i < n && k + 1 < cap; ++i) {
+		const char c = p[i];
+		out[k++] = (c >= ' ' && c <= '~') ? c : '.';
+	}
+	out[k] = 0;
+}
+
+void rememberCmd(const eswifi::Answer& a) {
+	RecentCmd& r = g_recent[g_recentNext % kRecentCmds];
+	++g_recentNext;
+	r.ms = osKernelGetTickCount();
+	keepPrintable(r.cmd, sizeof r.cmd, a.cmd, a.cmdLen);
+	const bool socketCmd = a.cmdLen > 0 && a.cmd[0] == 'P';
+	keepPrintable(r.body, sizeof r.body, a.body, socketCmd ? a.bodyLen : 0);
+	r.result = a.result;
+}
+
+#if BRINGUP_LOG
+// Each reset's report also goes to /log/wifiNNNN.txt on the flash (written by
+// the bring-up thread: resetlog.h), so it outlives the console's 32 lines.
+ResetLog *g_resetLog = nullptr;
+#endif
+
+// A report line: to the console's log and, with the data log, to the file.
+void reportLine(const char* text) {
+	log_printf("[wifi] %s", text);
+#if BRINGUP_LOG
+	if (g_resetLog != nullptr) g_resetLog->line(text);
+#endif
+}
+
+void logRecentCmds() {
+	const unsigned n = g_recentNext < kRecentCmds ? g_recentNext : kRecentCmds;
+	for (unsigned i = g_recentNext - n; i != g_recentNext; ++i) {
+		const RecentCmd& r = g_recent[i % kRecentCmds];
+		char text[96];
+		snprintf(text, sizeof text, "  before: %lu.%03lu %s %s %s", static_cast<unsigned long>(r.ms / 1000),
+		         static_cast<unsigned long>(r.ms % 1000), r.cmd,
+		         r.result == 0 ? "OK" : r.result == 1 ? "ERROR" : "-", r.body);
+		reportLine(text);
+	}
+}
+
 void wifiAnswerTap(void*, const eswifi::Answer& a) {
+	rememberCmd(a);
 	if (a.scan) {
 		if (!g_tapInScan) { g_tapInScan = true; g_tapScanLines = 0; }
 		const char* tag = a.result == 0 ? "scan OK" : a.result == 1 ? "scan ERROR" : "scan";
@@ -284,6 +348,50 @@ void wifiAnswerTap(void*, const eswifi::Answer& a) {
 	if (info && a.result == 0) tapText("answer", a.cmd, a.cmdLen, a.body, a.bodyLen);
 }
 
+// A command the module didn't finish (it is reset): which, and where it
+// stuck. Not counted against the tap's lines: there are few.
+void wifiFaultTap(void*, const eswifi::Fault& f) {
+	char cmd[24];
+	const unsigned n = f.cmdLen < sizeof cmd - 1 ? f.cmdLen : sizeof cmd - 1;
+	memcpy(cmd, f.cmd, n);
+	cmd[n] = 0;
+	for (unsigned i = 0; i < n; ++i) if (cmd[i] < ' ' || cmd[i] > '~') cmd[i] = '.';
+	if (!f.reset) {
+		log_printf("[wifi] slow: %s answered after %lu ms", n ? cmd : "(the prompt)", static_cast<unsigned long>(f.ms));
+		return;
+	}
+#if BRINGUP_LOG
+	if (g_resetLog != nullptr) {
+		g_resetLog->begin();
+		char when[48];
+		const uint32_t up = osKernelGetTickCount();
+		uint32_t utc = 0;
+		char head[96];
+		if (clock_utc(&utc) && httpdate::format(utc, when, sizeof when)) {
+			snprintf(head, sizeof head, "%s, up %lu.%03lu s:", when, static_cast<unsigned long>(up / 1000),
+			         static_cast<unsigned long>(up % 1000));
+		} else {
+			snprintf(head, sizeof head, "(no time), up %lu.%03lu s:", static_cast<unsigned long>(up / 1000),
+			         static_cast<unsigned long>(up % 1000));
+		}
+		g_resetLog->line(head);
+	}
+#endif
+	logRecentCmds();
+	// READY high with no rise since the command: an edge missed, not a busy module.
+	char text[128];
+	snprintf(text, sizeof text, "reset: %s %s at %s after %lu ms (READY %s, rose %lu)", n ? cmd : "(the prompt)",
+	         f.timeout ? "timed out" : "failed", f.step, static_cast<unsigned long>(f.ms),
+	         f.ready ? "high" : "low", static_cast<unsigned long>(f.rises));
+	reportLine(text);
+#if BRINGUP_LOG
+	if (g_resetLog != nullptr) {
+		g_resetLog->line("");
+		g_resetLog->end();
+	}
+#endif
+}
+
 void wifiStart() {
 	static const Stm32EsWifiPins pins = {
 		WIFI_CS_GPIO_Port, WIFI_CS_Pin,
@@ -295,6 +403,12 @@ void wifiStart() {
 	RAM2_BSS static Stm32EsWifiSpiBus bus(&hspi3, pins);
 	eswifi::Param param;
 	param.answerTap = wifiAnswerTap;     // errors and scan answers in the log
+	param.faultTap = wifiFaultTap;       // each reset: the command and where it stuck
+	// The board's module left P? unanswered past 2 s about once a minute
+	// (2026-12-08), and each reset dropped every connection. ST waits far
+	// longer (es_wifi_conf_template.h: ES_WIFI_TIMEOUT 0xFFFF ms).
+	param.cmdTimeoutMs = WIFI_CMD_TIMEOUT_MS;
+	param.slowAnswerMs = 1000;           // logged as "[wifi] slow: ..."
 	RAM2_BSS static eswifi::Ism43362 chip(param, bus);
 	xNetInterface::Config cfg;
 	cfg.maxSockets = eswifi::kSockets;   // the echo clients and one spare
@@ -471,6 +585,16 @@ void statsLine(uint32_t upMs) {
 	           static_cast<unsigned long>(s.rxBytes), static_cast<unsigned long>(s.txBytes),
 	           static_cast<unsigned long>(g_stats.connections));
 	logChipStats("[stats] wifi: ");
+#if BRINGUP_LOG
+	if (g_resetLog != nullptr) {
+		const ResetLog::Stats r = g_resetLog->stats();
+		char name[ResetLog::kNameBytes];
+		g_resetLog->fileName(name);
+		log_printf("[stats] wifi: %lu reset reports kept%s%s, %lu dropped, %lu failed", static_cast<unsigned long>(r.written),
+		           name[0] ? " in /log/" : "", name, static_cast<unsigned long>(r.dropped),
+		           static_cast<unsigned long>(r.failures));
+	}
+#endif
 #if BRINGUP_AWS
 	aws_stats();
 	return;
@@ -504,6 +628,12 @@ void bringupThread(void *) {
 	clock_start();
 	sensors_start();
 	datalog_start();
+#if BRINGUP_LOG
+	if (flash_files() != nullptr) {
+		static ResetLog resetLog(flash_files(), "/log");
+		g_resetLog = &resetLog;
+	}
+#endif
 	wifiStart();
 
 	// Heartbeat on LED2, statistics every STATS_PERIOD_MS.
@@ -522,6 +652,13 @@ void bringupThread(void *) {
 		updateValues(now - t0);
 #endif
 		datalog_poll(now, g_chip != nullptr && g_wifi != nullptr && g_wifi->linkUp() ? g_chip->rssi() : 0);
+#if BRINGUP_LOG
+		if (g_resetLog != nullptr && g_resetLog->poll() && g_resetLog->stats().written == 1) {
+			char name[ResetLog::kNameBytes];
+			g_resetLog->fileName(name);
+			log_printf("[wifi] reset reports are kept in /log/%s (on the web: /log/%s)", name, name);
+		}
+#endif
 		if (now - lastStats >= STATS_PERIOD_MS) {
 			lastStats = now;
 			statsLine(now - t0);

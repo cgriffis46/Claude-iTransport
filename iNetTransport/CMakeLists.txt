@@ -291,6 +291,7 @@ if(SENSOR_FW_BUILD_TESTS)
             DEPENDS ${L475_HMI}/bringup_preview.html ${L475_DIR}/tools/embed_pages.py
             VERBATIM)
         add_executable(BringupWeb_test test/BringupWeb_test.cpp ${L475_DIR}/Core/Src/web.cpp
+            ${L475_DIR}/Core/Src/resetlog.cpp
             ${L475_HMI}/web_pages.cpp ${XNET_SOURCES} storage/src/QspiNorFlash.cpp
             ${IDISPLAY_DIR}/hmi/src/xTagTable.cpp ${IDISPLAY_DIR}/hmi/src/xTagJson.cpp ${IDISPLAY_DIR}/hmi/src/xHmi.cpp)
         target_include_directories(BringupWeb_test PRIVATE

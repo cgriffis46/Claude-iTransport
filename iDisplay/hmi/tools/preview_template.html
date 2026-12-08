@@ -289,11 +289,25 @@ label { display: block; font-size: 13px; color: var(--muted); margin: 8px 0 4px;
     ? 'PINs in this preview (the JSON\'s samplePins; the device uses its own): ' + Object.keys(pins).map(k => k + ' ' + pins[k]).join(', ') + '.'
     : 'Some fields need a PIN, and the JSON has no samplePins: they can\'t be unlocked in this preview.';
 
-  async function poll() {
+  // One request at a time, each given up after pollTimeoutMs: with a timer
+  // starting a fetch every period, requests a device never answered (a Wi-Fi
+  // module reset, 2026-12-08) took the browser's few connections to that
+  // host, and every later one queued behind them until the page was reopened.
+  const pollTimeoutMs = Math.max(4000, 3 * layout.refreshMs);
+  let pollGen = 0;
+  function schedule(gen) {
+    if (gen !== pollGen || mode !== 'live') return;
+    timer = setTimeout(() => { timer = null; poll(gen); }, Math.max(250, layout.refreshMs));
+  }
+
+  async function poll(gen) {
+    if (gen === undefined) gen = pollGen;
+    const ctl = typeof AbortController === 'function' ? new AbortController() : null;
+    const stop = ctl ? setTimeout(() => ctl.abort(), pollTimeoutMs) : null;
     const base = document.getElementById('base').value.trim().replace(/\/+$/, '');
     const url = (base || '') + '/api/tags?names=' + layout.tags.map(encodeURIComponent).join(',');
     try {
-      const res = await fetch(url, { credentials: 'same-origin', cache: 'no-store' });
+      const res = await fetch(url, { credentials: 'same-origin', cache: 'no-store', signal: ctl ? ctl.signal : undefined });
       if (!res.ok) throw new Error('HTTP ' + res.status);
       const body = await res.json();
       const next = {};
@@ -303,12 +317,15 @@ label { display: block; font-size: 13px; color: var(--muted); margin: 8px 0 4px;
         else next[t.name] = t.value;
       }
       live = next;
-      if (mode !== 'live') return;
+      if (gen !== pollGen || mode !== 'live') return;
       setStatus(missing.length ? 'Live, ' + new Date().toLocaleTimeString() + '. Not on the device: ' + missing.join(', ')
                                : 'Live, ' + new Date().toLocaleTimeString() + '.', missing.length ? 'bad' : 'good');
     } catch (e) {
-      if (mode !== 'live') return;
-      setStatus('Can\'t read ' + url + ': ' + e.message, 'bad');
+      if (gen !== pollGen || mode !== 'live') return;
+      setStatus('Can\'t read ' + url + ': ' + (e && e.name === 'AbortError' ? 'no answer in ' + pollTimeoutMs + ' ms' : e.message), 'bad');
+    } finally {
+      if (stop) clearTimeout(stop);
+      schedule(gen);
     }
     buildTable();
     draw();
@@ -319,12 +336,12 @@ label { display: block; font-size: 13px; color: var(--muted); margin: 8px 0 4px;
     document.getElementById('m-samples').setAttribute('aria-pressed', String(m === 'samples'));
     document.getElementById('m-live').setAttribute('aria-pressed', String(m === 'live'));
     document.getElementById('live-box').hidden = m !== 'live';
-    clearInterval(timer);
+    clearTimeout(timer);
     timer = null;
+    ++pollGen;   // a request still out ends without scheduling another
     if (m === 'live') {
       setStatus('Reading…');
-      poll();
-      timer = setInterval(poll, Math.max(250, layout.refreshMs));
+      poll(pollGen);
     } else {
       setStatus(layout.tags.length ? 'Type a number, true or false; empty shows the value as unknown.' : '');
     }
@@ -333,7 +350,7 @@ label { display: block; font-size: 13px; color: var(--muted); margin: 8px 0 4px;
   }
   document.getElementById('m-samples').addEventListener('click', () => setMode('samples'));
   document.getElementById('m-live').addEventListener('click', () => setMode('live'));
-  document.getElementById('base').addEventListener('change', () => { if (mode === 'live') poll(); });
+  document.getElementById('base').addEventListener('change', () => { if (mode === 'live') setMode('live'); });
 
   // A device serving the page links to it with #live, so it opens on the
   // device's own values rather than made-up samples.

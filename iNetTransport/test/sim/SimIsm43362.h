@@ -106,6 +106,10 @@ public:
 	int serverStartsSeen = 0;            // P5=1/P5=11 answered OK since the reset
 	int releases = 0;                    // P5=10 answered OK
 	int csZero = 0;                      // this many CS answers "0" while still joined (a misread)
+	// Made up (what the board's module does isn't known): CD and a lost
+	// network leave a server's socket taken, a server that takes nothing.
+	// P5=11 on it is refused until P5=0 clears it.
+	bool leavesServers = false;
 	int settingsExtra = 0;               // C?: this many more fields after ST's twelve (the real count isn't known)
 	bool shortEmpty = false;             // an empty answer as "\r\nOK\r\n> " (else "\r\n\r\nOK\r\n> ", as ST's R0 parse implies)
 	uint32_t dropLagMs = 1;
@@ -114,6 +118,19 @@ public:
 	// --- faults -------------------------------------------------------------------
 	bool absent = false;                 // READY never rises
 	bool hang = false;                   // takes commands, never answers
+	std::string hangOn;                  // hang from the first command starting with this
+	// As the board's module (C3.5.2.7, 2026-12-08) with a second browser's
+	// connection waiting: a command taken within this many ms of P5=10's
+	// answer hangs the module (READY low for ever). The window is made up;
+	// the board's P? came 1 ms after. 0: no such fault.
+	uint32_t releaseFreezeMs = 0;
+	int releaseFreezes = 0;              // hung that way
+	// A guess at the board's later freezes (2026-12-08: a P? about 1 s after
+	// P5=10, no MR just before it): a P? while an async message ("Accepted")
+	// waits unread hangs the module. ST reads MR before every P? ("mandatory
+	// to flush MR async messages", es_wifi.c). Made up; false: no such fault.
+	bool peerFreezeWithMsg = false;
+	int peerFreezes = 0;                 // hung that way
 	bool stuffForever = false;           // READY stays high through a read
 
 	// --- what was seen ---------------------------------------------------------------
@@ -263,7 +280,10 @@ public:
 	}
 	// The access point goes (or the module loses it): not joined, every
 	// connection gone.
-	void dropLink() { _linked = false; clearSockets(); }
+	void dropLink() { _linked = false; dropSocketsKeepServers(); }
+	// A server the driver doesn't know of on socket s (one it lost track of):
+	// it takes nothing, and P5=11 on s is refused until P5=0.
+	void plantServer(int s, uint16_t port) { _s[s] = MSock(); _s[s].st = MSock::Server; _s[s].lport = port; _s[s].dead = true; }
 
 	bool linked() const { return _linked; }
 	bool connected(int s) const { return s >= 0 && s < 4 && (_s[s].st == MSock::Client || _s[s].st == MSock::ServerConn); }
@@ -323,6 +343,19 @@ private:
 		serverStartsSeen = 0;
 	}
 	void clearSockets() { for (auto& s : _s) s = MSock(); }
+	void dropSocketsKeepServers() {
+		for (auto& s : _s) {
+			if (leavesServers && (s.st == MSock::Server || s.st == MSock::ServerConn)) {
+				const uint16_t lport = s.lport;
+				s = MSock();
+				s.st = MSock::Server;
+				s.lport = lport;
+				s.dead = true;
+			} else {
+				s = MSock();
+			}
+		}
+	}
 
 	// The answer, later.
 	void answerIn(uint32_t ms, const std::string& bodyIn, bool ok = true) {
@@ -410,6 +443,16 @@ private:
 		if (cr == w.size()) { bad("command without \\r"); error("x"); return; }
 		std::string c(w.begin(), w.begin() + static_cast<long>(cr));
 		cmds.push_back(c);
+		if (!hangOn.empty() && c.compare(0, hangOn.size(), hangOn) == 0) hang = true;
+		if (releaseFreezeMs && _released && static_cast<int32_t>(_now - (_releasedAt + releaseFreezeMs)) < 0) {
+			hang = true;
+			++releaseFreezes;
+		}
+		_released = false;
+		if (peerFreezeWithMsg && c == "P?" && !_msgs.empty()) {
+			hang = true;
+			++peerFreezes;
+		}
 		// after "\r": S3's data, else padding ("\n", ST's 0x0A)
 		std::vector<uint8_t> rest(w.begin() + static_cast<long>(cr) + 1, w.end());
 		if (c.compare(0, 3, "S3=") != 0) {
@@ -492,7 +535,7 @@ private:
 			if (csZero > 0) { --csZero; answerIn(procMs, "0"); return; }   // says not joined, though it is
 			answerIn(procMs, _linked ? "1" : "0");
 		} else if (k == "CR") { std::snprintf(line, sizeof line, "%d", rssiDbm); answerIn(procMs, line);
-		} else if (k == "CD") { _linked = false; clearSockets(); answerIn(procMs, "");
+		} else if (k == "CD") { _linked = false; dropSocketsKeepServers(); answerIn(procMs, "");
 		} else if (k == "D0") {
 			if (!_linked) return error("not joined");
 			auto it = dnsTable.find(v);
@@ -528,6 +571,8 @@ private:
 				if (s.st != MSock::ServerConn && s.st != MSock::Server) return error("no server");
 				s.st = MSock::Server; s.rx.clear(); s.peerClosed = false;
 				++releases;
+				_released = true;
+				_releasedAt = _now + procMs;   // when the answer is ready
 				answerIn(procMs, "");
 			} else if (v == "1" || v == "11") {   // Zephyr's 1, ST's 11 ("multi accept"): the same here
 				if (!_linked || s.st != MSock::Idle || s.lport == 0) return error("can't");
@@ -590,6 +635,8 @@ private:
 	}
 
 	uint32_t _now = 0;
+	bool _released = false;              // the last command was P5=10
+	uint32_t _releasedAt = 0;
 	bool _ready = false, _inReset = false, _booting = true;   // powered: boots by itself
 	uint32_t _bootAt = 0;
 	uint32_t _rises = 0;

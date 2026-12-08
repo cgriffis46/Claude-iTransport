@@ -511,6 +511,98 @@ static void testServerManyClients() {
 	check(r.clean(), "no misuse, no spinning");
 }
 
+// The board's module (2026-12-08) hung on a P? sent 1 ms after P5=10 while
+// a second browser's connection waited: nothing goes for releaseSettleMs.
+static int serveAfterRelease(uint32_t settleMs, Rig& r) {
+	r.sim.stopsLikeBoard = true;
+	r.sim.messagesAhead = true;
+	r.sim.releaseFreezeMs = 100;
+	if (!r.up()) return -1;
+	int served = 0;
+	for (int i = 0; i < 6; ++i) {
+		if (!r.chip->listen(0, 80)) break;
+		if (!r.runUntil(1000, [&] { return r.host.count(0, SocketEvent::Listening) == i + 1; })) break;
+		if (r.sim.remoteConnect(80, IpAddress(192, 168, 1, 216), static_cast<uint16_t>(50000 + i)) != 0) break;
+		if (!r.runUntil(2000, [&] { return r.host.count(0, SocketEvent::Connected) == i + 1; })) break;
+		auto req = pattern(100, static_cast<uint8_t>(i));
+		r.sim.remoteSend(0, req);
+		if (r.drain(0, req.size(), 1000) != req) break;
+		r.chip->close(0);
+		if (!r.runUntil(1000, [&] { return r.host.count(0, SocketEvent::Closed) == i + 1; })) break;
+		r.run(settleMs + 50);
+		++served;
+	}
+	return served;
+}
+
+static void testReleaseSettle() {
+	std::printf("quiet after P5=10 (a waiting connection)\n");
+	{
+		Rig r;
+		const int served = serveAfterRelease(300, r);
+		check(served == 6, "6 clients served with the default settle");
+		check(r.sim.releases == 6 && r.sim.releaseFreezes == 0, "no command inside the window");
+		check(r.chip->stats().restarts == 0, "no reset");
+		check(r.clean(), "no misuse, no spinning");
+	}
+	{
+		Param p;
+		p.releaseSettleMs = 0;
+		Rig r(p);
+		serveAfterRelease(0, r);
+		check(r.sim.releaseFreezes >= 1, "without it the next command hangs the module");
+	}
+}
+
+
+// Connections arriving while the server listens, on a module that hangs on a
+// P? with an async message unread (a guess at the board's later freezes).
+static int serveWithMessages(Rig& r) {
+	r.sim.stopsLikeBoard = true;
+	r.sim.messagesAhead = true;
+	r.sim.peerFreezeWithMsg = true;
+	if (!r.up()) return -1;
+	int served = 0;
+	for (int i = 0; i < 8; ++i) {
+		if (!r.chip->listen(0, 80)) break;
+		if (!r.runUntil(1000, [&] { return r.host.count(0, SocketEvent::Listening) == i + 1; })) break;
+		r.run(static_cast<uint32_t>(37 + 113 * i));   // somewhere in the poll cycle
+		if (r.sim.remoteConnect(80, IpAddress(192, 168, 1, 216), static_cast<uint16_t>(51000 + i)) != 0) break;
+		if (!r.runUntil(2000, [&] { return r.host.count(0, SocketEvent::Connected) == i + 1; })) break;
+		r.chip->close(0);
+		if (!r.runUntil(1000, [&] { return r.host.count(0, SocketEvent::Closed) == i + 1; })) break;
+		++served;
+	}
+	return served;
+}
+
+static void testMsgBeforePeer() {
+	std::printf("MR before every P? (ST's WaitServerConnection)\n");
+	{
+		Rig r;
+		check(serveWithMessages(r) == 8, "8 clients served");
+		check(r.sim.peerFreezes == 0 && r.chip->stats().restarts == 0, "no P? with a message unread, no reset");
+		bool order = true;
+		int peers = 0;
+		for (size_t i = 0; i < r.sim.cmds.size(); ++i) {
+			if (r.sim.cmds[i] != "P?") continue;
+			++peers;
+			size_t j = i;   // back past a P0 to the MR
+			while (j > 0 && r.sim.cmds[j - 1].compare(0, 3, "P0=") == 0) --j;
+			if (j == 0 || r.sim.cmds[j - 1] != "MR") order = false;
+		}
+		check(peers > 8 && order, "each P? right after an MR (a P0 between allowed)");
+		check(r.clean(), "no misuse, no spinning");
+	}
+	{
+		Param p;
+		p.msgBeforePeer = false;
+		Rig r(p);
+		serveWithMessages(r);
+		check(r.sim.peerFreezes >= 1, "without it a P? hangs the module");
+	}
+}
+
 // The old way (keepListening false) on the same module: what the board did.
 static void testServerRestartsLeak() {
 	std::printf("P5=0 / P5=1 per connection on a module that leaks them\n");
@@ -647,6 +739,85 @@ static void testMessagesAheadOfLink() {
 	check(r.clean(), "no misuse, no spinning");
 }
 
+// The board (2026-12-08): after a rejoin without a reset, about five errors a
+// second and no web connections. If the module kept the old server's socket
+// (the simulator's leavesServers, a guess), each listen's P5=11 is refused;
+// the next set-up must clear it with P5=0 first.
+static void testServerAfterRejoin() {
+	std::printf("a listen after a rejoin the module kept a server through\n");
+	Rig r;
+	r.sim.stopsLikeBoard = true;
+	r.sim.messagesAhead = true;
+	r.sim.leavesServers = true;
+	check(r.up(), "LinkUp");
+	check(r.chip->listen(0, 80), "listen()");
+	check(r.runUntil(500, [&] { return r.host.has(0, SocketEvent::Listening); }), "Listening");
+	r.sim.csZero = 1;   // a CS misread: C0 "Already connected!", CD, C0
+	check(r.runUntil(8000, [&] { return r.host.has(0, SocketEvent::Failed); }), "the listen Failed with the link");
+	check(r.runUntil(15000, [&] { return r.host.countDev(DeviceEvent::LinkUp) == 2; }), "LinkUp again");
+	// xHttpServer listens again every 200 ms until it takes.
+	int tries = 0;
+	for (; tries < 20 && r.host.count(0, SocketEvent::Listening) < 2; ++tries) {
+		r.chip->listen(0, 80);
+		r.runUntil(200, [&] { return r.host.count(0, SocketEvent::Listening) == 2; });
+	}
+	check(r.host.count(0, SocketEvent::Listening) == 2, "listening again");
+	check(tries <= 2, "within one refused start");
+	check(r.chip->stats().cleanups == 1 && r.sim.count("P5=0") == 1, "one P5=0 cleared the old server");
+	check(r.sim.remoteConnect(80, IpAddress(192, 168, 1, 216), 50001) == 0, "a browser connects");
+	check(r.runUntil(2000, [&] { return r.host.has(0, SocketEvent::Connected); }), "Connected");
+	r.run(3000);
+	check(r.sim.count("P5=0") == 1, "no more P5=0 after it");
+	check(r.clean(), "no misuse, no spinning");
+}
+
+// Without the rejoin: a P5=0 for a leftover stops every server, so another
+// socket's listen is failed and listens again.
+static void testCleanupFailsOtherServers() {
+	std::printf("the leftover P5=0 fails the other servers\n");
+	Rig r;
+	r.sim.stopsLikeBoard = true;
+	r.sim.messagesAhead = true;
+	r.sim.leavesServers = true;
+	check(r.up(), "LinkUp");
+	check(r.chip->listen(0, 80), "listen() 80");
+	check(r.chip->listen(1, 7), "listen() 7");
+	check(r.runUntil(1000, [&] { return r.host.has(0, SocketEvent::Listening) && r.host.has(1, SocketEvent::Listening); }), "both listening");
+	r.sim.csZero = 1;
+	check(r.runUntil(30000, [&] { return r.host.countDev(DeviceEvent::LinkUp) == 2; }), "LinkUp again");
+	check(r.host.has(0, SocketEvent::Failed) && r.host.has(1, SocketEvent::Failed), "both Failed with the link");
+
+	r.chip->listen(0, 80);
+	check(r.runUntil(1000, [&] { return r.host.count(0, SocketEvent::Listening) == 2; }), "80 listening again after P5=0");
+	r.chip->listen(1, 7);
+	check(r.runUntil(1000, [&] { return r.host.count(1, SocketEvent::Listening) == 2; }), "7 listening again, no P5=0");
+	check(r.sim.count("P5=0") == 1 && r.chip->stats().cleanups == 1, "one P5=0");
+	check(r.sim.remoteConnect(7, IpAddress(192, 168, 1, 216), 50002) == 1 &&
+	      r.runUntil(2000, [&] { return r.host.has(1, SocketEvent::Connected); }), "7 takes a client");
+	check(r.sim.remoteConnect(80, IpAddress(192, 168, 1, 216), 50003) == 0 &&
+	      r.runUntil(2000, [&] { return r.host.has(0, SocketEvent::Connected); }), "80 takes a client");
+	r.chip->close(0);
+	r.chip->close(1);
+	check(r.runUntil(1000, [&] { return r.host.has(0, SocketEvent::Closed) && r.host.has(1, SocketEvent::Closed); }), "both closed");
+	r.chip->listen(0, 80);
+	check(r.runUntil(1000, [&] { return r.host.count(0, SocketEvent::Listening) == 3; }), "80 listening (kept)");
+	// A refused start on socket 2, with 80 listening: the retry's P5=0 stops
+	// 80's server too, so it is Failed and must listen again.
+	r.sim.plantServer(2, 81);
+	r.chip->listen(2, 81);
+	check(r.runUntil(1000, [&] { return r.host.has(2, SocketEvent::Failed); }), "81 refused");
+	const int f0 = r.host.count(0, SocketEvent::Failed);
+	r.chip->listen(2, 81);
+	check(r.runUntil(1000, [&] { return r.host.has(2, SocketEvent::Listening); }), "81 listening after P5=0");
+	check(r.sim.count("P5=0") == 2 && r.chip->stats().cleanups == 2, "a second P5=0");
+	check(r.host.count(0, SocketEvent::Failed) == f0 + 1, "80 Failed by it");
+	r.chip->listen(0, 80);
+	check(r.runUntil(1000, [&] { return r.host.count(0, SocketEvent::Listening) == 4; }), "80 listening again");
+	check(r.sim.remoteConnect(80, IpAddress(192, 168, 1, 216), 50004) == 0 &&
+	      r.runUntil(2000, [&] { return r.host.count(0, SocketEvent::Connected) == 2; }), "80 takes a client again");
+	check(r.clean(), "no misuse, no spinning");
+}
+
 static void testBackpressure() {
 	std::printf("receive back-pressure\n");
 	Rig r;
@@ -669,6 +840,65 @@ static void testBackpressure() {
 	check(got == data, "6000 bytes through a 100 byte buffer, in order");
 	check(most <= 100 && !r.host.overrun, "never more than rxSpace()");
 	check(r.clean(), "no misuse, no spinning");
+}
+
+// Each reset reported: the command, where it stuck, and never the passphrase.
+static void testFaultTap() {
+	std::printf("faultTap: the command and step of each reset\n");
+	struct Seen { std::vector<std::string> v; } seen;
+	Param p;
+	p.faultCtx = &seen;
+	p.faultTap = [](void* ctx, const Fault& f) {
+		static_cast<Seen*>(ctx)->v.push_back(std::string(f.cmd, f.cmdLen) + " " + f.step + (f.timeout ? " t " : " f ") +
+		                                     std::to_string(f.ms) + (f.ready ? " high " : " low ") + std::to_string(f.rises) +
+		                                     (f.reset ? "" : " slow"));
+	};
+	Rig r(p);
+	check(r.up(), "LinkUp");
+	check(seen.v.empty(), "nothing while all is well");
+	r.sim.hang = true;
+	check(r.runUntil(8000, [&] { return !seen.v.empty(); }), "a hang reported");
+	std::printf("        %s\n", seen.v.empty() ? "" : seen.v[0].c_str());
+	check(!seen.v.empty() && seen.v[0].find(" answer t ") != std::string::npos && seen.v[0][0] != ' ',
+	      "the command, waiting for its answer, timed out");
+	check(!seen.v.empty() && seen.v[0].find(" low 0") != std::string::npos, "READY low, no rise: the module, not a missed edge");
+	r.sim.hang = false;
+	check(r.runUntil(6000, [&] { return r.host.countDev(DeviceEvent::LinkUp) == 2; }), "joined again");
+	const size_t before = seen.v.size();
+	r.sim.hangOn = "C2=";
+	r.chip->leave();
+	r.run(500);
+	r.chip->join("home", "correct horse");
+	check(r.runUntil(8000, [&] { return seen.v.size() > before; }), "a hang at the passphrase reported");
+	bool leaked = false;
+	for (auto& x : seen.v) leaked |= x.find("correct") != std::string::npos;
+	check(seen.v.size() > before && seen.v[before].compare(0, 4, "C2= ") == 0 && !leaked,
+	      "\"C2=\" and never the passphrase");
+	r.sim.hangOn.clear();
+	r.sim.hang = false;
+}
+
+// An answer later than slowAnswerMs but in time: reported, not a reset.
+static void testSlowAnswer() {
+	std::printf("slowAnswerMs: a late answer reported, no reset\n");
+	struct Seen { std::vector<Fault> v; } seen;
+	Param p;
+	p.cmdTimeoutMs = 10000;
+	p.slowAnswerMs = 1000;
+	p.faultCtx = &seen;
+	p.faultTap = [](void* ctx, const Fault& f) { static_cast<Seen*>(ctx)->v.push_back(f); };
+	Rig r(p);
+	check(r.up(), "LinkUp");
+	check(seen.v.empty(), "nothing while all is well");
+	const uint32_t restarts = r.chip->stats().restarts;
+	r.sim.procMs = 3000;   // every ordinary command answered after 3 s
+	check(r.runUntil(10000, [&] { return !seen.v.empty(); }), "a slow answer reported");
+	check(!seen.v.empty() && !seen.v[0].reset && !seen.v[0].timeout && seen.v[0].ms >= 3000 && seen.v[0].ms < 3100 &&
+	      seen.v[0].rises >= 1, "as slow, about 3000 ms, after a rise");
+	r.sim.procMs = 1;
+	r.run(3000);
+	check(r.chip->stats().restarts == restarts && r.chip->stats().timeouts == 0, "no reset");
+	check(r.host.countDev(DeviceEvent::LinkUp) == 1, "the link stayed up");
 }
 
 static void testHang() {
@@ -1023,12 +1253,18 @@ int main() {
 	testServer();
 	testServerKeptByClients();
 	testServerManyClients();
+	testReleaseSettle();
+	testMsgBeforePeer();
 	testServerRestartsLeak();
+	testServerAfterRejoin();
+	testCleanupFailsOtherServers();
 	testPeerAfterMessages();
 	testServerGoneUnseen();
 	testMessagesAheadOfLink();
 	testBackpressure();
 	testHang();
+	testFaultTap();
+	testSlowAnswer();
 	testConfigureAgain();
 	testWrap();
 	std::printf("\n%s (%d failure%s)\n", g_failures ? "FAILED" : "passed", g_failures, g_failures == 1 ? "" : "s");

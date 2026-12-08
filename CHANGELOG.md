@@ -105,6 +105,19 @@ pull request, newest first.
   to see on the board whether the ISM43362 serves one TCP server at a time
   (port 7 accepted, port 80 never did).
 
+#### Removed
+
+- The B-L475E-IOT01A's examples ([#101](https://github.com/cgriffis46/Claude-iTransport/pull/101)) moved to their own repository,
+  [cgriffis46/STM32_L475_Examples](https://github.com/cgriffis46/STM32_L475_Examples):
+  `iNetTransport/examples/b_l475e_iot01a_bringup`,
+  `iNetTransport/examples/b_l475e_iot01a_st_trace` and
+  `iRadio/examples/stm32/l475_davis_iss`. That repository vendors the modules
+  they use with its `sync_from_claude_itransport.sh`. `BringupWeb_test` stays
+  in iNetTransport and builds the bring-up from a checkout of it next to this
+  one, or `-DL475_EXAMPLES_DIR` (skipped without one). Checked: iNetTransport's
+  57 tests pass with the bring-up taken from the new repository; all three
+  examples build there for the board.
+
 #### Fixed
 
 - ISM43362 ([#100](https://github.com/cgriffis46/Claude-iTransport/pull/100)): while a server listens, every `P?` is sent right after an `MR`,

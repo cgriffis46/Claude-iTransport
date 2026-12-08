@@ -1,5 +1,5 @@
 // Host test for the B-L475E-IOT01A bring-up's web HMI
-// (examples/b_l475e_iot01a_bringup/Core/Src/web.cpp), compiled as the
+// (cgriffis46/STM32_L475_Examples: b_l475e_iot01a_bringup/Core/Src/web.cpp), compiled as the
 // firmware compiles it (BRINGUP_LITTLEFS) against test/stub's FreeRTOS and
 // test/stub_cmsis's CMSIS-RTOS2:
 //  - the pages are the real ones: iDisplay's hmi_gen.py makes the preview

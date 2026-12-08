@@ -3,7 +3,7 @@
  *
  *  The transmitting side of DavisProtocol.h: what a Vantage Pro2 ISS
  *  sends, as pure logic, for a board that pretends to be one (the
- *  B-L475E-IOT01A1's SPIRIT1, examples/stm32/l475_davis_iss). No radio,
+ *  B-L475E-IOT01A1's SPIRIT1, STM32_L475_Examples' l475_davis_iss). No radio,
  *  no RTOS.
  *
  *  Where the facts come from (not from Davis, which publishes none):

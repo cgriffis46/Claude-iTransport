@@ -439,7 +439,12 @@ and found no networks, and about one module command in twenty is answered
 ERROR (which ones wasn't seen). The firmware now logs every ERROR with its
 command and each line of a scan's answers (`[wifi] scan ...`, `[wifi] ERROR
 ...`; `eswifi::Param::answerTap`), and with the console the stats lines come
-every minute (`STATS_PERIOD_MS`), so `log` still holds them.
+every minute (`STATS_PERIOD_MS`), so `log` still holds them. Joining by a
+typed SSID worked (RSSI about -50, the time set from the Date header), but the
+address shown was DNS1's (1.1.1.1), read from the wrong field of `C?`'s answer;
+fixed in the driver, not yet seen on the board. The web HMI page was served
+and shown in a browser. Four module resets and four
+timeouts in the first ten minutes aren't explained yet.
 
 - **The memory layout on the board**: built and linked, never run. Whether
   `.preinit_array` runs before the first allocation (newlib's

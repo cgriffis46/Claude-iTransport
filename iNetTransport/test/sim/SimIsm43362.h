@@ -91,13 +91,14 @@ public:
 	// socket's listen there); P6=0 with no client answers OK too.
 	bool stopsLikeBoard = false;
 	// As the board's module (2026-12-08): messages waiting for MR come at the
-	// start of a P? answer instead ("[SOMA]...[EOMA]\r\n\r\n0,..."), and are
-	// taken by it.
-	bool messagesInPeer = false;
+	// start of the next answer instead ("[SOMA]...[EOMA]\r\n\r\n0,..." for a
+	// P?), and are taken by it; not R0's (its data) or a scan's (made up).
+	bool messagesAhead = false;
 	// As the board's module seemed to (2026-12-08): a server whose client
 	// leaves ends with it; P? then shows no peer, and no client is taken
 	// until P5=1 again.
 	bool serverOneShot = false;
+	int csZero = 0;                      // this many CS answers "0" while still joined (a misread)
 	int settingsExtra = 0;               // C?: this many more fields after ST's twelve (the real count isn't known)
 	bool shortEmpty = false;             // an empty answer as "\r\nOK\r\n> " (else "\r\n\r\nOK\r\n> ", as ST's R0 parse implies)
 	uint32_t dropLagMs = 1;
@@ -315,8 +316,15 @@ private:
 	void clearSockets() { for (auto& s : _s) s = MSock(); }
 
 	// The answer, later.
-	void answerIn(uint32_t ms, const std::string& body, bool ok = true) {
+	void answerIn(uint32_t ms, const std::string& bodyIn, bool ok = true) {
 		_answer.clear();
+		std::string body = bodyIn;
+		if (messagesAhead && _aheadOk && !_msgs.empty()) {
+			std::string m;
+			for (auto& x : _msgs) m += "[SOMA]" + x + "[EOMA]";
+			_msgs.clear();
+			body = m + "\r\n\r\n" + body;
+		}
 		std::string a = (ok && body.empty() && shortEmpty) ? std::string("\r\nOK\r\n> ")
 			: "\r\n" + body + (ok ? "\r\nOK\r\n> " : "\r\nERROR\r\n> ");
 		_answer.assign(a.begin(), a.end());
@@ -400,6 +408,7 @@ private:
 		}
 		const size_t eq = c.find('=');
 		const std::string k = c.substr(0, eq == std::string::npos ? c.size() : eq);
+		_aheadOk = k != "MR" && k != "F0";
 		const std::string v = eq == std::string::npos ? std::string() : c.substr(eq + 1);
 		uint32_t n = 0;
 		MSock& s = _s[_sel];
@@ -449,6 +458,8 @@ private:
 			_pass = v; answerIn(procMs, "");
 		} else if (k == "C3") { if (!num(v, n) || n > 4) return error("sec"); _sec = static_cast<int>(n); answerIn(procMs, "");
 		} else if (k == "C4") { if (!num(v, n) || n > 2) return error("dhcp"); _dhcp = static_cast<int>(n); answerIn(procMs, "");
+		} else if (k == "C0" && stopsLikeBoard && _linked) {   // the board's answer
+			answerIn(procMs, "Already connected!\r\nERROR: Unknown Error\r\nUsage: C0 ", false);
 		} else if (k == "C0") {
 			bool ok = false;
 			for (auto& ap : aps)
@@ -468,7 +479,9 @@ private:
 			for (int x = 0; x < settingsExtra; ++x) a += ",1";   // fields after ST's twelve
 			for (int x = 0; x > settingsExtra && a.rfind(',') != std::string::npos; --x) a.erase(a.rfind(','));   // or fewer
 			answerIn(procMs, a);
-		} else if (k == "CS") { answerIn(procMs, _linked ? "1" : "0");
+		} else if (k == "CS") {
+			if (csZero > 0) { --csZero; answerIn(procMs, "0"); return; }   // says not joined, though it is
+			answerIn(procMs, _linked ? "1" : "0");
 		} else if (k == "CR") { std::snprintf(line, sizeof line, "%d", rssiDbm); answerIn(procMs, line);
 		} else if (k == "CD") { _linked = false; clearSockets(); answerIn(procMs, "");
 		} else if (k == "D0") {
@@ -534,13 +547,7 @@ private:
 			char pb[16];
 			std::snprintf(line, sizeof line, "0,%s,%u,%s,%u,%d,0,1,0,0", c ? s.peer.format(pb) : "0.0.0.0", s.lport,
 			              _linked ? leaseIp.format(b) : "0.0.0.0", c ? s.peerPort : 0, s.st == MSock::Server || s.st == MSock::ServerConn);
-			std::string a;
-			if (messagesInPeer && !_msgs.empty()) {
-				for (auto& x : _msgs) a += "[SOMA]" + x + "[EOMA]";
-				a += "\r\n\r\n";
-				_msgs.clear();
-			}
-			answerIn(procMs, a + line);
+			answerIn(procMs, line);
 		} else if (k == "R1") { if (!num(v, n) || n == 0 || n > 1460) return error("len"); cfg(_sel).r1 = n; answerIn(procMs, "");
 		} else if (k == "R2") { if (!num(v, n)) return error("wait"); cfg(_sel).r2 = n; answerIn(procMs, "");
 		} else if (k == "S2") { if (!num(v, n)) return error("wait"); cfg(_sel).s2 = n; answerIn(procMs, "");
@@ -601,4 +608,5 @@ private:
 	std::vector<std::string> _scanList;
 	size_t _scanPos = 0;
 	std::deque<std::string> _msgs;
+	bool _aheadOk = false;
 };

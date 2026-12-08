@@ -510,7 +510,7 @@ static void testPeerAfterMessages() {
 	Param p;
 	p.msgPollMs = 100000;   // MR not polled: P? alone sees the peer
 	Rig r(p);
-	r.sim.messagesInPeer = true;
+	r.sim.messagesAhead = true;
 	check(r.up(), "LinkUp");
 	check(r.chip->listen(0, 80), "listen()");
 	check(r.runUntil(500, [&] { return r.host.has(0, SocketEvent::Listening); }), "Listening");
@@ -530,7 +530,7 @@ static void testServerGoneUnseen() {
 	std::printf("a connection gone before P? saw it: listen again\n");
 	Rig r;
 	r.sim.stopsLikeBoard = true;
-	r.sim.messagesInPeer = true;
+	r.sim.messagesAhead = true;
 	r.sim.serverOneShot = true;
 	check(r.up(), "LinkUp");
 	check(r.chip->listen(0, 80), "listen()");
@@ -551,6 +551,31 @@ static void testServerGoneUnseen() {
 	r.sim.pushMessage("[TCP SVR] Accepted 192.168.1.9:81");
 	r.run(2000);
 	check(r.chip->stats().relistens == 1, "an Accepted for port 81: no listen started again");
+	check(r.clean(), "no misuse, no spinning");
+}
+
+// As on the board: a message waiting for MR came ahead of a CS answer, which
+// was read as "not joined"; the rejoin then got "Already connected!".
+static void testMessagesAheadOfLink() {
+	std::printf("messages ahead of CS; C0 \"Already connected!\"\n");
+	Param p;
+	p.msgPollMs = 100000;   // MR not polled: the message goes with the next answer
+	Rig r(p);
+	r.sim.messagesAhead = true;
+	r.sim.stopsLikeBoard = true;
+	check(r.up(), "LinkUp");
+	r.run(100);
+	r.sim.pushMessage("[TCP SVR] Accepted 192.168.1.216:80");
+	r.run(12000);   // two CS polls
+	check(r.sim.pendingMessages() == 0, "the message went with an answer");
+	check(r.chip->stats().linkLosses == 0 && !r.host.hasDev(DeviceEvent::LinkDown), "the link not taken for lost");
+	// A CS that does say 0 (the module still joined): C0 answers "Already
+	// connected!"; CD, then C0 again.
+	r.sim.csZero = 1;
+	check(r.runUntil(8000, [&] { return r.host.hasDev(DeviceEvent::LinkDown); }), "LinkDown");
+	const int c0 = r.sim.count("C0");
+	check(r.runUntil(15000, [&] { return r.host.countDev(DeviceEvent::LinkUp) == 2; }), "LinkUp again");
+	check(r.sim.count("CD") == 1 && r.sim.count("C0") == c0 + 2, "C0 refused, CD, C0");
 	check(r.clean(), "no misuse, no spinning");
 }
 
@@ -931,6 +956,7 @@ int main() {
 	testServerKeptByClients();
 	testPeerAfterMessages();
 	testServerGoneUnseen();
+	testMessagesAheadOfLink();
 	testBackpressure();
 	testHang();
 	testConfigureAgain();

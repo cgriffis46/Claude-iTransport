@@ -33,6 +33,15 @@ pull request, newest first.
 
 #### Fixed
 
+- B-L475E-IOT01A web HMI: the page's Live values never updated. The page asks
+  for all 32 tags at once, and their JSON (about 1.1 KB) didn't fit the 1 KB
+  buffer, so every poll got a 500 (a handled answer, so the web stats showed
+  no errors); asking for two tags by hand worked. The buffer is 2 KB
+  (`kTagsJsonBytes` in `web.h`) and the client threads' stacks 5 KB.
+  `BringupWeb_test` (59 checks) now sends the page's own request, every tag of
+  its layout with a desktop browser's headers, and checks the whole list fits
+  at its longest values; with the 1 KB buffer both checks fail.
+
 - `eswifi::Ism43362`: servers as ST's code runs them. A server starts once
   with `P5=11`, each served connection ends with `P5=10` (the module goes on
   listening) and the next `listen()` on that socket and port sends nothing;

@@ -1872,9 +1872,11 @@ The owner's plan's next step (2026-12-07), in `examples/b_l475e_iot01a_bringup`:
   pages only that run. `WebHmi` (net, tags, flash source injected): `GET /`
   302 to `/hmi.html#live`; `GET /api/tags` passes the raw `names=` value
   (copied out, 384 bytes at most, when other parameters follow; 414 past
-  that) to `writeTagsJson()` into a 1 KB buffer on the client's stack (500 if
-  it doesn't fit); the rest `HttpStaticFiles` over the flash, then the
-  firmware. xHttpServer: 2 clients (`WEB_CLIENTS`), 1 KB requests, 4 KB
+  that) to `writeTagsJson()` into a 2 KB buffer on the client's stack
+  (`kTagsJsonBytes`; 500 if it doesn't fit: the page asks for all 32 tags at
+  once, about 1.1 KB, which the 1 KB buffer refused on the board, 2026-12-08,
+  so Live never updated); the rest `HttpStaticFiles` over the flash, then the
+  firmware. xHttpServer: 2 clients (`WEB_CLIENTS`, 1 in the board's build), 1 KB requests, 5 KB
   stacks, 3 s idle timeout; daemon 1.5 KB. Plain HTTP, read only (the page's
   Live mode never writes); no uploads (`HttpFileAdmin` needs WebAuth, which
   wants HTTPS).
@@ -1889,8 +1891,9 @@ The owner's plan's next step (2026-12-07), in `examples/b_l475e_iot01a_bringup`:
   flash, 79.0 KB RAM with LittleFS; 116 KB / 76.0 KB without; 69 KB / 60.3 KB
   with it off (all with a network set: without `wifi_secrets.h` the linker
   drops everything after the module step).
-- `BringupWeb_test` (iNetTransport, needs LITTLEFS_DIR and Python 3; 40
-  checks, 57 with the data log's below): web.cpp built as the firmware builds it (BRINGUP_LITTLEFS) on
+- `BringupWeb_test` (iNetTransport, needs LITTLEFS_DIR and Python 3; 59
+  checks with the data log's below; the page's own request, every tag of its
+  layout with a desktop browser's headers, included): web.cpp built as the firmware builds it (BRINGUP_LITTLEFS) on
   test/stub + stub_cmsis, the real generated page, LittleFS on `SimQspiChip`,
   `WebHmi` on SocketNetDevice asked by curl, `web_start()` with the chip
   refusing programs, and every tag the JSON reads found in bringup.cpp's table.

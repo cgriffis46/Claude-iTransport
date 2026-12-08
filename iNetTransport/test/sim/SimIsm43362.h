@@ -90,6 +90,10 @@ public:
 	// "[TCP TSK] Killed" and stops every socket's server (it stopped another
 	// socket's listen there); P6=0 with no client answers OK too.
 	bool stopsLikeBoard = false;
+	// As the board's module (2026-12-08): messages waiting for MR come at the
+	// start of a P? answer instead ("[SOMA]...[EOMA]\r\n\r\n0,..."), and are
+	// taken by it.
+	bool messagesInPeer = false;
 	int settingsExtra = 0;               // C?: this many more fields after ST's twelve (the real count isn't known)
 	bool shortEmpty = false;             // an empty answer as "\r\nOK\r\n> " (else "\r\n\r\nOK\r\n> ", as ST's R0 parse implies)
 	uint32_t dropLagMs = 1;
@@ -244,6 +248,7 @@ public:
 	bool listening(int s) const { return s >= 0 && s < 4 && _s[s].st == MSock::Server; }
 	bool idleSocket(int s) const { return _s[s].st == MSock::Idle; }
 	size_t pendingMessages() const { return _msgs.size(); }
+	void pushMessage(const std::string& m) { _msgs.push_back(m); }
 	std::string ssidSet() const { return _ssid; }
 	int securitySet() const { return _sec; }
 	int count(const std::string& prefix) const {
@@ -515,7 +520,13 @@ private:
 			char pb[16];
 			std::snprintf(line, sizeof line, "0,%s,%u,%s,%u,%d,0,1,0,0", c ? s.peer.format(pb) : "0.0.0.0", s.lport,
 			              _linked ? leaseIp.format(b) : "0.0.0.0", c ? s.peerPort : 0, s.st == MSock::Server || s.st == MSock::ServerConn);
-			answerIn(procMs, line);
+			std::string a;
+			if (messagesInPeer && !_msgs.empty()) {
+				for (auto& x : _msgs) a += "[SOMA]" + x + "[EOMA]";
+				a += "\r\n\r\n";
+				_msgs.clear();
+			}
+			answerIn(procMs, a + line);
 		} else if (k == "R1") { if (!num(v, n) || n == 0 || n > 1460) return error("len"); cfg(_sel).r1 = n; answerIn(procMs, "");
 		} else if (k == "R2") { if (!num(v, n)) return error("wait"); cfg(_sel).r2 = n; answerIn(procMs, "");
 		} else if (k == "S2") { if (!num(v, n)) return error("wait"); cfg(_sel).s2 = n; answerIn(procMs, "");

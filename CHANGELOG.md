@@ -11,6 +11,17 @@ pull request, newest first.
 
 #### Added
 
+- B-L475E-IOT01A bring-up: the ISM43362's reset reports kept on the QSPI
+  flash (`ResetLog`, `Core/Src/resetlog.cpp`): each report (its time, the
+  commands answered before the one that stuck, the reset line) is appended
+  to `/log/wifiNNNN.txt`, 32 KB a file, the newest two kept, so it outlives
+  the console's 32 lines and a restart. Written by the bring-up thread, not
+  the Wi-Fi thread; one waits at a time (more are dropped and counted).
+  Listed on `/logs` and `/api/logs` after the CSV files and downloadable;
+  the stats line names the file. `BringupWeb_test` 78 checks, 3 deliberate
+  breaks caught. 1 KB of SRAM1 (73.2 KB of 96 with the console). Not run
+  on the board.
+
 - B-L475E-IOT01A bring-up: each `[wifi] reset:` line is preceded by the
   last 8 commands answered (`[wifi]   before: <s.ms> <cmd> OK|ERROR|-
   <body>`; bodies for the socket commands only, as C?'s carries the

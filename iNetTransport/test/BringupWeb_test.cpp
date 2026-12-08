@@ -45,6 +45,7 @@
 #include "SimQspiNor.h"
 #include "xTagTable.h"
 #include "web.h"
+#include "resetlog.h"
 
 using namespace std::chrono;
 
@@ -227,6 +228,118 @@ static bool put(FlashRig& r, const std::string& path, const std::string& text) {
            iLogStore::Result::Ok;
 }
 
+// A store in front of the flash's that can answer Busy or Failed.
+class FlakyStore : public iLogStore {
+public:
+    explicit FlakyStore(iLogStore& s) : s_(s) {}
+    Result answer = Result::Ok;   // anything but Ok: appendLog() answers it, doing nothing
+    int appends = 0;
+    Result appendLog(const char* path, const char* prefix, const uint8_t* data, size_t len) override {
+        ++appends;
+        return answer != Result::Ok ? answer : s_.appendLog(path, prefix, data, len);
+    }
+    bool listDir(const char* dir, FileFn fn, void* ctx) override { return s_.listDir(dir, fn, ctx); }
+    Result removeLog(const char* path) override { return s_.removeLog(path); }
+    bool space(uint64_t& total, uint64_t& free) override { return s_.space(total, free); }
+
+private:
+    iLogStore& s_;
+};
+
+static void report(ResetLog& log, int i) {
+    log.begin();
+    char t[64];
+    std::snprintf(t, sizeof t, "report %d", i);
+    log.line(t);
+    log.line("  before: 865.079 P5=10 OK [TCP SVR] Waiting on conn");
+    log.line("reset: P? timed out at answer after 3000 ms (READY low, rose 0)");
+    log.line("");
+    log.end();
+}
+
+// The Wi-Fi module's reset reports (resetlog.h) in /log/wifiNNNN.txt.
+static void resetReports(FlashRig& r, const std::string& curl, const std::string& base) {
+    std::printf("the Wi-Fi module's reset reports\n");
+    FlakyStore store(r.files);
+    {
+        ResetLog log(&store, "/log", 600);
+        check(!log.poll() && store.appends == 0, "nothing waiting: nothing written");
+        report(log, 1);
+        report(log, 2);   // while the first waits
+        check(log.stats().dropped == 1, "a second report while one waits: dropped and counted");
+        check(log.poll() && log.stats().written == 1 && log.stats().fileNo == 1, "the first written to wifi0001.txt");
+        const std::string f = r.onFlash("/log/wifi0001.txt");
+        check(f.compare(0, 17, "ISM43362 resets: ") == 0 && has(f, "\r\nreport 1\r\n  before: 865.079 P5=10 OK") &&
+                  has(f, "reset: P? timed out at answer after 3000 ms (READY low, rose 0)\r\n\r\n") &&
+                  !has(f, "report 2"),
+              "a header line, then the report, CRLF, a blank line after it");
+        store.answer = iLogStore::Result::Busy;
+        report(log, 3);
+        check(!log.poll() && !log.poll() && log.stats().written == 1, "Busy (a download): kept and tried again");
+        store.answer = iLogStore::Result::Ok;
+        check(log.poll() && has(r.onFlash("/log/wifi0001.txt"), "report 3"), "written once the file is free");
+        store.answer = iLogStore::Result::Failed;
+        report(log, 4);
+        check(!log.poll() && log.stats().failures == 1 && log.stats().dropped == 2, "Failed: dropped and counted");
+        store.answer = iLogStore::Result::Ok;
+        check(!log.poll(), "and not tried again");
+    }
+    {
+        ResetLog log(&store, "/log", 600);   // a restart: wifi0001.txt taken up again
+        report(log, 5);
+        check(log.poll() && log.stats().fileNo == 1 && has(r.onFlash("/log/wifi0001.txt"), "report 5") &&
+                  has(r.onFlash("/log/wifi0001.txt"), "report 1"),
+              "after a restart: appended to the newest file");
+        for (int i = 6; i < 30; ++i) {
+            report(log, i);
+            log.poll();
+        }
+        check(log.stats().fileNo >= 4, "full files: the next started");
+        bool two = true;
+        for (uint32_t n = 1; n <= log.stats().fileNo; ++n) {
+            char p[32];
+            std::snprintf(p, sizeof p, "/log/wifi%04u.txt", n);
+            const bool there = r.onFlash(p) != "(none)";
+            if (there != (n + 1 >= log.stats().fileNo)) two = false;
+            if (there && r.onFlash(p).size() > 600) two = false;
+        }
+        check(two, "the newest two kept, none past its size");
+        const std::string last = r.onFlash((std::string("/log/") + [&] {
+                                               char n[ResetLog::kNameBytes];
+                                               log.fileName(n);
+                                               return std::string(n);
+                                           }()).c_str());
+        check(has(last, "report 29"), "the last report in the file in use");
+    }
+    {
+        // A restart onto a file with no room left: its size is read from the
+        // folder, so the report goes to the next file, not past the limit.
+        check(put(r, "/log/wifi0050.txt", std::string(580, 'x')), "a nearly full wifi0050.txt");
+        ResetLog log(&store, "/log", 600);
+        report(log, 30);
+        check(log.poll() && log.stats().fileNo == 51 && r.onFlash("/log/wifi0050.txt").size() == 580 &&
+                  has(r.onFlash("/log/wifi0051.txt"), "report 30"),
+              "after a restart onto a full file: the next one started");
+    }
+    {
+        ResetLog none(nullptr);
+        report(none, 1);
+        check(!none.poll() && none.stats().dropped == 0 && none.stats().written == 0, "no store: nothing, nothing counted");
+    }
+    check(ResetLog::isName("wifi0001.txt") && !ResetLog::isName("wifi0000.txt") && !ResetLog::isName("wifi001.txt") &&
+              !ResetLog::isName("wifi0001.csv") && !ResetLog::isName("wifiabcd.txt"),
+          "isName()");
+    const std::string out = run(curl + base + "/api/logs");
+    check(has(out, "\"name\":\"wifi00") && out.find("b00012.csv") < out.find("wifi00"),
+          "/api/logs lists them after the CSV files");
+    const std::string pg = run(curl + base + "/logs");
+    check(has(pg, "Wi-Fi resets ") && has(pg, "<a href=\"/log/wifi00"), "/logs: each a link");
+    const size_t at = out.find("wifi00");
+    const std::string name = at == std::string::npos ? "" : out.substr(at, 12);
+    check(!name.empty() && run(curl + base + "/log/" + name) == r.onFlash(("/log/" + name).c_str()),
+          "downloaded as it is on the flash");
+}
+
 static void logs(FlashRig& r, xNetInterface& eth, idisplay::iTagSource& tags) {
     std::printf("the data log's files\n");
     WebConfig wc;
@@ -314,6 +427,8 @@ static void logs(FlashRig& r, xNetInterface& eth, idisplay::iTagSource& tags) {
     check(run(curl + base + "/log/b00012.csv") == "utc,boot,uptime_s,t_c,rh_pct\r\n,12,60,21.50,40.3\r\n",
           "this start's undated file: header and record");
     check(has(run(curl + base + "/api/logs"), "{\"name\":\"b00012.csv\",\"size\":"), "and listed");
+
+    resetReports(r, curl, base);
 
     web.stop();
     daemon.join();

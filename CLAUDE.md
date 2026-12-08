@@ -2062,7 +2062,8 @@ safeTransport isn't run against it):
   browser. The module's scan answers turned out to be `[SOMA]#001,...[EOMA]`,
   each MR answer after the first starting with a line feed and "\r\n" before
   its network, one answer of only that before OK (firmware not logged yet);
-  the driver reads every line of an answer now (not yet seen on the board).
+  the driver reads every line of an answer now: `wifi scan` on the board then
+  listed 13 named networks, strongest first, with RSSI, channel and security.
 - SRAM2 for the rest (2026-12-08, the owner's choice of two of the ways
   offered to free SRAM1; removing PLCTransport wasn't one, since the bring-up
   never used it):

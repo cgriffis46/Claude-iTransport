@@ -16,7 +16,7 @@ pull request, newest first.
   only up to the first "\r\n": still "no networks found" on the board (the
   owner's log, 2026-12-08, with [#95](https://github.com/cgriffis46/Claude-iTransport/pull/95)'s build). Every line of an answer is now
   read. `SimIsm43362::somaScan` answers that way; `testScanSoma` fails without
-  the fix.
+  the fix. On the board afterwards `wifi scan` listed 13 named networks.
 - `eswifi::Ism43362`'s scan on the real module ([#95](https://github.com/cgriffis46/Claude-iTransport/pull/95)): the B-L475E-IOT01A's ISM43362
   (the owner's log, 2026-12-08) wraps each network's line as
   `[SOMA]#001,...,2.4GHz,1[EOMA]` and answers a lone line feed to every other

@@ -445,7 +445,8 @@ address shown was DNS1's (1.1.1.1), read from the wrong field of `C?`'s answer;
 fixed in the driver, and then shown right (192.168.4.156). The scan's lines
 come as `[SOMA]#001,...[EOMA]`, each answer after the first starting with a
 line feed and "\r\n" before its network, which the driver skipped; it now
-reads every line of an answer (not yet seen on the board). The web HMI page was served
+reads every line of an answer: `wifi scan` then listed 13 networks on the
+board, strongest first. The web HMI page was served
 and shown in a browser. Four module resets and four
 timeouts in the first ten minutes aren't explained yet.
 

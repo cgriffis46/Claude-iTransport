@@ -10,6 +10,15 @@ pull request, newest first.
 ### 2026-12-08
 
 #### Added
+- `eswifi::Param::answerTap` (`Ism43362`): every answer from the module, with
+  its command, body, result and whether it belongs to a scan, for a debug log
+  (`Ism43362_test`'s new `testAnswerTap`). The B-L475E-IOT01A bring-up logs
+  each ERROR with its command and each line of a scan's answers: on the board's
+  first run (the owner's, 2026-12-08) the scan found no networks and about one
+  command in twenty was answered ERROR, neither explained yet. With the console
+  the stats lines now come every minute instead of every 10 s
+  (`STATS_PERIOD_MS`): ten lines every 10 s had pushed everything else out of
+  the console's 32-line `log` within half a minute.
 - The B-L475E-IOT01A bring-up as an STM32CubeIDE project ([#92](https://github.com/cgriffis46/Claude-iTransport/pull/92)): `.project`,
   `.cproject` and `.settings/` in `iNetTransport/examples/b_l475e_iot01a_bringup`
   (a CubeIDE CMake project, the L432 bring-up's files with this project's

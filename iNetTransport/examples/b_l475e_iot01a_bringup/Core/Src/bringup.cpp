@@ -185,6 +185,60 @@ void whyNotReady() {
 	}
 }
 
+// The module's answers that say something went wrong or what a scan found, in
+// the log as text: every ERROR with its command, and each line of a scan's
+// answers (at most kTapLines a scan). Non-printable bytes as \xNN.
+const int kTapLines = 24;
+int g_tapScanLines = 0;
+bool g_tapInScan = false;
+
+void tapText(const char* tag, const char* cmd, unsigned cmdLen, const char* p, unsigned n) {
+	char line[84];
+	unsigned k = 0;
+	for (unsigned i = 0; i < n && k + 4 < sizeof line; ++i) {
+		const unsigned char c = static_cast<unsigned char>(p[i]);
+		if (c >= 0x20 && c < 0x7F) {
+			line[k++] = static_cast<char>(c);
+		} else {
+			static const char hex[] = "0123456789ABCDEF";
+			line[k++] = '\\';
+			line[k++] = 'x';
+			line[k++] = hex[c >> 4];
+			line[k++] = hex[c & 15];
+		}
+	}
+	line[k] = 0;
+	log_printf("[wifi] %s %.*s: %s%s", tag, static_cast<int>(cmdLen), cmd, line, k + 4 >= sizeof line ? "..." : "");
+}
+
+void wifiAnswerTap(void*, const eswifi::Answer& a) {
+	if (a.scan) {
+		if (!g_tapInScan) { g_tapInScan = true; g_tapScanLines = 0; }
+		const char* tag = a.result == 0 ? "scan OK" : a.result == 1 ? "scan ERROR" : "scan";
+		const char* p = a.body;
+		const char* end = a.body + a.bodyLen;
+		bool any = false;
+		while (p < end && g_tapScanLines < kTapLines) {
+			const char* nl = p;
+			while (nl < end && !(nl[0] == '\r' && nl + 1 < end && nl[1] == '\n')) ++nl;
+			const bool prompt = nl - p == 2 && p[0] == '>' && p[1] == ' ';   // the "> " that ends an answer
+			if (nl > p && !prompt) {
+				tapText(tag, a.cmd, a.cmdLen, p, static_cast<unsigned>(nl - p));
+				++g_tapScanLines;
+				any = true;
+			}
+			p = nl + 2;
+		}
+		if (!any && g_tapScanLines < kTapLines) {
+			tapText(tag, a.cmd, a.cmdLen, "", 0);
+			++g_tapScanLines;
+		}
+		if (a.result != 2) g_tapInScan = false;   // OK or ERROR ends a scan
+		return;
+	}
+	if (a.result == 1) tapText("ERROR", a.cmd, a.cmdLen, a.body, a.bodyLen);
+}
+
 void wifiStart() {
 	static const Stm32EsWifiPins pins = {
 		WIFI_CS_GPIO_Port, WIFI_CS_Pin,
@@ -194,7 +248,9 @@ void wifiStart() {
 		WIFI_WAKE_HIGH != 0,
 	};
 	RAM2_BSS static Stm32EsWifiSpiBus bus(&hspi3, pins);
-	RAM2_BSS static eswifi::Ism43362 chip(eswifi::Param(), bus);
+	eswifi::Param param;
+	param.answerTap = wifiAnswerTap;     // errors and scan answers in the log
+	RAM2_BSS static eswifi::Ism43362 chip(param, bus);
 	xNetInterface::Config cfg;
 	cfg.maxSockets = eswifi::kSockets;   // the echo clients and one spare
 	cfg.rxBufBytes = 1460;               // one R0's worth

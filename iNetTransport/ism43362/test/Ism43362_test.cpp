@@ -545,6 +545,55 @@ static void scanWorld(SimIsm43362& sim) {
 	sim.aps = {home, cafe, odd, hid, old};
 }
 
+struct TapLog {
+	std::vector<std::string> cmds, bodies;
+	std::vector<int> results;
+	std::vector<bool> scans;
+	static void tap(void* ctx, const Answer& a) {
+		auto* t = static_cast<TapLog*>(ctx);
+		t->cmds.emplace_back(a.cmd, a.cmdLen);
+		t->bodies.emplace_back(a.body, a.bodyLen);
+		t->results.push_back(a.result);
+		t->scans.push_back(a.scan);
+	}
+	int find(const std::string& cmd) const {
+		for (size_t i = 0; i < cmds.size(); ++i) if (cmds[i] == cmd) return static_cast<int>(i);
+		return -1;
+	}
+};
+
+static void testAnswerTap() {
+	std::printf("answer tap\n");
+	TapLog t;
+	Param p;
+	p.answerTap = TapLog::tap;
+	p.answerCtx = &t;
+	Rig r(p);
+	scanWorld(r.sim);
+	check(r.start(), "Ready");
+	const int i = t.find("I?");
+	check(i >= 0 && t.results[i] == 0 && t.bodies[i].find(r.sim.firmware) != std::string::npos && !t.scans[i],
+	      "I?: OK, its body (the firmware) given, not a scan");
+	check(t.find("") >= 0, "the prompt after the reset: no command");
+	WifiNetwork out[8];
+	const size_t before = t.cmds.size();
+	r.chip->scan(out, 8);
+	check(r.runUntil(10000, [&] { return r.host.scannedCount > 0; }) && r.host.scanResult == 4, "scanned 4");
+	int scanAnswers = 0, withLine = 0;
+	for (size_t k = before; k < t.cmds.size(); ++k) {
+		if (!t.scans[k]) continue;
+		++scanAnswers;
+		if (t.bodies[k].compare(0, 3, "#00") == 0) ++withLine;
+	}
+	if (scanAnswers != 6 || withLine != 5) std::printf("    %d answers, %d with a line\n", scanAnswers, withLine);
+	check(scanAnswers == 6 && withLine == 5, "F0=2 and every MR of the scan marked, each network's line given");
+	r.sim.scanError = true;
+	r.chip->scan(out, 8);
+	check(r.runUntil(10000, [&] { return r.host.scannedCount > 1; }) && r.host.scanResult == -1, "an ERROR'd scan");
+	check(t.results.back() == 1 && t.scans.back() && t.cmds.back() == "F0=2", "its ERROR given, with the command");
+	check(r.clean(), "no misuse");
+}
+
 static void testScan() {
 	std::printf("scan\n");
 	for (int mode = 0; mode < 2; ++mode) {
@@ -701,6 +750,7 @@ int main() {
 	testLinkLoss();
 	testDns();
 	testScan();
+	testAnswerTap();
 	testClient(true, false);
 	testClient(false, false);
 	testClient(true, true);

@@ -10,6 +10,16 @@ pull request, newest first.
 ### 2026-12-08
 
 #### Fixed
+- `xHttpServer` ([#98](https://github.com/cgriffis46/Claude-iTransport/pull/98)): the daemon spun when the interface ended its listen. On the
+  B-L475E-IOT01A, `f` (forget) in `wifi setup` left the network, the ISM43362
+  driver failed every socket, and `accept(500)` then returned false at once
+  for ever: the web daemon (Normal) took the CPU from the console and the
+  Wi-Fi set-up thread (BelowNormal) and the console froze mid-screen (the
+  owner's report). An ended listen now goes back to listening after 200 ms
+  (`Stats::listenEnded` counts them); `xClient::closed()` is new.
+  `SimW5500::endListen()` ends a listen as the chip; `xHttp_test`'s new case
+  measures the daemon's CPU time (about 3 s in 3 s before the fix, 0 ms
+  after) and fails 6 checks without it. Not yet run on the board.
 - `eswifi::Ism43362`'s scan, again ([#96](https://github.com/cgriffis46/Claude-iTransport/pull/96)): the line feed the module sends with each
   network isn't an answer of its own but comes first in the next network's
   answer (a line feed, "\r\n", then `[SOMA]...[EOMA]`), and the driver read

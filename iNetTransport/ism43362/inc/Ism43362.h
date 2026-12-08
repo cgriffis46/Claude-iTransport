@@ -67,6 +67,19 @@ const uint16_t kTxChunk = 1200;      // most bytes an S3 sends (ST's ES_WIFI_PAY
 const uint16_t kRxBuf   = 1536;      // an answer: R0's data and its framing fit
 const uint16_t kTxBuf   = 1216;      // "S3=nnnn\r" + kTxChunk, padded
 
+// One answer from the module, for a debug log (Param::answerTap): the command
+// as sent up to its '\r' (S3's data left out), the answer's body (between the
+// leading "\r\n" and OK's ending; R0's data is binary), how it was classed,
+// and whether it belongs to a scan (F0, F0=2 and its MRs).
+struct Answer {
+	const char* cmd;
+	uint16_t    cmdLen;
+	const char* body;
+	uint16_t    bodyLen;
+	uint8_t     result;              // 0 OK, 1 ERROR, 2 neither
+	bool        scan;
+};
+
 struct Param {
 	uint8_t  security = 4;           // C3 with a passphrase: 4 WPA/WPA2 (ST's ES_WIFI_SEC_WPA_WPA2); 0 without
 	uint32_t cmdTimeoutMs = 2000;    // an answer to an ordinary command
@@ -88,6 +101,10 @@ struct Param {
 	uint32_t scanTimeoutMs = 10000;  // F0 / F0=2: the module scans before it answers
 	uint8_t  scanMode = 0;           // 0 by the firmware (ST's), 1 one F0, 2 F0=2 and MR
 	bool     readyIrq = true;        // the bus wakes the driver (esSetWake); false: poll() asks for 1 ms
+	// Called from poll() with every answer, before the driver acts on it; must
+	// not call the driver. nullptr: none.
+	void   (*answerTap)(void* ctx, const Answer& a) = nullptr;
+	void*    answerCtx = nullptr;
 };
 
 struct Stats {

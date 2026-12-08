@@ -78,6 +78,13 @@ static void wipe(char* p, size_t n) {
     for (size_t i = 0; i < n; ++i) v[i] = 0;
 }
 
+// Driver thread. A link that comes up is the access point only if the
+// device says so, set before the base class wakes waiters on the link.
+void xWifi::deviceEvent(DeviceEvent ev) {
+    if (ev == DeviceEvent::LinkUp) ap_ = wifi_.accessPoint();
+    xNetInterface::deviceEvent(ev);
+}
+
 // Driver thread. The device copies the strings before returning.
 void xWifi::handleOther(const Msg& m) {
     switch (m.op) {

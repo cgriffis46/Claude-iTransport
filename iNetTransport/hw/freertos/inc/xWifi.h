@@ -50,11 +50,14 @@ public:
 
     // The link (or the one being set up) is the device's access point:
     // set when the driver takes startAccessPoint(), cleared by join() and
-    // leave().
+    // leave(), and at each LinkUp set to what the device says (a device
+    // asked for its access point can come up as a station instead: the
+    // ISM43362's own setup page, A0, joins the network picked there).
     bool accessPoint() const { return ap_; }
 
 protected:
     void handleOther(const Msg& m) override;
+    void deviceEvent(DeviceEvent ev) override;   // driver thread
 
 private:
     static constexpr EventBits_t kIfScanned = 1u << 8;   // a scan() answer is in

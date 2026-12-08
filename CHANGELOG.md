@@ -41,6 +41,13 @@ pull request, newest first.
 
 #### Fixed
 
+- `xWifi::accessPoint()` follows the device at each LinkUp: it stayed true
+  after the ISM43362's own setup page (`A0`) joined a network, so the
+  B-L475E-IOT01A bring-up said "access point up" at the station's address
+  (the owner's log, 2026-12-08). `xNet_test` checks a device that comes up
+  as a station when asked for its access point (the check fails without the
+  fix). Not run on the board.
+
 - ISM43362 access point: started on a freshly reset module when the module
   has joined a network or run a socket since its last reset (before: `CD`,
   then the access point). On the B-L475E-IOT01A, after `CD` from a network

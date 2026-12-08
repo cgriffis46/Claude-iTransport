@@ -11,6 +11,15 @@ pull request, newest first.
 
 #### Added
 
+- `iNetTransport/examples/b_l475e_iot01a_st_trace`: ST's own WiFi_HTTP_Server
+  for the B-L475E-IOT01A, built from the STM32CubeL4 package unchanged, with
+  every ISM43362 command and answer traced on USART1 (time, how long the
+  answer took, its bytes) through `-Wl,--wrap` on es_wifi_io.c's
+  `SPI_WIFI_SendData`/`ReceiveData`, `__io_putchar` and `WIFI_Connect` (the
+  network from the bring-up's `wifi_secrets.h`; C2's passphrase and C?'s
+  answer never written). The reference to compare `eswifi::Ism43362` with on
+  the same module. Built here (36 KB of flash, the 8 KB ring in SRAM2, no
+  warnings in `trace.c`); not run on the board.
 - B-L475E-IOT01A bring-up: the ISM43362's reset reports kept on the QSPI
   flash (`ResetLog`, `Core/Src/resetlog.cpp`): each report (its time, the
   commands answered before the one that stuck, the reset line) is appended

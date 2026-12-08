@@ -1718,6 +1718,14 @@ then a bring-up firmware (written, not run on the board yet: below).
   callback may start the next transfer, as ST's SPI_CloseRxTx_ISR sets the
   state READY first) and a wire that carries the words to `SimIsm43362`,
   with `eswifi::Ism43362` on top.
+- `examples/b_l475e_iot01a_st_trace` (`README.md`): ST's WiFi_HTTP_Server
+  from the STM32CubeL4 package, unchanged, with `trace.c` linked in by
+  `--wrap` (SPI_WIFI_SendData/ReceiveData, __io_putchar, WIFI_Connect): every
+  command and answer on USART1 with times, from an 8 KB ring in SRAM2 (ST's
+  script leaves ~0.9 KB of SRAM1) emptied by USART1's TXE interrupt. ST's
+  server loop is WaitServerConnection (MR, P?, 100 ms) then P5=10, one
+  connection at a time. The owner runs it to give a log of ST's own code on
+  the module. Built, not run.
 - `examples/b_l475e_iot01a_bringup` (CMake, FreeRTOS + CMSIS-RTOS2,
   `README.md`): 80 MHz MSI+PLL trimmed by the LSE, HAL tick on TIM6, log on
   USART1 (PB6/PB7, the ST-LINK VCP), SPI3 at /8 (10 MHz, ST's; Zephyr uses

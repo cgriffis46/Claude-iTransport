@@ -11,6 +11,22 @@ pull request, newest first.
 
 #### Added
 
+- `eswifi::Ism43362`: after a lost link without a module reset (a CS that
+  reads 0, C0's "Already connected!" and CD), or after a server start the
+  module refuses, the next socket set-up sends one `P5=0` first, for a
+  server the module may have kept and the driver forgot. On the board
+  (2026-12-08), after a rejoin with no reset, the web server took no more
+  connections while Wi-Fi errors rose about 280 a minute, about one every
+  200 ms (xHttpServer's re-listen). That a kept server causes it is a guess:
+  the repeated line wasn't in the log. Since `P5=0` stopped every socket's
+  server on the board, the other server sockets are failed with it and
+  listen again. `Stats::cleanups` counts them. `SimIsm43362::leavesServers`
+  (made up: CD and a lost network leave a server that takes nothing) and
+  `plantServer()`. `Ism43362_test` 429 checks, 5 deliberate breaks caught.
+- B-L475E-IOT01A bring-up: the Wi-Fi answer log's repeat count names the
+  line, as `[wifi] (N more) <line>`, since the first copy scrolls out of the
+  console's 32-line log. The stats line shows `cleanups`.
+
 - `eswifi::Param::faultTap`: each time a command fails and the ISM43362 is
   reset, the command (C2's passphrase cut off), the step it stuck at (READY
   before writing, writing, the answer, reading it), whether it timed out and

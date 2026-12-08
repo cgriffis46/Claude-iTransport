@@ -106,6 +106,10 @@ public:
 	int serverStartsSeen = 0;            // P5=1/P5=11 answered OK since the reset
 	int releases = 0;                    // P5=10 answered OK
 	int csZero = 0;                      // this many CS answers "0" while still joined (a misread)
+	// Made up (what the board's module does isn't known): CD and a lost
+	// network leave a server's socket taken, a server that takes nothing.
+	// P5=11 on it is refused until P5=0 clears it.
+	bool leavesServers = false;
 	int settingsExtra = 0;               // C?: this many more fields after ST's twelve (the real count isn't known)
 	bool shortEmpty = false;             // an empty answer as "\r\nOK\r\n> " (else "\r\n\r\nOK\r\n> ", as ST's R0 parse implies)
 	uint32_t dropLagMs = 1;
@@ -264,7 +268,10 @@ public:
 	}
 	// The access point goes (or the module loses it): not joined, every
 	// connection gone.
-	void dropLink() { _linked = false; clearSockets(); }
+	void dropLink() { _linked = false; dropSocketsKeepServers(); }
+	// A server the driver doesn't know of on socket s (one it lost track of):
+	// it takes nothing, and P5=11 on s is refused until P5=0.
+	void plantServer(int s, uint16_t port) { _s[s] = MSock(); _s[s].st = MSock::Server; _s[s].lport = port; _s[s].dead = true; }
 
 	bool linked() const { return _linked; }
 	bool connected(int s) const { return s >= 0 && s < 4 && (_s[s].st == MSock::Client || _s[s].st == MSock::ServerConn); }
@@ -324,6 +331,19 @@ private:
 		serverStartsSeen = 0;
 	}
 	void clearSockets() { for (auto& s : _s) s = MSock(); }
+	void dropSocketsKeepServers() {
+		for (auto& s : _s) {
+			if (leavesServers && (s.st == MSock::Server || s.st == MSock::ServerConn)) {
+				const uint16_t lport = s.lport;
+				s = MSock();
+				s.st = MSock::Server;
+				s.lport = lport;
+				s.dead = true;
+			} else {
+				s = MSock();
+			}
+		}
+	}
 
 	// The answer, later.
 	void answerIn(uint32_t ms, const std::string& bodyIn, bool ok = true) {
@@ -494,7 +514,7 @@ private:
 			if (csZero > 0) { --csZero; answerIn(procMs, "0"); return; }   // says not joined, though it is
 			answerIn(procMs, _linked ? "1" : "0");
 		} else if (k == "CR") { std::snprintf(line, sizeof line, "%d", rssiDbm); answerIn(procMs, line);
-		} else if (k == "CD") { _linked = false; clearSockets(); answerIn(procMs, "");
+		} else if (k == "CD") { _linked = false; dropSocketsKeepServers(); answerIn(procMs, "");
 		} else if (k == "D0") {
 			if (!_linked) return error("not joined");
 			auto it = dnsTable.find(v);

@@ -129,6 +129,7 @@ struct Param {
 struct Stats {
 	uint32_t commands, errors, timeouts, restarts, joins, linkLosses, rxBytes, txBytes;
 	uint32_t relistens;   // a listen started again: the module took a connection that was gone before P? saw it
+	uint32_t cleanups;    // P5=0 sent ahead of a set-up for a server the module may have kept
 };
 
 enum class State : uint8_t {
@@ -196,6 +197,7 @@ private:
 		bool      acceptSeen = false;    // the module said "Accepted" for this socket's port; P? to show the peer
 		bool      kept = false;          // Closed here, but the module's server listens on (P5=10)
 		uint16_t  keptPort = 0;          // on this port
+		bool      leftoverClient = false; // a client the module may still run (link lost, no reset): P6=0 first
 	};
 
 	// The command engine.
@@ -209,6 +211,8 @@ private:
 	uint32_t runCommand(uint32_t nowMs);
 	Res classify();
 	void finish(Res r, uint32_t nowMs);
+	void cleanedUp(uint8_t s);
+	void clearLeftovers();
 	uint32_t fault(uint32_t nowMs, bool timeout);
 
 	uint32_t idle(uint32_t nowMs);
@@ -313,10 +317,16 @@ private:
 	const char* _msg = nullptr;   // "[SOMA]...[EOMA]" messages the module put ahead of an answer (not MR's or a scan's)
 	uint16_t _msgLen = 0;
 	bool _staleJoin = false;      // C0 said "Already connected!": leave (CD) first, then join
+	// The module may still run a server the driver no longer knows of (the
+	// link was lost without a reset, or a server start was refused): the next
+	// set-up sends P5=0 first. On the board P5=0 stopped every socket's
+	// server, so the other servers are failed with it and listen again.
+	bool _leftoverServer = false;
+	int8_t _cleanupSock = -1;     // the socket whose set-up sent that P5=0
 	void stripMessages();
 
 	std::atomic<uint32_t> _stCommands{0}, _stErrors{0}, _stTimeouts{0}, _stRestarts{0},
-		_stJoins{0}, _stLinkLosses{0}, _stRx{0}, _stTx{0}, _stRelistens{0};
+		_stJoins{0}, _stLinkLosses{0}, _stRx{0}, _stTx{0}, _stRelistens{0}, _stCleanups{0};
 };
 
 } // namespace eswifi

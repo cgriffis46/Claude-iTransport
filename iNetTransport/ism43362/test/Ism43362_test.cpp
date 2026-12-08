@@ -647,6 +647,85 @@ static void testMessagesAheadOfLink() {
 	check(r.clean(), "no misuse, no spinning");
 }
 
+// The board (2026-12-08): after a rejoin without a reset, about five errors a
+// second and no web connections. If the module kept the old server's socket
+// (the simulator's leavesServers, a guess), each listen's P5=11 is refused;
+// the next set-up must clear it with P5=0 first.
+static void testServerAfterRejoin() {
+	std::printf("a listen after a rejoin the module kept a server through\n");
+	Rig r;
+	r.sim.stopsLikeBoard = true;
+	r.sim.messagesAhead = true;
+	r.sim.leavesServers = true;
+	check(r.up(), "LinkUp");
+	check(r.chip->listen(0, 80), "listen()");
+	check(r.runUntil(500, [&] { return r.host.has(0, SocketEvent::Listening); }), "Listening");
+	r.sim.csZero = 1;   // a CS misread: C0 "Already connected!", CD, C0
+	check(r.runUntil(8000, [&] { return r.host.has(0, SocketEvent::Failed); }), "the listen Failed with the link");
+	check(r.runUntil(15000, [&] { return r.host.countDev(DeviceEvent::LinkUp) == 2; }), "LinkUp again");
+	// xHttpServer listens again every 200 ms until it takes.
+	int tries = 0;
+	for (; tries < 20 && r.host.count(0, SocketEvent::Listening) < 2; ++tries) {
+		r.chip->listen(0, 80);
+		r.runUntil(200, [&] { return r.host.count(0, SocketEvent::Listening) == 2; });
+	}
+	check(r.host.count(0, SocketEvent::Listening) == 2, "listening again");
+	check(tries <= 2, "within one refused start");
+	check(r.chip->stats().cleanups == 1 && r.sim.count("P5=0") == 1, "one P5=0 cleared the old server");
+	check(r.sim.remoteConnect(80, IpAddress(192, 168, 1, 216), 50001) == 0, "a browser connects");
+	check(r.runUntil(2000, [&] { return r.host.has(0, SocketEvent::Connected); }), "Connected");
+	r.run(3000);
+	check(r.sim.count("P5=0") == 1, "no more P5=0 after it");
+	check(r.clean(), "no misuse, no spinning");
+}
+
+// Without the rejoin: a P5=0 for a leftover stops every server, so another
+// socket's listen is failed and listens again.
+static void testCleanupFailsOtherServers() {
+	std::printf("the leftover P5=0 fails the other servers\n");
+	Rig r;
+	r.sim.stopsLikeBoard = true;
+	r.sim.messagesAhead = true;
+	r.sim.leavesServers = true;
+	check(r.up(), "LinkUp");
+	check(r.chip->listen(0, 80), "listen() 80");
+	check(r.chip->listen(1, 7), "listen() 7");
+	check(r.runUntil(1000, [&] { return r.host.has(0, SocketEvent::Listening) && r.host.has(1, SocketEvent::Listening); }), "both listening");
+	r.sim.csZero = 1;
+	check(r.runUntil(30000, [&] { return r.host.countDev(DeviceEvent::LinkUp) == 2; }), "LinkUp again");
+	check(r.host.has(0, SocketEvent::Failed) && r.host.has(1, SocketEvent::Failed), "both Failed with the link");
+
+	r.chip->listen(0, 80);
+	check(r.runUntil(1000, [&] { return r.host.count(0, SocketEvent::Listening) == 2; }), "80 listening again after P5=0");
+	r.chip->listen(1, 7);
+	check(r.runUntil(1000, [&] { return r.host.count(1, SocketEvent::Listening) == 2; }), "7 listening again, no P5=0");
+	check(r.sim.count("P5=0") == 1 && r.chip->stats().cleanups == 1, "one P5=0");
+	check(r.sim.remoteConnect(7, IpAddress(192, 168, 1, 216), 50002) == 1 &&
+	      r.runUntil(2000, [&] { return r.host.has(1, SocketEvent::Connected); }), "7 takes a client");
+	check(r.sim.remoteConnect(80, IpAddress(192, 168, 1, 216), 50003) == 0 &&
+	      r.runUntil(2000, [&] { return r.host.has(0, SocketEvent::Connected); }), "80 takes a client");
+	r.chip->close(0);
+	r.chip->close(1);
+	check(r.runUntil(1000, [&] { return r.host.has(0, SocketEvent::Closed) && r.host.has(1, SocketEvent::Closed); }), "both closed");
+	r.chip->listen(0, 80);
+	check(r.runUntil(1000, [&] { return r.host.count(0, SocketEvent::Listening) == 3; }), "80 listening (kept)");
+	// A refused start on socket 2, with 80 listening: the retry's P5=0 stops
+	// 80's server too, so it is Failed and must listen again.
+	r.sim.plantServer(2, 81);
+	r.chip->listen(2, 81);
+	check(r.runUntil(1000, [&] { return r.host.has(2, SocketEvent::Failed); }), "81 refused");
+	const int f0 = r.host.count(0, SocketEvent::Failed);
+	r.chip->listen(2, 81);
+	check(r.runUntil(1000, [&] { return r.host.has(2, SocketEvent::Listening); }), "81 listening after P5=0");
+	check(r.sim.count("P5=0") == 2 && r.chip->stats().cleanups == 2, "a second P5=0");
+	check(r.host.count(0, SocketEvent::Failed) == f0 + 1, "80 Failed by it");
+	r.chip->listen(0, 80);
+	check(r.runUntil(1000, [&] { return r.host.count(0, SocketEvent::Listening) == 4; }), "80 listening again");
+	check(r.sim.remoteConnect(80, IpAddress(192, 168, 1, 216), 50004) == 0 &&
+	      r.runUntil(2000, [&] { return r.host.count(0, SocketEvent::Connected) == 2; }), "80 takes a client again");
+	check(r.clean(), "no misuse, no spinning");
+}
+
 static void testBackpressure() {
 	std::printf("receive back-pressure\n");
 	Rig r;
@@ -1058,6 +1137,8 @@ int main() {
 	testServerKeptByClients();
 	testServerManyClients();
 	testServerRestartsLeak();
+	testServerAfterRejoin();
+	testCleanupFailsOtherServers();
 	testPeerAfterMessages();
 	testServerGoneUnseen();
 	testMessagesAheadOfLink();

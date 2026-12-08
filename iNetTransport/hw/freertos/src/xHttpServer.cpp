@@ -39,6 +39,7 @@ bool xHttpServer::begin() {
 xHttpServer::Stats xHttpServer::stats() const {
     Stats s;
     s.accepted = stAccepted_.load();
+    s.listenEnded = stListenEnded_.load();
     s.requests = stRequests_.load();
     s.errors = stErrors_.load();
     s.timeouts = stTimeouts_.load();
@@ -71,9 +72,19 @@ void xHttpServer::run() {
         bool handed = false;
         if (c != nullptr && net_.waitAddress(500)) {
             if (c->sock.listen(cfg_.port, 1000)) {
-                while (!stopping_ && !c->sock.accept(500)) {
+                // accept() returns at once, false, once the listen has
+                // ended (the interface closed every socket: a lost link,
+                // a module reset, leave()): listen again then, after a
+                // pause, never spinning here (the threads below this one
+                // would never run).
+                bool accepted = false;
+                while (!stopping_ && !(accepted = c->sock.accept(500)) && !c->sock.closed()) {
                 }
-                if (!stopping_) {
+                if (!accepted && !stopping_) {
+                    stListenEnded_.fetch_add(1);
+                    vTaskDelay(xNetInterface::toTicks(200));
+                }
+                if (accepted && !stopping_) {
                     stAccepted_.fetch_add(1);
                     c->busy = true;
                     active_.fetch_add(1);

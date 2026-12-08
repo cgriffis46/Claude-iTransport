@@ -17,6 +17,8 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <pthread.h>
+#include <time.h>
 #include <vector>
 #include "xEthernet.h"
 #include "xHttpServer.h"
@@ -33,6 +35,14 @@ static void check(bool ok, const char* what) {
 
 static long msSince(steady_clock::time_point t0) {
     return static_cast<long>(duration_cast<milliseconds>(steady_clock::now() - t0).count());
+}
+// CPU time a thread has used, in ms.
+static long cpuMs(std::thread& t) {
+    clockid_t id;
+    if (pthread_getcpuclockid(t.native_handle(), &id) != 0) return -1;
+    timespec ts{};
+    clock_gettime(id, &ts);
+    return static_cast<long>(ts.tv_sec * 1000 + ts.tv_nsec / 1000000);
 }
 static void sleepMs(int ms) { std::this_thread::sleep_for(milliseconds(ms)); }
 
@@ -330,6 +340,35 @@ int main() {
               "after closing both connections");
         check(eventually([&] { return simrtos::tasksRunning() == running; }), "and both threads have ended");
         check(r.listening() < 0, "nothing listens");
+    }
+
+    std::printf("the interface ends the listen (a lost link)\n");
+    {
+        Rig r;
+        r.start();
+        int s = -1;
+        check(eventually([&] { return (s = r.listening()) >= 0; }), "listening");
+        const long cpu0 = cpuMs(r.daemon);
+        r.sim->endListen(static_cast<uint8_t>(s));
+        check(eventually([&] { return r.web->stats().listenEnded >= 1; }), "the daemon sees the listen end");
+        sleepMs(1000);
+        const long used = cpuMs(r.daemon) - cpu0;
+        std::printf("    daemon CPU over ~1 s: %ld ms\n", used);
+        check(cpu0 >= 0 && used < 200, "the daemon doesn't spin on the ended listen");
+        Browser b(r);
+        const bool up = b.connect();
+        check(up, "it listens again");
+        if (up) b.send(kGet);
+        check(up && b.waitFor("hello"), "and serves");
+        // Ended over and over: a pause each time, never a spin.
+        const long cpu1 = cpuMs(r.daemon);
+        const uint32_t ended0 = r.web->stats().listenEnded;
+        for (int i = 0; i < 5; ++i) {
+            int l = -1;
+            if (eventually([&] { return (l = r.listening()) >= 0; })) r.sim->endListen(static_cast<uint8_t>(l));
+        }
+        check(eventually([&] { return r.web->stats().listenEnded >= ended0 + 5; }, 5000), "ended five more times");
+        check(cpuMs(r.daemon) - cpu1 < 300, "still no spin");
     }
 
     std::printf("arguments\n");

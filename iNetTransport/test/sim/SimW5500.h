@@ -134,6 +134,17 @@ public:
             k.ir |= W5500::w5500_IR_DISCON;
         });
     }
+    // The chip ends a listen by itself (a socket timeout): to the
+    // interface above, what a Wi-Fi module's driver closing every socket
+    // on a lost link looks like.
+    void endListen(uint8_t s) {
+        withIrq([&] {
+            Sock& k = sock_[s];
+            if (k.reg[W5500::w5500_Sn_SR] != W5500::w5500_SOCK_LISTEN) return;
+            k.reg[W5500::w5500_Sn_SR] = W5500::w5500_SOCK_CLOSED;
+            k.ir |= W5500::w5500_IR_TIMEOUT;
+        });
+    }
     void sendOk(uint8_t s) { withIrq([&] { sock_[s].ir |= W5500::w5500_IR_SENDOK; }); }
 
     // ---- inspection ----

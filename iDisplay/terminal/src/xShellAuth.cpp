@@ -45,6 +45,7 @@ void xShell::rest() {
     if (loggedIn_) { ask_ = Ask::Command; purpose_ = Purpose::None; }
     else { ask_ = Ask::Name; purpose_ = setup_ ? Purpose::Setup : Purpose::Login; }
     auth::wipe(target_, sizeof target_);
+    auth::wipe(wifiSsid_, sizeof wifiSsid_);
     targetRole_ = auth::Role::None;
 }
 
@@ -57,6 +58,7 @@ void xShell::cancel() {
 }
 
 void xShell::logout(const char* why) {
+    if (screen_ != Screen::Off) screenClose();
     emitLine(why);
     loggedIn_ = false;
     auth::wipe(who_, sizeof who_);
@@ -100,6 +102,10 @@ void xShell::answer(char* line, uint32_t nowMs) {
     switch (ask_) {
     case Ask::Command:
         execute(line, nowMs);
+        return;
+    case Ask::WifiSsid:
+    case Ask::WifiPass:
+        wifiAnswer(line);
         return;
     case Ask::Name:
         if (line[0] == 0) return;
@@ -190,6 +196,10 @@ void xShell::authCommand(char** word, uint8_t words, uint32_t nowMs) {
         targetRole_ = role_;
         purpose_ = Purpose::ChangeOwn;
         ask_ = Ask::OldPassword;
+        return;
+    }
+    if (strcmp(cmd, "wifi") == 0 && wifi_) {
+        wifiCommand(word, words, nowMs);
         return;
     }
     if (strcmp(cmd, "user") != 0 || words < 2) { emitLine("unknown command (help)"); return; }

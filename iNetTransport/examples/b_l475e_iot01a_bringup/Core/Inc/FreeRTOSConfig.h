@@ -34,6 +34,10 @@ void vAssertCalled(const char *file, int line);
  * at the peak), the certificates and key parsed, the MQTT thread's stack;
  * the sensors' (1 KB) and time's (2 KB) threads. */
 #define configTOTAL_HEAP_SIZE                    ((size_t)(80 * 1024))
+#elif defined(BRINGUP_SHELL) && BRINGUP_SHELL
+/* The web HMI's (below), and the console's threads: the shell's (3 KB) and
+ * the Wi-Fi set-up's (2.5 KB). The console's own storage is in SRAM2. */
+#define configTOTAL_HEAP_SIZE                    ((size_t)(72 * 1024))
 #elif defined(BRINGUP_WEB) && BRINGUP_WEB
 /* The web HMI: two client threads (4 KB stacks, while connected), their
  * request buffers and token queues, its daemon; the sensors' (1 KB) and

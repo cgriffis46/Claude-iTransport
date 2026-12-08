@@ -21,6 +21,8 @@
 #   -DWEB_HMI=OFF                    no web HMI (default on, not in the AWS build: the HMI page of
 #                                    hmi/bringup.json on port 80, from LittleFS with LITTLEFS_DIR;
 #                                    needs Python 3 at build time for iDisplay's hmi_gen.py)
+#   -DTERMINAL_SHELL=OFF             no console (default on with LITTLEFS_DIR and WEB_HMI: xShell on
+#                                    USART1, logins from /etc/users, Wi-Fi set up with "wifi setup")
 #   -DLITTLEFS_DIR=...               LittleFS 2.9 (git clone --branch v2.9.3
 #                                    https://github.com/littlefs-project/littlefs): the file system
 #                                    on the QSPI flash (without it: the flash only)
@@ -52,6 +54,7 @@ option(WIFI_WAKE_HIGH "WAKEUP (PB13) high while running, as Zephyr (default low,
 set(MBEDTLS_DIR "" CACHE PATH "mbedTLS 3.6 source tree: builds b_l475e_iot01a_aws as well")
 set(LITTLEFS_DIR "" CACHE PATH "LittleFS 2.9 source tree: LittleFS on the QSPI flash")
 option(WEB_HMI "The web HMI on port 80 (the HMI page, from LittleFS with LITTLEFS_DIR)" ON)
+option(TERMINAL_SHELL "Logins and Wi-Fi set-up on the ST-LINK's serial port (needs LITTLEFS_DIR and WEB_HMI)" ON)
 
 # --- ST's package ---------------------------------------------------------------
 set(STM32CUBE_L4_DIR "" CACHE PATH "STM32CubeL4 firmware package (STM32Cube_FW_L4_V1.x.y)")
@@ -132,16 +135,18 @@ endif()
 # The QSPI flash, and LittleFS on it when LITTLEFS_DIR is given (both builds).
 set(FLASH_SOURCES
     Core/Src/flash.cpp
+    Core/Src/wifisetup.cpp     # the network from /etc/wifi (the compiled one without LittleFS)
     "${INET}/hw/stm32/src/Stm32QspiBus.cpp"
     "${INET}/hw/stm32/src/Stm32QspiItCallbacks.cpp"   # the HAL's weak QSPI callbacks: compiled here
     "${INET}/storage/src/QspiNorFlash.cpp")
-set(FLASH_INCS "${INET}/storage/inc")
+set(FLASH_INCS "${INET}/storage/inc" "${REPO}/iDisplay/terminal/inc")   # iWifiSetup.h (wifisetup.h)
 if(NOT LITTLEFS_DIR STREQUAL "")
     if(NOT EXISTS "${LITTLEFS_DIR}/lfs.c")
         message(FATAL_ERROR "LittleFS not found at \"${LITTLEFS_DIR}\" (a littlefs source tree)")
     endif()
     message(STATUS "LittleFS: ${LITTLEFS_DIR}")
-    list(APPEND FLASH_SOURCES "${INET}/storage/src/LittleFsNor.cpp" "${LITTLEFS_DIR}/lfs.c" "${LITTLEFS_DIR}/lfs_util.c")
+    list(APPEND FLASH_SOURCES "${INET}/storage/src/LittleFsNor.cpp" "${INET}/storage/src/LittleFsBlob.cpp"
+        "${LITTLEFS_DIR}/lfs.c" "${LITTLEFS_DIR}/lfs_util.c")
     list(APPEND FLASH_INCS "${LITTLEFS_DIR}")
     list(APPEND DEFS BRINGUP_LITTLEFS=1 LFS_NO_MALLOC)
     set_source_files_properties("${LITTLEFS_DIR}/lfs.c" "${LITTLEFS_DIR}/lfs_util.c" PROPERTIES COMPILE_OPTIONS "-w")
@@ -176,7 +181,7 @@ if(WEB_HMI)
     find_package(Python3 COMPONENTS Interpreter REQUIRED)
     set(IDISPLAY "${REPO}/iDisplay")
     set(HMI_OUT "${CMAKE_CURRENT_BINARY_DIR}/hmi_bringup")
-    add_custom_command(OUTPUT "${HMI_OUT}/bringup_preview.html"
+    add_custom_command(OUTPUT "${HMI_OUT}/bringup_preview.html" "${HMI_OUT}/bringup_hmi.cpp" "${HMI_OUT}/bringup_hmi.h"
         COMMAND Python3::Interpreter "${IDISPLAY}/hmi/tools/hmi_gen.py" "${CMAKE_CURRENT_SOURCE_DIR}/hmi/bringup.json"
                 --out-dir "${HMI_OUT}" --force
         DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/hmi/bringup.json" "${IDISPLAY}/hmi/tools/hmi_gen.py"
@@ -208,6 +213,27 @@ if(WEB_HMI)
         set(LOG_DEFS BRINGUP_LOG=1)
     endif()
     set(WEB_INCS "${INET}/http/inc" "${IDISPLAY}/hmi/inc" "${IDISPLAY}/gui/inc" "${IDISPLAY}/inc")
+    # The console: xShell on USART1 with iAuth's logins (/etc/users) and the
+    # Wi-Fi set-up (/etc/wifi), the panel's HMI tables for its tags.
+    if(TERMINAL_SHELL AND NOT LITTLEFS_DIR STREQUAL "")
+        set(IAUTH "${REPO}/iAuth")
+        file(GLOB IAUTH_SOURCES "${IAUTH}/src/*.cpp")
+        list(APPEND WEB_SOURCES
+            Core/Src/console.cpp
+            "${HMI_OUT}/bringup_hmi.cpp"
+            "${IT}/hw/stm32/src/Stm32HalUartTransport.cpp"
+            "${IT}/hw/stm32/src/Stm32UartItCallbacks.cpp"   # the HAL's weak UART callbacks: compiled here
+            "${IDISPLAY}/terminal/src/xShell.cpp"
+            "${IDISPLAY}/terminal/src/xShellAuth.cpp"
+            "${IDISPLAY}/terminal/src/xShellWifi.cpp"
+            "${IDISPLAY}/terminal/src/xLogLines.cpp"
+            "${IDISPLAY}/src/iTextSurface.cpp"              # xHmi draws (the shell's panel)
+            "${IDISPLAY}/gui/src/xTime.cpp"
+            "${IT}/src/OneWireUartTransport.cpp"            # named by the UART callbacks
+            ${IAUTH_SOURCES})
+        list(APPEND WEB_INCS "${HMI_OUT}" "${IDISPLAY}/terminal/inc" "${IAUTH}/inc" "${REPO}/iRadio/crypto/inc")
+        list(APPEND LOG_DEFS BRINGUP_SHELL=1)
+    endif()
 endif()
 
 set(INCS

@@ -161,7 +161,7 @@ private:
 		const LittleFsBlob::Load l = load(s);
 		if (l != LittleFsBlob::Load::Ok) {
 			s.wipe();
-			if (l == LittleFsBlob::Load::Missing && strcmp(WIFI_SSID, "your-ssid") != 0) {
+			if (l == LittleFsBlob::Load::Missing && WIFI_SSID[0] != 0 && strcmp(WIFI_SSID, "your-ssid") != 0) {
 				strcpy(s.ssid, WIFI_SSID);   // the firmware's (config.h): nothing stored
 				strcpy(s.pass, WIFI_PASS);
 			} else {
@@ -177,8 +177,8 @@ private:
 		strcpy(joinedSsid_, s.ssid);
 		osMutexRelease(mu_);
 		if (ok) {
-			log_printf("[wifi] joined \"%s\" in %lu ms, RSSI %d dBm", s.ssid,
-			           static_cast<unsigned long>(osKernelGetTickCount() - t0), chip_->rssi());
+			// The RSSI comes from CR, polled every linkPollMs once joined: 0 until then.
+			log_printf("[wifi] joined \"%s\" in %lu ms", s.ssid, static_cast<unsigned long>(osKernelGetTickCount() - t0));
 		} else {
 			log_printf("[wifi] join of \"%s\" failed (password, a 2.4 GHz WPA/WPA2 network, in range?); "
 			           "the driver tries again every 10 s", s.ssid);

@@ -68,7 +68,7 @@ const uint16_t kRxBuf   = 1536;      // an answer: R0's data and its framing fit
 const uint16_t kTxBuf   = 1216;      // "S3=nnnn\r" + kTxChunk, padded
 
 // One answer from the module, for a debug log (Param::answerTap): the command
-// as sent up to its '\r' (S3's data left out), the answer's body (between the
+// as sent up to its '\r' (S3's data left out; C2's passphrase too, and its answer's body), the answer's body (between the
 // leading "\r\n" and OK's ending; R0's data is binary), how it was classed,
 // and whether it belongs to a scan (F0, F0=2 and its MRs).
 struct Answer {

@@ -25,6 +25,7 @@
 #if BRINGUP_LOG
 #include "CsvDayLog.h"
 #include "HttpLittleFsFiles.h"
+#include "ram2.h"
 #endif
 
 namespace {
@@ -67,7 +68,7 @@ bool datalog_start() {
 	c.flushRecords = LOG_FLUSH_RECORDS;
 	c.flushMs = LOG_FLUSH_MS;
 	c.minFreeBytes = LOG_MIN_FREE_KB * 1024u;
-	static Log log(*files, c);
+	RAM2_BSS static Log log(*files, c);
 	const uint32_t now = osKernelGetTickCount();
 	if (!log.begin(now)) {
 		log_printf("[log] the log's configuration was refused: no data log");

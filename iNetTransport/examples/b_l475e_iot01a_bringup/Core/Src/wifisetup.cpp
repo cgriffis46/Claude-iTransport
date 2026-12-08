@@ -23,6 +23,7 @@
 #include "WifiSettings.h"
 #include "Ism43362.h"
 #include "xWifi.h"
+#include "ram2.h"
 
 namespace {
 
@@ -213,7 +214,7 @@ private:
 	idisplay::xWifiNetwork nets_[kMaxScan] = {};
 };
 
-BringupWifi g_setup;
+RAM2_BSS BringupWifi g_setup;
 bool g_init = false;
 
 }  // namespace

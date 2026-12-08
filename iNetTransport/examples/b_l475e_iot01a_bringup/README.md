@@ -83,8 +83,10 @@ settings (C/C++ Build), for example `-DSTM32CUBE_L4_DIR=<folder>` for a package
 outside `~/STM32Cube/Repository`, or `-DLITTLEFS_DIR=<folder>`; keep the
 Wi-Fi passphrase out of them (the `.cproject` is committed): use
 `wifi_secrets.h` or `wifi setup`. To flash and debug through the ST-LINK,
-make a debug configuration (Run > Debug Configurations > STM32 C/C++
-Application) for that `.elf`. (Not tried here: CubeIDE wasn't run; the files
+use `b_l475e_iot01a_bringup.launch` (Run > Debug Configurations, under STM32
+C/C++ Application; ST-LINK GDB server, SWD, connect under reset, builds
+`Debug/b_l475e_iot01a_bringup.elf` first), the L432 project's launch file with
+this project's name. (Not tried here: CubeIDE wasn't run; the files
 are the L432 project's, made in CubeIDE, with this project's name, MCU and
 toolchain file.)
 

@@ -9,6 +9,12 @@ pull request, newest first.
 
 ### 2026-12-08
 
+#### Added
+
+- B-L475E-IOT01A bring-up: `b_l475e_iot01a_bringup.launch`, STM32CubeIDE's
+  debug configuration (ST-LINK, SWD, connect under reset), committed so it
+  isn't lost with the working copy; made from the L432 bring-up's.
+
 #### Changed
 
 - B-L475E-IOT01A bring-up: `WIFI_ECHO_CLIENTS` 0 turns the echo service off,

@@ -181,6 +181,7 @@ set(TIME_SENSOR_SOURCES
     "${INET}/http/src/HttpLexer.cpp"
     "${INET}/http/src/HttpDate.cpp"
     Core/Src/datalog.cpp                    # empty without BRINGUP_LOG
+    Core/Src/resetlog.cpp                   # the Wi-Fi module's reset reports (used with BRINGUP_LOG)
     "${INET}/storage/src/CsvDayLog.cpp")    # its formatNumber() for the log's numbers in any case
 set(TIME_SENSOR_INCS "${INET}/http/inc" "${IT}/hw/freertos/inc"
     "${ISENSOR}/inc" "${ISENSOR}/hts221/inc" "${ISENSOR}/lps35hw/inc")

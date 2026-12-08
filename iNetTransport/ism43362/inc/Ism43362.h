@@ -80,9 +80,22 @@ struct Answer {
 	bool        scan;
 };
 
+// A command the module didn't finish: the driver resets it.
+struct Fault {
+	const char* cmd;                 // the command (up to its "\r"; C2's passphrase cut off); "" for the prompt
+	uint16_t    cmdLen;
+	const char* step;                // "ready" (READY before writing), "write", "answer" (READY to rise), "read"
+	bool        timeout;             // else the bus failed or a read was too long
+	uint32_t    ms;                  // since the command started (the answer step: since the command went)
+	bool        reset = true;        // false: not a fault, an answer slower than Param::slowAnswerMs
+	bool        ready = false;       // READY's level then
+	uint32_t    rises = 0;           // READY's rises since the command went (0 at "ready"/"write")
+};
+
 struct Param {
 	uint8_t  security = 4;           // C3 with a passphrase: 4 WPA/WPA2 (ST's ES_WIFI_SEC_WPA_WPA2); 0 without
 	uint32_t cmdTimeoutMs = 2000;    // an answer to an ordinary command
+	uint32_t slowAnswerMs = 0;       // an answer later than this goes to faultTap with reset false (0: none)
 	uint32_t joinTimeoutMs = 20000;  // C0
 	uint32_t connectTimeoutMs = 20000;   // P6=1
 	uint32_t dnsTimeoutMs = 10000;   // D0
@@ -95,6 +108,10 @@ struct Param {
 	uint32_t rxPollMs = 50;          // R0 on an idle connection
 	uint32_t acceptPollMs = 250;     // P? on a listening socket
 	uint32_t msgPollMs = 1000;       // MR (Zephyr polls it every second)
+	// MR before every P?, as ST's ES_WIFI_WaitServerConnection ("mandatory
+	// to flush MR async messages"): on the board (2026-12-08) a P? with no MR
+	// before it froze the module now and then. false: P? alone.
+	bool     msgBeforePeer = true;
 	uint32_t linkPollMs = 5000;      // CS and CR while joined
 	uint32_t rejoinMs = 10000;       // a failed or lost join is tried again; 0 never
 	uint32_t restartBackoffMs = 1000;
@@ -107,15 +124,25 @@ struct Param {
 	// false: P5=1 to listen, P5=0 to end a connection (Zephyr's); on the board
 	// (C3.5.2.7, 2026-12-08) that took no connection after the third start.
 	bool     keepListening = true;
+	// After a P5=10 no command goes to the module for this long. On the board
+	// (C3.5.2.7, 2026-12-08) a P? 1 ms after P5=10, with a second browser's
+	// connection waiting, was never answered (READY held low): the module
+	// seems to take the waiting connection then. 300 is a guess; 0: none.
+	uint32_t releaseSettleMs = 300;
 	// Called from poll() with every answer, before the driver acts on it; must
 	// not call the driver. nullptr: none.
 	void   (*answerTap)(void* ctx, const Answer& a) = nullptr;
 	void*    answerCtx = nullptr;
+	// Called from poll() when a command fails and the module is reset; must
+	// not call the driver. nullptr: none.
+	void   (*faultTap)(void* ctx, const Fault& f) = nullptr;
+	void*    faultCtx = nullptr;
 };
 
 struct Stats {
 	uint32_t commands, errors, timeouts, restarts, joins, linkLosses, rxBytes, txBytes;
 	uint32_t relistens;   // a listen started again: the module took a connection that was gone before P? saw it
+	uint32_t cleanups;    // P5=0 sent ahead of a set-up for a server the module may have kept
 };
 
 enum class State : uint8_t {
@@ -183,6 +210,7 @@ private:
 		bool      acceptSeen = false;    // the module said "Accepted" for this socket's port; P? to show the peer
 		bool      kept = false;          // Closed here, but the module's server listens on (P5=10)
 		uint16_t  keptPort = 0;          // on this port
+		bool      leftoverClient = false; // a client the module may still run (link lost, no reset): P6=0 first
 	};
 
 	// The command engine.
@@ -196,6 +224,8 @@ private:
 	uint32_t runCommand(uint32_t nowMs);
 	Res classify();
 	void finish(Res r, uint32_t nowMs);
+	void cleanedUp(uint8_t s);
+	void clearLeftovers();
 	uint32_t fault(uint32_t nowMs, bool timeout);
 
 	uint32_t idle(uint32_t nowMs);
@@ -260,6 +290,7 @@ private:
 	uint32_t _nextLink = 0;
 	uint8_t  _linkStep = 0;
 	uint32_t _nextMsg = 0;
+	bool     _msgFresh = false;   // an MR answered, nothing but P0 since: P? may go
 
 	// Scan.
 	bool         _scanReq = false;
@@ -291,6 +322,8 @@ private:
 	uint32_t _cmdStart = 0;
 	uint32_t _cmdTimeout = 0;
 	uint32_t _rises = 0;
+	bool     _settling = false;   // a P5=10 went: nothing until _settleUntil
+	uint32_t _settleUntil = 0;
 	uint16_t _txLen = 0;
 	uint8_t  _tx[kTxBuf];
 	uint8_t  _rx[kRxBuf + 2];
@@ -300,10 +333,16 @@ private:
 	const char* _msg = nullptr;   // "[SOMA]...[EOMA]" messages the module put ahead of an answer (not MR's or a scan's)
 	uint16_t _msgLen = 0;
 	bool _staleJoin = false;      // C0 said "Already connected!": leave (CD) first, then join
+	// The module may still run a server the driver no longer knows of (the
+	// link was lost without a reset, or a server start was refused): the next
+	// set-up sends P5=0 first. On the board P5=0 stopped every socket's
+	// server, so the other servers are failed with it and listen again.
+	bool _leftoverServer = false;
+	int8_t _cleanupSock = -1;     // the socket whose set-up sent that P5=0
 	void stripMessages();
 
 	std::atomic<uint32_t> _stCommands{0}, _stErrors{0}, _stTimeouts{0}, _stRestarts{0},
-		_stJoins{0}, _stLinkLosses{0}, _stRx{0}, _stTx{0}, _stRelistens{0};
+		_stJoins{0}, _stLinkLosses{0}, _stRx{0}, _stTx{0}, _stRelistens{0}, _stCleanups{0};
 };
 
 } // namespace eswifi

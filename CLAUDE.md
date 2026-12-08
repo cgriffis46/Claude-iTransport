@@ -693,7 +693,8 @@ GNSS receivers on a UART (`iTransport`): `nmea/` holds what they share,
   allocation. The page opens in Live mode at `...#live` (a device's `/`
   redirects there). `tag_json_test`, `tag_json_page_test.cjs` (node, the
   page's own `hmi_render.js`); `hmi_preview_ui_test.cjs` (Chromium) checks
-  `#live`. First user: hydroponics-projects' `dwc-bucket-8in/firmware`.
+  `#live` (Live polls one request at a time, each given up after max(4 s,
+3 x refreshMs)). First user: hydroponics-projects' `dwc-bucket-8in/firmware`.
 - `terminal/` (`idisplay_terminal`, needs itransport's `iTransport`):
   `xTerminal<COLS, ROWS, LOG_ROWS, LOG_COLS>` (a VT100 terminal as an
   `iDisplayDevice`: shadow buffers, only changed cells sent with cursor
@@ -1644,7 +1645,23 @@ then a bring-up firmware (written, not run on the board yet: below).
   the peer's close). Ending every connection with P5=0 and starting again
   with P5=1 took no connection after the third start on the board
   (2026-12-08; `keepListening = false` does that still). P5=11/P5=10 are
-  ST's; not yet run on the board. A peer is seen when P?'s second
+  ST's; run on the board (2026-12-08: hundreds of connections on one start).
+  After a P5=10 nothing goes to the module for `releaseSettleMs` (300, a
+  guess): on the board (2026-12-08) a P? 1 ms after it, with a second
+  browser's connection waiting, was never answered (READY low, no rise) and
+  the module was reset; with one browser it never happened.
+  While a server listens, every P? goes right after an MR (a P0 between
+  allowed), as ST's ES_WIFI_WaitServerConnection does ("mandatory to flush
+  MR async messages"; `msgBeforePeer`, default on): with the settle in, a
+  P? about 1 s after a P5=10, with no MR before it, still froze the module
+  on the board now and then (2026-12-08). That an unread "Accepted" is the
+  cause is a guess (`SimIsm43362::peerFreezeWithMsg` models it, made up).
+  One more command a poll (every 250 ms while listening).
+  After a lost link without a module reset (CS 0, C0's "Already connected!",
+  CD), or a refused server start, the next set-up sends one P5=0 first (the
+  module may keep a server the driver forgot; a guess from the board's error
+  flood after a rejoin) and fails the other server sockets with it
+  (`stats().cleanups`). A peer is seen when P?'s second
   field isn't 0.0.0.0 (ST's test; ST's own code disagrees on what that field
   is, so only that is relied on). Close: P6=0, P5=10 or P5=0. Receive: R1 (room in
   the host, at most 1460), R2 (`readWaitMs`), R0; data delivered and R0
@@ -1701,6 +1718,14 @@ then a bring-up firmware (written, not run on the board yet: below).
   callback may start the next transfer, as ST's SPI_CloseRxTx_ISR sets the
   state READY first) and a wire that carries the words to `SimIsm43362`,
   with `eswifi::Ism43362` on top.
+- `examples/b_l475e_iot01a_st_trace` (`README.md`): ST's WiFi_HTTP_Server
+  from the STM32CubeL4 package, unchanged, with `trace.c` linked in by
+  `--wrap` (SPI_WIFI_SendData/ReceiveData, __io_putchar, WIFI_Connect): every
+  command and answer on USART1 with times, from an 8 KB ring in SRAM2 (ST's
+  script leaves ~0.9 KB of SRAM1) emptied by USART1's TXE interrupt. ST's
+  server loop is WaitServerConnection (MR, P?, 100 ms) then P5=10, one
+  connection at a time. The owner runs it to give a log of ST's own code on
+  the module. Built, not run.
 - `examples/b_l475e_iot01a_bringup` (CMake, FreeRTOS + CMSIS-RTOS2,
   `README.md`): 80 MHz MSI+PLL trimmed by the LSE, HAL tick on TIM6, log on
   USART1 (PB6/PB7, the ST-LINK VCP), SPI3 at /8 (10 MHz, ST's; Zephyr uses
@@ -1965,6 +1990,17 @@ over the web), in `examples/b_l475e_iot01a_bringup`:
     escaping. At most `kMaxListed` (40); the rest are counted. No log routes
     when the flash's pages aren't served. `web_start()` takes the
     `HttpLittleFsFiles*`.
+  - `resetlog.cpp` (`ResetLog`, 2026-12-08): each ISM43362 reset's report
+    (its time, the commands answered before it, the reset line; what the
+    console logs as `[wifi]   before:`/`reset:`) appended to
+    `/log/wifiNNNN.txt` (0001..9999, 32 KB each, the newest two kept; at
+    start the highest number is taken up again with its size). The Wi-Fi
+    thread builds it in a 1 KB buffer (begin/line/end), the bring-up thread
+    writes it with `appendLog()`: one waits at a time, a second is dropped
+    and counted; Busy (a download) retried, Failed/NoSpace dropped and
+    counted. Listed by `/logs` and `/api/logs` after the CSV files ("Wi-Fi
+    resets N"); the stats line names the file. Bodies only for P commands,
+    as the console's lines, so never C?'s passphrase. 1 KB of SRAM1.
   - `flash.cpp` no longer walks the file system each stats line:
     `flash_note_free()` takes the log's figure.
   - `log_num()` formats floats (newlib-nano's printf has no `%f`).
@@ -1979,7 +2015,8 @@ over the web), in `examples/b_l475e_iot01a_bringup`:
     The LittleFS part covers 40 days in a 64-block partition, a full file
     system, and power cuts at each of an append's flash operations (old or
     new, never partial).
-  - `BringupWeb_test` (now 57).
+  - `BringupWeb_test` (now 57; 78 with the reset reports, 3 deliberate
+    breaks caught).
   - 20 deliberate breaks caught.
 - Not run on the board.
 

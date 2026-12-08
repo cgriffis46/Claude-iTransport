@@ -73,6 +73,7 @@ Stats Ism43362::stats() const {
 	s.rxBytes = _stRx.load(std::memory_order_relaxed);
 	s.txBytes = _stTx.load(std::memory_order_relaxed);
 	s.relistens = _stRelistens.load(std::memory_order_relaxed);
+	s.cleanups = _stCleanups.load(std::memory_order_relaxed);
 	return s;
 }
 
@@ -351,6 +352,7 @@ void Ism43362::putIp(const IpAddress& ip) {
 
 bool Ism43362::command(Op op, uint32_t timeoutMs, uint32_t nowMs) {
 	if (_txLen & 1) _tx[_txLen++] = 0x0A;   // even, padded with line feed (ST, Zephyr)
+	if (op != Op::Messages && op != Op::Select) _msgFresh = false;   // the next P? needs its own MR
 	_op = op;
 	_phase = Phase::WaitReady;
 	_cmdStart = nowMs;
@@ -375,6 +377,15 @@ uint32_t Ism43362::waitFor(uint32_t nowMs, uint32_t start, uint32_t limit) const
 uint32_t Ism43362::runCommand(uint32_t nowMs) {
 	switch (_phase) {
 	case Phase::WaitReady: {
+		if (_settling) {   // after a P5=10: the module may be taking a waiting connection
+			const int32_t left = static_cast<int32_t>(_settleUntil - nowMs);
+			if (left > 0) {
+				_cmdStart = nowMs;   // the settle isn't READY's time
+				return _p.readyIrq ? static_cast<uint32_t>(left) : 1;
+			}
+			_settling = false;
+			_cmdStart = nowMs;
+		}
 		const uint32_t limit = _op == Op::Prompt ? _p.promptTimeoutMs : _p.readyTimeoutMs;
 		if (!_bus.esReady()) {
 			if (nowMs - _cmdStart >= limit) return fault(nowMs, true);
@@ -404,6 +415,21 @@ uint32_t Ism43362::runCommand(uint32_t nowMs) {
 		// READY must have fallen and risen again since the command went:
 		// a level still high from before isn't the answer.
 		if (_bus.esReadyRises() != _rises && _bus.esReady()) {
+			if (_p.slowAnswerMs && _p.faultTap && nowMs - _cmdStart > _p.slowAnswerMs) {
+				uint16_t n = 0;
+				while (n < _txLen && _tx[n] != '\r') ++n;
+				if (n > 3 && memcmp(_tx, "C2=", 3) == 0) n = 3;   // never the passphrase
+				Fault f;
+				f.cmd = reinterpret_cast<const char*>(_tx);
+				f.cmdLen = n;
+				f.step = "answer";
+				f.timeout = false;
+				f.ms = nowMs - _cmdStart;
+				f.reset = false;
+				f.ready = true;
+				f.rises = _bus.esReadyRises() - _rises;
+				_p.faultTap(_p.faultCtx, f);
+			}
 			if (!_bus.esBeginRead(_rx, kRxBuf)) return fault(nowMs, false);
 			_phase = Phase::Reading;
 			_cmdStart = nowMs;
@@ -503,13 +529,31 @@ Ism43362::Res Ism43362::classify() {
 }
 
 uint32_t Ism43362::fault(uint32_t nowMs, bool timeout) {
+	if (_p.faultTap) {
+		uint16_t n = 0;
+		while (n < _txLen && _tx[n] != '\r') ++n;   // the prompt has none (_txLen 0)
+		if (n > 3 && memcmp(_tx, "C2=", 3) == 0) n = 3;   // never the passphrase
+		Fault f;
+		f.cmd = reinterpret_cast<const char*>(_tx);
+		f.cmdLen = n;
+		f.step = _phase == Phase::WaitReady ? "ready" : _phase == Phase::Writing ? "write"
+		       : _phase == Phase::WaitAnswer ? "answer" : "read";
+		f.timeout = timeout;
+		f.ms = nowMs - _cmdStart;
+		f.ready = _bus.esReady();
+		f.rises = _phase == Phase::WaitAnswer || _phase == Phase::Reading ? _bus.esReadyRises() - _rises : 0;
+		_p.faultTap(_p.faultCtx, f);
+	}
 	if (timeout) ++_stTimeouts;
 	++_stRestarts;
 	_op = Op::None;
 	_ready = false;
 	_joining = false;
+	_settling = false;
+	_msgFresh = false;
 	loseLink(false);
 	dropSockets(SocketEvent::Failed);
+	clearLeftovers();   // the reset clears the module
 	if (_dnsBusy) {
 		_dnsBusy = false;
 		if (_host) _host->resolved(false, IpAddress());
@@ -670,6 +714,7 @@ void Ism43362::finish(Res r, uint32_t nowMs) {
 		// "[SOMA]...[EOMA]": a peer accepted (Zephyr's "[TCP SVR] Accepted
 		// ip:port") makes every listening socket look at once.
 		_nextMsg = nowMs + _p.msgPollMs;
+		_msgFresh = true;   // answered (ERROR too): the P? may follow
 		if (r == Res::Ok) markAccepted(_body, _bodyLen, nowMs);
 		break;
 
@@ -679,7 +724,9 @@ void Ism43362::finish(Res r, uint32_t nowMs) {
 		break;
 
 	case Op::Stop:          // P6=0 / P5=0: refused when nothing was running, so not checked
+		if (_cleanupSock >= 0 && si == _cleanupSock) cleanedUp(static_cast<uint8_t>(si));   // sent, superseded or not
 		if (!sameReq) break;
+		if (k->step == 0) k->leftoverClient = false;
 		++k->step;
 		if (k->req && k->want == Sock::Closed) {
 			sockClosed(static_cast<uint8_t>(si));
@@ -691,6 +738,10 @@ void Ism43362::finish(Res r, uint32_t nowMs) {
 		break;
 
 	case Op::Release:       // P5=10: the served connection ended, the server listens on
+		if (_p.releaseSettleMs) {   // answered either way: let the module settle
+			_settling = true;
+			_settleUntil = nowMs + _p.releaseSettleMs;
+		}
 		if (!sameReq) break;
 		if (r == Res::Ok) {
 			sockClosed(static_cast<uint8_t>(si));
@@ -711,6 +762,9 @@ void Ism43362::finish(Res r, uint32_t nowMs) {
 	case Op::Start: {
 		const bool server = k->want == Sock::Listening;
 		if (r != Res::Ok) {
+			// A refused server start: the module may run one the driver lost
+			// track of on this socket or port; the next set-up stops it first.
+			if (server) _leftoverServer = true;
 			if (sameReq) reqFailed(static_cast<uint8_t>(si));
 			break;
 		}
@@ -871,6 +925,15 @@ void Ism43362::loseLink(bool lost) {
 	if (!_linkUp) return;
 	_linkUp = false;
 	_rssi = 0;
+	if (_ready) {
+		// No reset: what the module was running may still run (whether a lost
+		// link or CD ends it isn't known). The next set-up stops it first.
+		for (uint8_t i = 0; i < kSockets; ++i) {
+			Sock& k = _s[i];
+			if (k.kept || (k.mode != Sock::Closed && k.server)) _leftoverServer = true;
+			if (k.mode != Sock::Closed && !k.server) k.leftoverClient = true;
+		}
+	}
 	dropSockets(SocketEvent::Failed);
 	NetConfig none;
 	none.dhcp = true;
@@ -908,6 +971,33 @@ void Ism43362::markAccepted(const char* text, size_t n, uint32_t nowMs) {
 			k.nextPeer = nowMs;
 		}
 	}
+}
+
+// P5=0 for a server the module may have kept went out on socket s. On the
+// board P5=0 stopped every socket's server, so the others are failed too and
+// listen again (their next start is plain: nothing is left over now).
+void Ism43362::cleanedUp(uint8_t s) {
+	_leftoverServer = false;
+	_cleanupSock = -1;
+	for (uint8_t i = 0; i < kSockets; ++i) {
+		if (i == s) continue;
+		Sock& k = _s[i];
+		k.kept = false;
+		if (k.mode == Sock::Closed || !k.server) continue;
+		k.mode = Sock::Closed;
+		k.server = false;
+		if (k.req) {
+			k.step = 0;   // a close or re-listen under way goes on from the start
+			continue;
+		}
+		emitSock(i, SocketEvent::Failed);
+	}
+}
+
+void Ism43362::clearLeftovers() {
+	_leftoverServer = false;
+	_cleanupSock = -1;
+	for (uint8_t i = 0; i < kSockets; ++i) _s[i].leftoverClient = false;
 }
 
 // Everything on the module is gone (a reset, a lost network).
@@ -1036,13 +1126,20 @@ bool Ism43362::nextSockReq(uint8_t s, uint32_t nowMs) {
 	// P5=0 on a socket with no server answered "[TCP TSK] Killed" and stopped
 	// the server another socket was running: a time client's set-up ended
 	// the web server's listen.
-	const bool hasClient = k.mode != Sock::Closed && !k.server;
-	const bool hasServer = (k.mode != Sock::Closed && k.server) || k.kept;   // a kept one on another port, or a connect
+	const bool hasClient = (k.mode != Sock::Closed && !k.server) || k.leftoverClient;
+	const bool ownServer = (k.mode != Sock::Closed && k.server) || k.kept;   // a kept one on another port, or a connect
+	const bool hasServer = ownServer || _leftoverServer;
 	if (k.step == 0 && !hasClient) k.step = 1;
 	if (k.step == 1 && !hasServer) k.step = 2;
 	switch (k.step) {
 	case 0: put("P6=0\r"); return sockCmd(s, Op::Stop, _p.cmdTimeoutMs, nowMs);
-	case 1: put("P5=0\r"); return sockCmd(s, Op::Stop, _p.cmdTimeoutMs, nowMs);
+	case 1:
+		if (_leftoverServer) {
+			_cleanupSock = static_cast<int8_t>(s);
+			++_stCleanups;
+		}
+		put("P5=0\r");
+		return sockCmd(s, Op::Stop, _p.cmdTimeoutMs, nowMs);
 	case 2: put("P1=0\r"); return sockCmd(s, Op::SetType, _p.cmdTimeoutMs, nowMs);   // TCP
 	case 3: put("P2="); putU(k.localPort); put("\r"); return sockCmd(s, Op::SetLocalPort, _p.cmdTimeoutMs, nowMs);
 	case 4:
@@ -1113,6 +1210,9 @@ bool Ism43362::nextRead(uint8_t s, uint32_t nowMs) {
 
 bool Ism43362::nextPeer(uint8_t s, uint32_t nowMs) {
 	if (select(s, nowMs)) return true;
+	if (_p.msgBeforePeer && !_msgFresh) {   // ST's order: P0, MR, P?
+		return text(Op::Messages, _p.cmdTimeoutMs, nowMs, "MR\r");
+	}
 	_txLen = 0;
 	put("P?\r");
 	return sockCmd(s, Op::Peer, _p.cmdTimeoutMs, nowMs);

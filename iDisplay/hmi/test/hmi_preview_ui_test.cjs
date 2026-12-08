@@ -28,11 +28,20 @@ const tags = {
   'tank.setpoint': 40, 'pump1.mode': 1, 'pump1.enable': false, 'alarm.limit': 85,
 };
 let requests = [];
+let hangUntil = 0;                 // requests before then get no answer, ever (a device reset)
+let outstanding = 0, mostOutstanding = 0;
+const heldRes = [];
 const server = http.createServer((req, res) => {
   const url = new URL(req.url, 'http://x');
   if (url.pathname === '/plant_preview.html') { res.writeHead(200, { 'Content-Type': 'text/html' }); res.end(html); return; }
   if (url.pathname === '/api/tags') {
     requests.push(url.searchParams.get('names'));
+    ++outstanding;
+    mostOutstanding = Math.max(mostOutstanding, outstanding);
+    let done = false;
+    const end = () => { if (!done) { done = true; --outstanding; } };
+    res.on('close', end);
+    if (Date.now() < hangUntil) { heldRes.push(res); return; }
     const list = url.searchParams.get('names').split(',').map(decodeURIComponent).map(n =>
       n in tags ? { name: n, type: typeof tags[n] === 'boolean' ? 'BOOL' : 'REAL', value: tags[n], writable: false }
                 : { name: n, error: 'no such tag' });
@@ -147,6 +156,21 @@ const server = http.createServer((req, res) => {
   await p.selectOption('#theme', 'Blue');
   if (shots) await p.screenshot({ path: path.join(shots, 'preview_live_blue.png'), fullPage: true });
 
+  // A device that stops answering for a while (the board's Wi-Fi module
+  // reset, 2026-12-08: the page stopped until reopened). One request at a
+  // time, each given up after 4 s, so the page carries on afterwards.
+  mostOutstanding = outstanding;
+  hangUntil = Date.now() + 4000;
+  await p.waitForFunction(() => document.getElementById('status').textContent.includes('no answer in 4000 ms'), null, { timeout: 10000 });
+  check(true, 'a request with no answer given up after 4 s, and said so');
+  const hangSeen = requests.length;
+  tags['tank.level'] = 60;
+  await p.waitForFunction(() => document.getElementById('status').textContent.startsWith('Live') &&
+                                document.getElementById('text').textContent.split('\n')[1].includes('60.0'), null, { timeout: 10000 });
+  check(requests.length > hangSeen, 'Live again once the device answers, without reopening the page');
+  check(mostOutstanding <= 1, 'never more than one request out (' + mostOutstanding + ')');
+  for (const r of heldRes) r.destroy();
+
   // A device that isn't there (a port nothing listens on); the browser
   // logs the failed fetch, which is expected here.
   const quiet = errors.length;
@@ -183,6 +207,7 @@ const server = http.createServer((req, res) => {
   errors.splice(quiet, errors.length - quiet, ...errors.slice(quiet).filter(e => !e.startsWith('Failed to load resource')));
   check(errors.length === 0, 'no errors in the page' + (errors.length ? ': ' + errors.join('; ') : ''));
   await browser.close();
+  server.closeAllConnections && server.closeAllConnections();
   server.close();
   console.log(failures ? `FAILED (${failures} failed)` : 'all passed (0 failed)');
   process.exit(failures ? 1 : 0);

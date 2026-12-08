@@ -1959,6 +1959,44 @@ over the web), in `examples/b_l475e_iot01a_bringup`:
   - 20 deliberate breaks caught.
 - Not run on the board.
 
+### iNetTransport: Wi-Fi scan, stores and the console (B-L475E-IOT01A)
+Phase 4 of the terminal login (the owner's, 2026-12-07; not safety grade, so
+safeTransport isn't run against it):
+- `iWifiDevice::scan()` (`WifiNetwork`: SSID, BSSID, RSSI, channel,
+  `WifiSecurity`), answered through `iNetDeviceHost::scanned()`;
+  `xWifi::scan(out, max, timeoutMs)` with a request id, so a late answer
+  isn't taken by the next scan. `eswifi::Ism43362` as ST's
+  `ES_WIFI_ListAccessPoints`: `F0=2` then `MR` a network at a time on firmware
+  3.5.2.5 and later, `F0` in one answer before; each line's fields after the
+  SSID from its end; hidden networks dropped; strongest first. Answer text and
+  WPA3's name inferred from ST's code. `Ism43362_test` 259, `Ism43362Ref_test`
+  48.
+- `storage/LittleFsBlob`: a small file saved whole (12 byte header "BLOB",
+  length, zlib CRC-32; `<path>.new` then `lfs_rename`, atomic), `load()`
+  Missing only with no file, the file buffer wiped after each call.
+  `LittleFsUserStore.h` (`/etc/users`, iAuth's `iUserStore`) and
+  `inc/WifiSettings.h` ("WIFI" v1: flags, SSID, passphrase; WPA2's rule: 8..63
+  printable, 64 hex, or empty for open). The passphrase is stored in the
+  clear (the module needs it). `LittleFsBlob_test` (75, power cuts).
+- iDisplay `terminal/inc/iWifiSetup.h` and `xShell::setWifi()`: admin-only
+  `wifi`, `wifi scan`, `wifi join [n]`, `wifi forget`, `wifi setup` (a VT100
+  screen in the shell's own thread: xScreen gets only arrow keys, the screen
+  needs typing; a lone Esc after 50 ms, status every 2 s, scan timeout 20 s).
+  `shell_auth_test` 139.
+- The bring-up (`examples/b_l475e_iot01a_bringup`, `TERMINAL_SHELL`, on with
+  LittleFS and WEB_HMI): `console.cpp` (`xShell` on USART1, interrupt-driven
+  now; users from `/etc/users`, the first admin at the terminal; salts from
+  the RNG; once it runs `log_printf()` goes to an `xLogLines` ring of 32,
+  `log [n]`), `wifisetup.cpp` (`BringupWifi`, the `iWifiSetup`: its own
+  thread, 2.5 KB, since `xWifi`'s join and scan block; `/etc/wifi`, else
+  `WIFI_SSID` while nothing is stored; also in the AWS build with LittleFS).
+  Services and web start once the link first has an address (`netStart()`
+  from the bring-up loop). The console's storage is in SRAM2 (`.ram2_noload`,
+  NOLOAD: built with placement new after zeroing; the script's `.sram2*`
+  wildcard would have caught a `.sram2_bss` name and loaded it from ROM).
+  Heap 72 KB with the console. 208 KB flash, 93.8 KB RAM + 9.3 KB SRAM2; 177
+  KB / 89.7 KB without the console. Not run on the board or in PuTTY.
+
 ## Debugging on hardware
 
 The owner captures with a Saleae logic analyser and sends the CSV
@@ -2080,7 +2118,10 @@ cmake -S iWeather -B build -DSENSOR_FW_BUILD_TESTS=ON \
       [-DLITTLEFS_DIR=<littlefs v2.9.3>]                          # rain and wind tests (wind uses itransport's headers)
 ```
 
-Last known results: iNetTransport 55 with MBEDTLS_DIR, LITTLEFS_DIR and
+Last known results: iNetTransport 56 with MBEDTLS_DIR, LITTLEFS_DIR and
+STM32L4_HAL_DIR, 46 with ISM43362_REF_DIR (2026-12-08: LittleFsBlob_test new;
+Tls_test failed once run in parallel with the other socket tests, passed in
+sequence), iDisplay 29 at levels 0 and 3 (shell_auth_test now 139). iNetTransport 55 with MBEDTLS_DIR, LITTLEFS_DIR and
 STM32L4_HAL_DIR (2026-12-07: WebAuthTable_test new), iDisplay 29 at levels 0
 and 3, iAuth 1, PLCTransport 9 and safeTransport 27 (with PLCTransport and
 LITTLEFS_DIR) against it. iDisplay 29 (2026-12-07, levels 0 and 3: shell_auth_test
@@ -2389,6 +2430,9 @@ which records the commit in `SOURCE.txt`; fix bugs here, then sync.
     admin made at the terminal on a new device.
 59. `WebAuth` on the same user table as the terminal: one set of users for
     both, sessions that follow the table, the hash outside every lock.
+60. Wi-Fi set up at the terminal on the B-L475E-IOT01A: the ISM43362's
+    scan, `LittleFsBlob` stores for users and the network, `xShell`'s
+    `wifi` commands and screen, and the bring-up's console on USART1.
 
 ## Open items
 
@@ -2402,6 +2446,11 @@ which records the commit in `SOURCE.txt`; fix bugs here, then sync.
   serves the page, how a browser's extra connections fare with two sockets,
   and the heap's low point are unknown. Read only; uploads and edits need
   HTTPS and WebAuth on the board (about 30 KB of heap a TLS connection).
+- The B-L475E-IOT01A console and Wi-Fi set-up: not run on the board or in
+  PuTTY with this firmware. Unknown: the scan's real answer (from ST's code),
+  a login's PBKDF2 time on the M4, the console thread's stack, the arrow keys
+  in PuTTY. No factory reset (erasing `/etc/users`) yet. The passphrase is
+  in the clear on the flash.
 - The B-L475E-IOT01A data log, time and sensors: not run on the board.
   Unknown:
   - whether `TIME_URL` answers through the module, and whether the LSE

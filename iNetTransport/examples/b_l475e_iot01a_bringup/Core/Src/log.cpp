@@ -8,6 +8,7 @@
 #include "cmsis_os2.h"
 #include "log.h"
 #include "CsvDayLog.h"
+#include "console.h"
 
 static osMutexId_t s_mutex = nullptr;
 static char s_buf[256];
@@ -31,7 +32,9 @@ void log_printf(const char *fmt, ...) {
 	if (m > 0) n += (m < static_cast<int>(sizeof s_buf) - n - 2) ? m : static_cast<int>(sizeof s_buf) - n - 3;
 	s_buf[n++] = '\r';
 	s_buf[n++] = '\n';
-	HAL_UART_Transmit(&huart1, reinterpret_cast<uint8_t *>(s_buf), static_cast<uint16_t>(n), 200);
+	// Once the console has USART1, the line goes to its ring (`log`).
+	if (!console_log(s_buf, static_cast<size_t>(n)))
+		HAL_UART_Transmit(&huart1, reinterpret_cast<uint8_t *>(s_buf), static_cast<uint16_t>(n), 200);
 	if (kernelRunning()) osMutexRelease(s_mutex);
 }
 

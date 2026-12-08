@@ -119,6 +119,38 @@ int main() {
 	uint8_t mac[6] = {0};
 	check(ES_WIFI_GetMACAddress(&g_obj, mac, 6) == ES_WIFI_STATUS_OK && mac[0] == 0xC4 && mac[5] == 0x5E, "Z5: the MAC");
 
+	// The scan, both of ST's ways: F0=2 and MR from 3.5.2.5 (the firmware
+	// I? gave), one F0 before. (No SSID with a comma here: ST's strtok
+	// would split it; the driver's test has one.)
+	{
+		std::vector<SimIsm43362::Ap> keep = g_sim.aps;
+		SimIsm43362::Ap cafe{"cafe", ""};
+		cafe.bssid = "A0:11:22:33:44:02"; cafe.rssi = -70; cafe.channel = 6; cafe.security = "Open";
+		SimIsm43362::Ap hid{"x", "pw123456"};
+		hid.rssi = -30; hid.channel = 11; hid.hidden = true;
+		g_sim.aps[0].bssid = "A0:11:22:33:44:01"; g_sim.aps[0].rssi = -50; g_sim.aps[0].channel = 1;
+		g_sim.aps.push_back(cafe);
+		g_sim.aps.push_back(hid);
+		for (int pass = 0; pass < 2; ++pass) {
+			if (pass == 1) std::strcpy(reinterpret_cast<char*>(g_obj.FW_Rev), "C3.5.2.3.BETA9");
+			ES_WIFI_APs_t aps;
+			std::memset(&aps, 0, sizeof aps);
+			const int scans = g_sim.scans;
+			check(ES_WIFI_ListAccessPoints(&g_obj, &aps) == ES_WIFI_STATUS_OK && g_sim.scans == scans + 1,
+			      pass ? "ListAccessPoints, older firmware (F0)" : "ListAccessPoints (F0=2, MR...)");
+			check(aps.nbr == 3, "ST counts 3 (the hidden one too)");
+			check(std::strcmp(reinterpret_cast<char*>(aps.AP[0].SSID), "home") == 0 && aps.AP[0].RSSI == -50 &&
+			      aps.AP[0].Channel == 1 && aps.AP[0].Security == ES_WIFI_SEC_WPA2 && aps.AP[0].MAC[0] == 0xA0 &&
+			      aps.AP[0].MAC[5] == 0x01, "the first: SSID, RSSI, channel, security, BSSID as ST parses them");
+			check(std::strcmp(reinterpret_cast<char*>(aps.AP[1].SSID), "cafe") == 0 && aps.AP[1].RSSI == -70 &&
+			      aps.AP[1].Channel == 6 && aps.AP[1].Security == ES_WIFI_SEC_OPEN, "the second, open");
+			check(aps.AP[2].SSID[0] == 0 && aps.AP[2].RSSI == -30 && aps.AP[2].Channel == 11, "the hidden one: no SSID");
+			check(g_sim.scanMisuse == 0, "MR for each network, nothing else in between");
+		}
+		std::strcpy(reinterpret_cast<char*>(g_obj.FW_Rev), "C3.5.2.5.STM");
+		g_sim.aps = keep;
+	}
+
 	check(ES_WIFI_Connect(&g_obj, "home", "wrong", ES_WIFI_SEC_WPA_WPA2) != ES_WIFI_STATUS_OK, "Connect, wrong passphrase: refused");
 	check(ES_WIFI_Connect(&g_obj, "home", "correct horse", ES_WIFI_SEC_WPA_WPA2) == ES_WIFI_STATUS_OK, "Connect");
 	check(ES_WIFI_IsConnected(&g_obj) == 1, "CS: connected");

@@ -7,9 +7,76 @@ pull request, newest first.
 
 ## Unreleased
 
+### 2026-12-08
+
+#### Added
+- The B-L475E-IOT01A bring-up's console ([#90](https://github.com/cgriffis46/Claude-iTransport/pull/90)): logins and Wi-Fi set-up on the
+  ST-LINK's serial port (`-DTERMINAL_SHELL`, on by default with LittleFS and
+  the web HMI). `console.cpp` runs iDisplay's `xShell` on USART1 (now
+  interrupt-driven) with iAuth's logins: the users in `/etc/users` on the
+  QSPI flash (`LittleFsUserStore`), the first admin made at the terminal on
+  a new board, salts from the L475's RNG. `wifisetup.cpp` is the shell's
+  `iWifiSetup`: a thread that scans, joins and leaves through `xWifi`, the
+  network kept in `/etc/wifi` (`LittleFsBlob`, `WifiSettings`) and joined at
+  every start (the compiled `WIFI_SSID` only while nothing is stored; the
+  AWS build joins the stored one too). The Wi-Fi passphrase is stored in the
+  clear, since the module needs it. Once the shell runs, log lines go to a
+  ring of the last 32 (`log [n]`) instead of the port. The services and the
+  web server start when the link first has an address, so a board set up at
+  the terminal brings them up when it joins. The console's storage (9.3 KB)
+  is in SRAM2, in a new no-load section of the linker script; the heap is 72
+  KB for its threads. 208 KB of flash, 93.8 KB of RAM plus 9.3 KB of SRAM2,
+  no warnings (also built without LittleFS, without the web HMI and without
+  the console). Not run on the board or in PuTTY with this firmware.
+
+#### Fixed
+- `xShell` ([#90](https://github.com/cgriffis46/Claude-iTransport/pull/90)): a format-truncation warning on ARM in the scan listing's "more"
+  line (the buffer is now 12 bytes).
+
 ### 2026-12-07
 
 #### Added
+- Wi-Fi on the serial terminal ([#90](https://github.com/cgriffis46/Claude-iTransport/pull/90)): `xShell::setWifi(iWifiSetup*)` (iDisplay's
+  `terminal/inc/iWifiSetup.h`: a non-blocking scan, save, forget and status,
+  implemented by the application) adds admin-only `wifi` commands (status,
+  `scan`, `join <n>` from the scan, `join` with a typed SSID, `forget`) and
+  `wifi setup`, a full screen in the terminal: the scan's networks picked
+  with Up/Down and Enter, `t` to type an SSID, `r` to scan again, `f` to
+  forget, Esc or Ctrl-C back to the prompt. Passwords are echoed as stars,
+  checked by WPA2's rule (8..63 printable or 64 hex digits; empty for an
+  open network), handed to the setup and wiped from the shell. The screen
+  redraws on each key and when the status changes; idle logout closes it.
+  `shell_auth_test` (now 139 checks, ASan/UBSan clean), 13 deliberate
+  breaks caught. Not run in PuTTY.
+- A Wi-Fi scan for the B-L475E-IOT01A's ISM43362 ([#90](https://github.com/cgriffis46/Claude-iTransport/pull/90)): `iWifiDevice::scan()`
+  (`WifiNetwork`: SSID, BSSID, RSSI, channel, `WifiSecurity`) answered
+  through `iNetDeviceHost::scanned()`, and `xWifi::scan(out, max,
+  timeoutMs)`. `eswifi::Ism43362` follows ST's `ES_WIFI_ListAccessPoints`:
+  firmware 3.5.2.5 and later `F0=2` then `MR` a network at a time (`scanMode`
+  to force either), older `F0` in one answer, read whole even when it's
+  longer than the buffer. The fields after the SSID are taken from the end
+  of each line, so an SSID with commas or quotes is read whole; hidden
+  networks are left out; strongest first. The scan holds the module from its
+  first command to its last; one asked during a join waits for it.
+  `SimIsm43362` answers both ways; `Ism43362_test` (now 259 checks) and
+  `Ism43362Ref_test` (48, ST's `ES_WIFI_ListAccessPoints` in both modes on
+  the same simulator); `xNet_test` covers `xWifi::scan()` (copied results,
+  -1 refused or timed out, a late answer not taken by the next scan). 8
+  deliberate breaks caught. About 1.2 KB of code (M4F, -Os). The `F0=2`/`MR`
+  answer's exact text, timings and how WPA3 is named are inferred from ST's
+  code (Inventek's manual not read); not run on a module.
+- `LittleFsBlob` (`iNetTransport/storage`, [#90](https://github.com/cgriffis46/Claude-iTransport/pull/90)): one small file on LittleFS
+  saved whole: a 12 byte header (length, CRC-32) and the data written to
+  `<path>.new`, then renamed over the old file (atomic in LittleFS). `load()`
+  is Missing only when no file is there; anything unreadable is Failed.
+  `LittleFsUserStore.h` keeps iAuth's user table in one (`/etc/users`), and
+  `WifiSettings` (`iNetTransport/inc`) is the stored network (SSID,
+  passphrase, auto-join; WPA2's passphrase rules), kept the same way. The
+  passphrase is stored in the clear: the module needs it to join.
+  `LittleFsBlob_test` (75 checks) on the simulated MX25R6435F: damaged
+  files, paths, a full file system, a power cut at every program and erase
+  of a save (the old file or the new one, never Failed), the user table
+  through `loadUsers()`/`saveUsers()`. 11 deliberate breaks caught.
 - `WebAuth` on the device's shared user table ([#88](https://github.com/cgriffis46/Claude-iTransport/pull/88); `Config::table`,
   `Config::tableLock`, `Config::checkStep`): the web server logs in against
   iAuth's `auth::UserTable`, the one the serial terminal's `xShell` uses, so

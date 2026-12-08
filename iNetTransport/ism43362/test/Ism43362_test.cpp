@@ -9,6 +9,7 @@
  *       Ism43362_test.cpp ../src/Ism43362.cpp -o Ism43362_test
  */
 
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <deque>
@@ -33,7 +34,7 @@ struct Host : iNetDeviceHost {
 	std::vector<std::pair<int, SocketEvent>> events;
 	std::vector<DeviceEvent> dev;
 	std::vector<NetConfig> addrs;
-	int resolvedCount = 0, wakes = 0;
+	int resolvedCount = 0, wakes = 0, scannedCount = 0, scanResult = -2;
 	bool resolvedOk = false, overrun = false;
 	IpAddress resolvedIp;
 
@@ -54,6 +55,7 @@ struct Host : iNetDeviceHost {
 	void resolved(bool ok, const IpAddress& ip) override { ++resolvedCount; resolvedOk = ok; resolvedIp = ip; }
 	void timeReceived(bool, uint64_t, uint32_t) override {}
 	void wakeFromIsr() override { ++wakes; }
+	void scanned(int n) override { ++scannedCount; scanResult = n; }
 
 	int count(int s, SocketEvent e) const {
 		int n = 0;
@@ -526,11 +528,179 @@ static void testWrap() {
 	check(r.clean(), "no misuse, no spinning");
 }
 
+static bool macIs(const MacAddress& m, uint8_t a, uint8_t f) { return m.b[0] == a && m.b[5] == f; }
+
+static void scanWorld(SimIsm43362& sim) {
+	sim.aps.clear();
+	SimIsm43362::Ap home{"home", "correct horse"};
+	home.bssid = "A0:11:22:33:44:01"; home.rssi = -50; home.channel = 1; home.security = "WPA2 AES";
+	SimIsm43362::Ap cafe{"cafe", ""};
+	cafe.bssid = "A0:11:22:33:44:02"; cafe.rssi = -70; cafe.channel = 6; cafe.security = "Open";
+	SimIsm43362::Ap odd{"a,b \"c\"", "pw123456"};
+	odd.bssid = "a0:11:22:33:44:03"; odd.rssi = -40; odd.channel = 11; odd.security = "WPA WPA2 Mixed";
+	SimIsm43362::Ap hid{"secret", "pw123456"};
+	hid.bssid = "A0:11:22:33:44:04"; hid.rssi = -30; hid.hidden = true;
+	SimIsm43362::Ap old{"old", "pw123456"};
+	old.bssid = "A0:11:22:33:44:05"; old.rssi = -80; old.channel = 3; old.security = "WEP";
+	sim.aps = {home, cafe, odd, hid, old};
+}
+
+static void testScan() {
+	std::printf("scan\n");
+	for (int mode = 0; mode < 2; ++mode) {
+		Rig r;
+		if (mode == 1) r.sim.firmware = "C3.5.2.3.BETA9";   // before 3.5.2.5: one F0 (ST's choice)
+		scanWorld(r.sim);
+		WifiNetwork out[8];
+		check(!r.chip->scan(out, 8), mode ? "old firmware: refused before Ready" : "refused before Ready");
+		check(r.start(), "Ready");
+		const size_t before = r.sim.cmds.size();
+		check(r.chip->scan(out, 8), "a scan started");
+		check(!r.chip->scan(out, 8), "a second while it runs: refused");
+		check(r.runUntil(10000, [&] { return r.host.scannedCount > 0; }) && r.host.scannedCount == 1, "scanned() once");
+		check(r.host.scanResult == 4, "4 networks (the hidden one left out)");
+		check(std::strcmp(out[0].ssid, "a,b \"c\"") == 0 && std::strcmp(out[1].ssid, "home") == 0 &&
+		      std::strcmp(out[2].ssid, "cafe") == 0 && std::strcmp(out[3].ssid, "old") == 0,
+		      "strongest first; an SSID with a comma and quotes read whole");
+		check(out[0].rssi == -40 && out[1].rssi == -50 && out[2].rssi == -70 && out[3].rssi == -80, "RSSI");
+		check(out[0].channel == 11 && out[1].channel == 1 && out[2].channel == 6 && out[3].channel == 3, "channels");
+		check(out[0].security == WifiSecurity::WpaWpa2 && out[1].security == WifiSecurity::Wpa2 &&
+		      out[2].security == WifiSecurity::Open && out[3].security == WifiSecurity::Wep, "security as ST reads it");
+		check(macIs(out[0].bssid, 0xA0, 0x03) && macIs(out[1].bssid, 0xA0, 0x01), "BSSIDs (lower case too)");
+		std::vector<std::string> sent(r.sim.cmds.begin() + static_cast<long>(before), r.sim.cmds.end());
+		while (!sent.empty() && sent.front() == "MR") sent.erase(sent.begin());   // the message poll, before the scan
+		if (mode == 0) {
+			bool order = sent.size() == 6 && sent[0] == "F0=2";
+			for (size_t i = 1; order && i < 6; ++i) order = sent[i] == "MR";
+			check(order, "3.5.2.5: F0=2, then MR for each network and one more for OK");
+		} else {
+			check(sent.size() == 1 && sent[0] == "F0", "older firmware: one F0");
+		}
+		check(r.sim.scanMisuse == 0 && r.clean(), "no other command inside the scan; no misuse");
+		check(r.chip->scan(out, 2), "again, room for 2");
+		check(r.runUntil(10000, [&] { return r.host.scannedCount == 2; }) && r.host.scanResult == 2 &&
+		      std::strcmp(out[0].ssid, "a,b \"c\"") == 0 && std::strcmp(out[1].ssid, "home") == 0,
+		      "the 2 strongest kept");
+	}
+	{
+		Param p;
+		p.scanMode = 1;
+		Rig r(p);
+		scanWorld(r.sim);
+		check(r.start(), "scanMode 1: Ready");
+		WifiNetwork out[8];
+		r.chip->scan(out, 8);
+		check(r.runUntil(10000, [&] { return r.host.scannedCount > 0; }) && r.host.scanResult == 4 &&
+		      r.sim.cmds.back() == "F0", "scanMode 1: one F0 whatever the firmware");
+	}
+	{
+		Rig r;
+		r.sim.firmware = "C3.5.3.0";
+		scanWorld(r.sim);
+		check(r.start(), "3.5.3.0: Ready");
+		WifiNetwork out[8];
+		r.chip->scan(out, 8);
+		check(r.runUntil(10000, [&] { return r.host.scannedCount > 0; }) && r.host.scanResult == 4 &&
+		      std::find(r.sim.cmds.begin(), r.sim.cmds.end(), "F0=2") != r.sim.cmds.end(), "3.5.3.0 is newer: F0=2");
+	}
+	{
+		Rig r;
+		r.sim.firmware = "C3.5.2.3";
+		r.sim.aps.clear();
+		for (int i = 0; i < 30; ++i) {   // F0's answer longer than the read buffer
+			SimIsm43362::Ap a{std::string("network-with-a-long-name-") + char('A' + i % 26) + std::to_string(i), "pw123456"};
+			a.rssi = -90 + i;
+			a.bssid = "B0:00:00:00:00:" + std::string(i < 10 ? "0" : "") + std::to_string(i);
+			r.sim.aps.push_back(a);
+		}
+		check(r.start(), "30 networks: Ready");
+		std::string all;
+		for (auto& l : r.sim.scanLines()) all += l + "\r\n";
+		check(all.size() > kRxBuf, "F0's answer is longer than the driver's buffer");
+		WifiNetwork out[16];
+		r.chip->scan(out, 16);
+		check(r.runUntil(10000, [&] { return r.host.scannedCount > 0; }), "scanned()");
+		bool whole = r.host.scanResult > 5 && r.host.scanResult <= 16;
+		for (int i = 0; whole && i < r.host.scanResult; ++i) {
+			bool found = false;
+			for (auto& a : r.sim.aps) found = found || (a.ssid == out[i].ssid && a.rssi == out[i].rssi);
+			whole = found && (i == 0 || out[i].rssi <= out[i - 1].rssi);
+		}
+		check(whole, "the whole lines that fit, strongest first, none cut");
+		check(r.sim.resets == 1 && !r.host.hasDev(DeviceEvent::Failed), "a cut F0 answer isn't a fault");
+	}
+	{
+		Rig r;
+		scanWorld(r.sim);
+		check(r.up(), "joined");
+		WifiNetwork out[8];
+		r.chip->scan(out, 8);
+		check(r.runUntil(10000, [&] { return r.host.scannedCount > 0; }) && r.host.scanResult == 4, "a scan while joined");
+		check(r.chip->linkUp() && r.host.countDev(DeviceEvent::LinkDown) == 0, "the link stays up");
+		r.chip->resolve("example.com");
+		check(r.runUntil(2000, [&] { return r.host.resolvedCount > 0; }) && r.host.resolvedOk, "DNS after it");
+		check(r.clean(), "no misuse");
+	}
+	{
+		Rig r;
+		scanWorld(r.sim);
+		check(r.start(), "Ready");
+		WifiNetwork out[8];
+		r.chip->join("home", "correct horse");
+		r.chip->scan(out, 8);
+		check(r.runUntil(15000, [&] { return r.host.scannedCount > 0; }) && r.host.hasDev(DeviceEvent::LinkUp),
+		      "scan asked during a join: joined and scanned");
+		size_t c0 = 0, f0 = 0;
+		for (size_t i = 0; i < r.sim.cmds.size(); ++i) {
+			if (r.sim.cmds[i] == "C0") c0 = i;
+			if (r.sim.cmds[i] == "F0=2") f0 = i;
+		}
+		check(c0 > 0 && f0 > c0, "the join's commands first");
+	}
+	{
+		Rig r;
+		scanWorld(r.sim);
+		SimIsm43362::Ap twin{"twin", "pw123456"};
+		twin.bssid = "A0:11:22:33:44:06"; twin.rssi = -50; twin.channel = 2;
+		r.sim.aps.push_back(twin);   // after home, as strong
+		check(r.start(), "Ready");
+		WifiNetwork out[3];
+		r.chip->scan(out, 3);
+		check(r.runUntil(10000, [&] { return r.host.scannedCount > 0; }) && r.host.scanResult == 3 &&
+		      std::strcmp(out[1].ssid, "home") == 0 && std::strcmp(out[2].ssid, "twin") == 0,
+		      "equal RSSI: the module's order kept, the weaker ones dropped");
+	}
+	{
+		Rig r;
+		scanWorld(r.sim);
+		r.sim.scanError = true;
+		check(r.start(), "Ready");
+		WifiNetwork out[8];
+		r.chip->scan(out, 8);
+		check(r.runUntil(10000, [&] { return r.host.scannedCount > 0; }) && r.host.scanResult == -1, "ERROR: scanned(-1)");
+		check(r.sim.resets == 1, "not a fault: no reset");
+	}
+	{
+		Rig r;
+		scanWorld(r.sim);
+		check(r.start(), "Ready");
+		WifiNetwork out[8];
+		r.sim.hang = true;
+		r.chip->scan(out, 8);
+		check(r.runUntil(15000, [&] { return r.host.scannedCount > 0; }) && r.host.scanResult == -1,
+		      "no answer: scanned(-1) after the scan's timeout");
+		check(r.host.hasDev(DeviceEvent::Failed), "and the module is reset");
+		r.sim.hang = false;
+		check(r.runUntil(5000, [&] { return r.chip->ready(); }) && r.chip->scan(out, 8), "ready again: a new scan taken");
+	}
+}
+
 int main() {
 	testStartup();
 	testJoin();
 	testLinkLoss();
 	testDns();
+	testScan();
 	testClient(true, false);
 	testClient(false, false);
 	testClient(true, true);

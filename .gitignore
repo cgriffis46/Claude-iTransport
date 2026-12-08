@@ -1,1 +1,9 @@
 /iNetTransport/examples/stm32l432kc_atwin1500c_bringup/test
+# Build output (STM32CubeIDE, CMake): never committed. A firmware image holds
+# whatever wifi_secrets.h or aws_secrets.h it was built with.
+Debug/
+Release/
+build/
+build-*/
+wifi_secrets.h
+aws_secrets.h

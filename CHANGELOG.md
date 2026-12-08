@@ -107,6 +107,12 @@ pull request, newest first.
 
 #### Removed
 
+- STM32CubeIDE's build output ([#103](https://github.com/cgriffis46/Claude-iTransport/pull/103)) for the B-L475E-IOT01A bring-up (`Debug/`,
+  `build/`: object files, the map, the .elf/.bin/.hex), committed by mistake
+  after the bring-up moved to STM32_L475_Examples (no network or passphrase
+  in them: checked). The top-level `.gitignore` now keeps out `Debug/`,
+  `Release/`, `build/`, `build-*/`, `wifi_secrets.h` and `aws_secrets.h`
+  everywhere (no tracked file is under such a folder).
 - The B-L475E-IOT01A's examples ([#101](https://github.com/cgriffis46/Claude-iTransport/pull/101)) moved to their own repository,
   [cgriffis46/STM32_L475_Examples](https://github.com/cgriffis46/STM32_L475_Examples):
   `iNetTransport/examples/b_l475e_iot01a_bringup`,

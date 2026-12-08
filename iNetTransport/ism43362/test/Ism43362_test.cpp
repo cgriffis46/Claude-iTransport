@@ -1264,11 +1264,12 @@ static void testAccessPoint() {
 		for (size_t i = before; i < r.sim.cmds.size(); ++i)
 			if (r.sim.cmds[i][0] == 'A') c.push_back(r.sim.cmds[i]);
 		check(c.size() >= 6 && c[0] == "AS=0,L475-setup" && c[1] == "A1=3" && c[2] == "A2=k7Qm2pXa9z" && c[3] == "AC=6" &&
-		      c[4] == "AT=2" && c[5] == "A0", "AS, A1=3, A2, AC, AT, A0 (ST's order)");
+		      c[4] == "AT=2" && c[5] == "AD", "AS, A1=3, A2, AC, AT (ST's order), then AD (Zephyr's)");
+		check(r.sim.count("Z6=192.168.10.1") == 1 && r.sim.count("A0") == 0, "Z6 with the address before AD; no A0");
 		check(r.sim.apUp() && r.sim.apSsid() == "L475-setup" && r.sim.apSecurity() == 3 && r.sim.apChannel() == 6,
 		      "the module's access point is up as asked");
 		check(!r.host.addrs.empty() && r.host.addrs.back().ip == IpAddress(192, 168, 10, 1) &&
-		      r.host.addrs.back().gateway == IpAddress(192, 168, 10, 1), "the address from A0's [JOIN] line");
+		      r.host.addrs.back().gateway == IpAddress(192, 168, 10, 1), "the address given by Z6");
 		check(r.chip->accessPoint() && r.chip->linkUp() && r.chip->rssi() == 0, "accessPoint(), no RSSI");
 		const int cs = r.sim.count("CS"), cr = r.sim.count("CR");
 		r.run(20000);
@@ -1327,11 +1328,55 @@ static void testAccessPoint() {
 		check(r.clean(), "no misuse, no spinning");
 	}
 	{
+		// ST's A0, answered with its [JOIN] line (as the simulator and
+		// ST's ActivateAP have it); then as the board's module did.
+		Param p;
+		p.apStart = Param::ApStart::A0;
+		p.apAddress = IpAddress(10, 9, 8, 7);
+		Rig r(p);
+		check(r.start(), "Ready");
+		check(r.chip->startAccessPoint("L475-setup", "k7Qm2pXa9z", 6), "A0: taken");
+		check(r.runUntil(5000, [&] { return r.host.hasDev(DeviceEvent::LinkUp); }), "A0: LinkUp");
+		check(r.sim.count("A0") == 1 && r.sim.count("AD") == 0 && r.sim.count("Z6") == 0, "A0: A0, no Z6 or AD");
+		check(r.host.addrs.back().ip == IpAddress(192, 168, 10, 1), "A0: the address from its [JOIN] line");
+		check(r.clean(), "no misuse, no spinning");
+	}
+	{
+		Param p;
+		p.apAddress = IpAddress(10, 9, 8, 7);
+		Rig r(p);
+		r.sim.adJoinLine = true;
+		check(r.start(), "Ready");
+		r.chip->startAccessPoint("L475-setup", "k7Qm2pXa9z", 6);
+		check(r.runUntil(5000, [&] { return r.host.hasDev(DeviceEvent::LinkUp); }), "AD with a [JOIN] line: LinkUp");
+		check(r.sim.count("Z6=10.9.8.7") == 1 && r.host.addrs.back().ip == IpAddress(10, 9, 8, 7),
+		      "Z6's address, the one AD's [JOIN] line gives back");
+	}
+	{
+		// The board (C3.5.2.7, 2026-12-08): A0 started the access point and
+		// never answered; each time the module was reset after 20 s.
+		Param p;
+		p.apStart = Param::ApStart::A0;
+		Rig r(p);
+		r.sim.a0Silent = true;
+		check(r.start(), "Ready");
+		r.chip->startAccessPoint("L475-setup", "k7Qm2pXa9z", 6);
+		check(r.runUntil(30000, [&] { return r.host.hasDev(DeviceEvent::Failed); }) && r.sim.a0Silences == 1,
+		      "a silent A0: Failed and reset");
+		check(!r.host.hasDev(DeviceEvent::LinkUp), "no LinkUp");
+		Rig z;
+		z.sim.a0Silent = true;
+		check(z.start(), "Ready");
+		z.chip->startAccessPoint("L475-setup", "k7Qm2pXa9z", 6);
+		check(z.runUntil(5000, [&] { return z.host.hasDev(DeviceEvent::LinkUp); }) && z.sim.a0Silences == 0 &&
+		      !z.host.hasDev(DeviceEvent::Failed), "the default (AD) on the same module: up, no reset");
+	}
+	{
 		Rig r;
 		check(r.start(), "Ready");
-		r.sim.hangOn = "A0";
+		r.sim.hangOn = "AD";
 		r.chip->startAccessPoint("L475-setup", "k7Qm2pXa9z", 6);
-		check(r.runUntil(30000, [&] { return r.host.hasDev(DeviceEvent::Failed); }), "A0 never answered: Failed");
+		check(r.runUntil(30000, [&] { return r.host.hasDev(DeviceEvent::Failed); }), "AD never answered: Failed");
 		r.sim.hangOn.clear();
 		r.sim.hang = false;
 		check(r.runUntil(10000, [&] { return r.chip->accessPoint(); }), "after the reset the access point comes up");

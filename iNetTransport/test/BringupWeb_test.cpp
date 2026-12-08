@@ -389,6 +389,39 @@ static void serve(FlashRig& r) {
     for (int i = 0; i < 60; ++i) many += "abcdefgh" + std::to_string(i) + ",";
     check(run(curl + "-o /dev/null -w '%{http_code}' '" + base + "/api/tags?" + many + "&x=1'") == "414",
           "a names= too long to copy out: 414");
+    {
+        // The page's own request: every tag of its layout (in the page's
+        // embedded JSON) and the headers a desktop Chrome sends with fetch().
+        const std::string pg = page(0);
+        const size_t a = pg.find("\"tags\":[\"");
+        const size_t b = a == std::string::npos ? a : pg.find(']', a);
+        std::string list;
+        if (b != std::string::npos) {
+            for (size_t i = pg.find('"', a + 8); i != std::string::npos && i < b; i = pg.find('"', i + 1)) {
+                const size_t e = pg.find('"', i + 1);
+                if (!list.empty()) list += ',';
+                list += pg.substr(i + 1, e - i - 1);
+                i = e;
+            }
+        }
+        const std::string hdrs =
+            "-H 'Connection: keep-alive' -H 'Pragma: no-cache' -H 'Cache-Control: no-cache' "
+            "-H 'sec-ch-ua-platform: \"Windows\"' "
+            "-A 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36' "
+            "-H 'sec-ch-ua: \"Chromium\";v=\"142\", \"Google Chrome\";v=\"142\", \"Not_A Brand\";v=\"99\"' "
+            "-H 'sec-ch-ua-mobile: ?0' -H 'Accept: */*' -H 'Sec-Fetch-Site: same-origin' -H 'Sec-Fetch-Mode: cors' "
+            "-H 'Sec-Fetch-Dest: empty' -e '" + base + "/hmi.html' -H 'Accept-Encoding: gzip, deflate' "
+            "-H 'Accept-Language: en-US,en;q=0.9' ";
+        out = run(curl + "-w ' %{http_code}' " + hdrs + "'" + base + "/api/tags?names=" + list + "'");
+        size_t count = list.empty() ? 0 : 1;
+        for (char c : list) count += c == ',';
+        // {"tags":[ ]} and, a tag, {"name":"","value":} with a comma and the
+        // longest number writeTagsJson writes (6 significant digits: -1.23457e+06).
+        const size_t worst = 11 + (list.size() - (count - 1)) + count * (20 + 1 + 12);
+        check(count >= 30 && worst <= kTagsJsonBytes, "the page's whole tag list fits the answer at its longest");
+        check(list.size() > 200 && has(out, "{\"tags\":[") && has(out, "]} 200"),
+              "the page's own request (all its tags, a browser's headers): 200 and the JSON");
+    }
     check(run(curl + "-o /dev/null -w '%{http_code}' -X POST -d x " + base + "/api/tags?names=sys.heap") == "405",
           "POST /api/tags: 405 (read only)");
 

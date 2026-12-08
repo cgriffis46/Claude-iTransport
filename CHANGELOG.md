@@ -11,6 +11,16 @@ pull request, newest first.
 
 #### Added
 
+- `xWifi::startAccessPoint()` and `accessPoint()`: the device's access point
+  through the interface's thread, waiting for the link (or a refusal, at
+  once); `join()`/`leave()` end it. xWifi's copy of a passphrase is wiped
+  once the device has taken it. iDisplay's `iWifiSetup::startAccessPoint()`
+  (default none), `xWifiStatus::accessPoint`, and the shell's `wifi ap`
+  (admin: the access point's name and password shown) with the status line
+  for it. `xNet_test` and `shell_auth_test` (145 checks, 139 before) cover
+  them. For the B-L475E-IOT01A bring-up's access point test (in
+  STM32_L475_Examples); not run on a board.
+
 - ISM43362 access point and UDP responder (for the captive portal):
   `iWifiDevice::startAccessPoint()`/`accessPoint()`, and in
   `eswifi::Ism43362` ST's `ES_WIFI_ActivateAP` sequence (AS, A1, A2, AC,

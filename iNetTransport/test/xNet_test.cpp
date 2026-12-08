@@ -120,6 +120,11 @@ struct FakeWifi : iWifiDevice {
     void configure(const NetConfig&) override { host->deviceEvent(DeviceEvent::Ready); }
     uint32_t poll(uint32_t) override {
         if (pendingScan == 1 || (pendingScan == 2 && releaseScan)) { releaseScan = false; finishScan(); }
+        if (pendingJoin == 2) {
+            pendingJoin = 0;
+            joined = true;
+            host->deviceEvent(DeviceEvent::LinkUp);
+        }
         if (pendingJoin) {
             pendingJoin = 0;
             joined = (ssid == "home" && pass == "secret");
@@ -133,9 +138,22 @@ struct FakeWifi : iWifiDevice {
     void interrupt() override {}
     bool resolve(const char*) override { return false; }
     bool requestTime(const char*) override { return false; }
-    void join(const char* s, const char* p) override { ssid = s; pass = p; pendingJoin = 1; }
-    void leave() override { joined = false; host->deviceEvent(DeviceEvent::LinkDown); }
+    void join(const char* s, const char* p) override { ap = false; ssid = s; pass = p; pendingJoin = 1; }
+    void leave() override { ap = false; joined = false; host->deviceEvent(DeviceEvent::LinkDown); }
     int8_t rssi() const override { return joined ? -55 : 0; }
+
+    // Access point: refused while apRefuse, else up on the next poll.
+    bool apRefuse = false;
+    bool ap = false;
+    std::string apSsid, apPass;
+    int apChannel = 0;
+    bool startAccessPoint(const char* s, const char* p, uint8_t ch) override {
+        if (apRefuse) return false;
+        apSsid = s; apPass = p; apChannel = ch; ap = true; joined = false;
+        pendingJoin = 2;
+        return true;
+    }
+    bool accessPoint() const override { return ap; }
 
     // Scan: 0 refuse, 1 answer on the next poll, 2 never answer.
     int scanMode = 1;
@@ -458,6 +476,23 @@ int main() {
         check(eventually([&] { return dev.pendingScan == 0; }), "the old scan ends");
         dev.scanMode = 1;
         check(wifi.scan(nets, 4, 1000) == 2, "the next scan gets its own answer");
+
+        // The access point.
+        check(wifi.startAccessPoint("setup-1234", "abcdefgh12", 6, 1000) && wifi.linkUp() && wifi.accessPoint(),
+              "startAccessPoint(): up, link up, accessPoint()");
+        check(dev.apSsid == "setup-1234" && dev.apPass == "abcdefgh12" && dev.apChannel == 6,
+              "the device got the SSID, passphrase and channel");
+        check(wifi.join("home", "secret", 1000) && wifi.linkUp() && !wifi.accessPoint(), "join() ends it");
+        dev.apRefuse = true;
+        t0 = steady_clock::now();
+        check(!wifi.startAccessPoint("setup-1234", "abcdefgh12", 6, 1000) && msSince(t0) < 500 && !wifi.accessPoint(),
+              "refused by the driver: false at once");
+        dev.apRefuse = false;
+        check(!wifi.startAccessPoint(longSsid.c_str(), "abcdefgh12", 6, 100), "over-long SSID refused");
+        check(!wifi.startAccessPoint("", "abcdefgh12", 6, 100), "empty SSID refused");
+        check(wifi.startAccessPoint("setup-1234", "", 1, 1000) && dev.apPass.empty() && wifi.accessPoint(), "open");
+        wifi.leave(1000);
+        check(!wifi.linkUp() && !wifi.accessPoint(), "leave() ends it");
         quit = true;
         driver.join();
     }

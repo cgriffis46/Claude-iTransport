@@ -21,6 +21,8 @@ struct xWifiStatus {
     bool joined = false;
     int8_t rssi = 0;          // when joined
     char address[16] = {0};   // "192.168.1.20" when joined and addressed, else empty
+    bool accessPoint = false; // the link is (or is becoming) the device's own access
+                              // point: ssid is its name, joined means it is up
 };
 
 // The device's Wi-Fi as the shell sees it. Implemented by the application
@@ -45,6 +47,15 @@ public:
     // Removes the stored network and leaves it. false: the store refused.
     virtual bool forget() = 0;
     virtual void status(xWifiStatus& out) = 0;
+    // Starts the device's own access point (a setup network), in the
+    // background, leaving a joined network. Its name and password go to ssid
+    // and pass (33 and 64 bytes at least) for the shell to show; the caller
+    // wipes pass. false: none (refused, not ready, or no access point here:
+    // the default).
+    virtual bool startAccessPoint(char* ssid, char* pass) {
+        (void)ssid; (void)pass;
+        return false;
+    }
 
     // WPA2's passphrase rule (IEEE 802.11i, general knowledge): 8..63
     // printable ASCII, or 64 hex digits; empty for an open network.

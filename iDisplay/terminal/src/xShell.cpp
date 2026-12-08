@@ -38,8 +38,9 @@ static const char* const kHelpAuth[] = {
     "wifi join             join a network by its SSID (admin)",
     "wifi forget           remove the stored network (admin)",
     "wifi setup            a screen to pick or type one (admin)",
+    "wifi ap               start the setup access point (admin)",
 };
-static const uint16_t kHelpWifiLines = 6;
+static const uint16_t kHelpWifiLines = 7;
 static const uint16_t kHelpAuthLines = sizeof kHelpAuth / sizeof kHelpAuth[0];
 
 static const char* levelName(xHmiLevel l) {

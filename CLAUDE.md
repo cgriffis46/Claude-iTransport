@@ -2121,7 +2121,10 @@ safeTransport isn't run against it):
 - `iWifiDevice::scan()` (`WifiNetwork`: SSID, BSSID, RSSI, channel,
   `WifiSecurity`), answered through `iNetDeviceHost::scanned()`;
   `xWifi::scan(out, max, timeoutMs)` with a request id, so a late answer
-  isn't taken by the next scan. `eswifi::Ism43362` as ST's
+  isn't taken by the next scan. `xWifi::startAccessPoint(ssid, pass, channel,
+  timeoutMs)` the same way (2026-12-08; waits for the link, a refusal answered
+  at once; `accessPoint()`; xWifi wipes its passphrase copy once the device
+  has it). `eswifi::Ism43362` as ST's
   `ES_WIFI_ListAccessPoints`: `F0=2` then `MR` a network at a time on firmware
   3.5.2.5 and later, `F0` in one answer before; each line's fields after the
   SSID from its end; hidden networks dropped; strongest first. Answer text and
@@ -2135,10 +2138,12 @@ safeTransport isn't run against it):
   printable, 64 hex, or empty for open). The passphrase is stored in the
   clear (the module needs it). `LittleFsBlob_test` (75, power cuts).
 - iDisplay `terminal/inc/iWifiSetup.h` and `xShell::setWifi()`: admin-only
-  `wifi`, `wifi scan`, `wifi join [n]`, `wifi forget`, `wifi setup` (a VT100
+  `wifi`, `wifi scan`, `wifi join [n]`, `wifi forget`, `wifi ap` (the
+  application's `iWifiSetup::startAccessPoint()`, which hands back the name
+  and password shown; the status line says "access point"), `wifi setup` (a VT100
   screen in the shell's own thread: xScreen gets only arrow keys, the screen
   needs typing; a lone Esc after 50 ms, status every 2 s, scan timeout 20 s).
-  `shell_auth_test` 139.
+  `shell_auth_test` 145.
 - The bring-up (STM32_L475_Examples' `b_l475e_iot01a_bringup`, `TERMINAL_SHELL`, on with
   LittleFS and WEB_HMI): `console.cpp` (`xShell` on USART1, interrupt-driven
   now; users from `/etc/users`, the first admin at the terminal; salts from

@@ -135,7 +135,7 @@ protected:
     xNetInterface(iNetDevice& dev, const Config& cfg);
     ~xNetInterface() override;
 
-    enum class Op : uint8_t { Kick, Configure, Connect, Listen, Close, Join, Leave, Resolve, SyncTime, Scan };
+    enum class Op : uint8_t { Kick, Configure, Connect, Listen, Close, Join, Leave, Resolve, SyncTime, Scan, StartAp };
     struct Msg {
         Op        op = Op::Kick;
         uint8_t   sock = 0;

@@ -982,7 +982,7 @@ GNSS receivers on a UART (`iTransport`): `nmea/` holds what they share,
   the weather right; recovery after a radio fault; 25 kHz deviation not
   heard. A run with the wrong interval (station 6 at station 1's rate) was
   also heard with nothing missed: davis_rfm69 is lenient about intervals.
-- `examples/stm32/l475_davis_iss` (CMake, bare metal, `README.md`): the
+- STM32_L475_Examples' `l475_davis_iss` (CMake, bare metal, `README.md`): the
   B-L475E-IOT01A as ISS transmitter ID `ISS_TX_ID` (1). SPI3 5 MHz mode 0,
   CS PB5, SDN PB15, GPIO3 PE5 (ST's spsgrf_io.h), USART1 PB6/PB7 115200 (the
   ST-LINK VCP, ST's BSP), LED2 PB14. 80 MHz MSI+PLL trimmed by the LSE; the
@@ -1718,7 +1718,7 @@ then a bring-up firmware (written, not run on the board yet: below).
   callback may start the next transfer, as ST's SPI_CloseRxTx_ISR sets the
   state READY first) and a wire that carries the words to `SimIsm43362`,
   with `eswifi::Ism43362` on top.
-- `examples/b_l475e_iot01a_st_trace` (`README.md`): ST's WiFi_HTTP_Server
+- STM32_L475_Examples' `b_l475e_iot01a_st_trace` (`README.md`): ST's WiFi_HTTP_Server
   from the STM32CubeL4 package, unchanged, with `trace.c` linked in by
   `--wrap` (SPI_WIFI_SendData/ReceiveData, __io_putchar, WIFI_Connect): every
   command and answer on USART1 with times, from an 8 KB ring in SRAM2 (ST's
@@ -1726,7 +1726,7 @@ then a bring-up firmware (written, not run on the board yet: below).
   server loop is WaitServerConnection (MR, P?, 100 ms) then P5=10, one
   connection at a time. The owner runs it to give a log of ST's own code on
   the module. Built, not run.
-- `examples/b_l475e_iot01a_bringup` (CMake, FreeRTOS + CMSIS-RTOS2,
+- STM32_L475_Examples' `b_l475e_iot01a_bringup` (CMake, FreeRTOS + CMSIS-RTOS2,
   `README.md`): 80 MHz MSI+PLL trimmed by the LSE, HAL tick on TIM6, log on
   USART1 (PB6/PB7, the ST-LINK VCP), SPI3 at /8 (10 MHz, ST's; Zephyr uses
   2 MHz) or `-DWIFI_SPI_PRESCALER`, EXTI1 for READY, the SPIRIT1 shut down
@@ -1779,7 +1779,7 @@ MXCHIP module); nothing of it is used.
   is gone: the client reconnects on the same simulated socket, and a late send
   lands in the next connection (it did, as alternating decode errors).
   Certificates: `tls/test/make_tls_client_certs.sh` -> `TlsClientCerts.h`.
-- `examples/b_l475e_iot01a_bringup` builds `b_l475e_iot01a_aws` too with
+- STM32_L475_Examples' `b_l475e_iot01a_bringup` builds `b_l475e_iot01a_aws` too with
   `-DMBEDTLS_DIR`: the bring-up's steps, then `Core/Src/aws.cpp` (status to
   `dt/<thing>/status` every 30 s, QoS 1; `cmd/<thing>/#` logged; handshake
   failures explained). `aws_secrets.h` (git-ignored, `.example` beside it),
@@ -1873,7 +1873,7 @@ datalogging.
   the handle as ST's BSP sets it, the interrupt run at each yield; data,
   power-down, the erratum, faults (hang, TEF, stuck busy, beyond FSIZE, no
   chip), LittleFS. 20 deliberate breaks caught across both tests.
-- The bring-up (`examples/b_l475e_iot01a_bringup`, `Core/Src/flash.cpp`):
+- The bring-up (STM32_L475_Examples' `b_l475e_iot01a_bringup`, `Core/Src/flash.cpp`):
   QUADSPI as ST's BSP (PE10..PE15 AF10, prescaler 2, FIFO threshold 4, half
   cycle shift, 8 MB, CS high 1 cycle, mode 0; its interrupt at priority 6),
   `QspiNorFlash` yielding with `osDelay(1)` (nothing wakes it from the
@@ -1885,7 +1885,7 @@ datalogging.
   without LittleFS. Not run on the board.
 
 ### iNetTransport: the web HMI on the QSPI flash (B-L475E-IOT01A)
-The owner's plan's next step (2026-12-07), in `examples/b_l475e_iot01a_bringup`:
+The owner's plan's next step (2026-12-07), in STM32_L475_Examples' `b_l475e_iot01a_bringup`:
 - `hmi/bringup.json` (SSD1306 128x64, four screens: board, Wi-Fi, flash, web;
   19 tags). CMake runs iDisplay's `hmi_gen.py` on it; `tools/embed_pages.py`
   (stdlib Python) turns the preview page (37.7 KB) and a gzipped copy (12 KB,
@@ -1928,7 +1928,7 @@ The owner's plan's next step (2026-12-07), in `examples/b_l475e_iot01a_bringup`:
 ### iNetTransport: the data log, sensors and time (B-L475E-IOT01A)
 The owner's plan's next step (2026-12-07; their choices: the HTS221 and
 LPS22HB, the RTC set from an HTTP Date header, daily CSV files downloaded
-over the web), in `examples/b_l475e_iot01a_bringup`:
+over the web), in STM32_L475_Examples' `b_l475e_iot01a_bringup`:
 - `storage/inc/iLogStore.h`: append (with a prefix for a new or empty file),
   list a folder, remove, space; `Result` Ok/Busy/NoSpace/Failed.
   `HttpLittleFsFiles` implements it, under its root (so a log under /www is
@@ -2094,7 +2094,7 @@ safeTransport isn't run against it):
   screen in the shell's own thread: xScreen gets only arrow keys, the screen
   needs typing; a lone Esc after 50 ms, status every 2 s, scan timeout 20 s).
   `shell_auth_test` 139.
-- The bring-up (`examples/b_l475e_iot01a_bringup`, `TERMINAL_SHELL`, on with
+- The bring-up (STM32_L475_Examples' `b_l475e_iot01a_bringup`, `TERMINAL_SHELL`, on with
   LittleFS and WEB_HMI): `console.cpp` (`xShell` on USART1, interrupt-driven
   now; users from `/etc/users`, the first admin at the terminal; salts from
   the RNG; once it runs `log_printf()` goes to an `xLogLines` ring of 32,
@@ -2383,6 +2383,24 @@ STM32L432KC (L4).
 - Link order in an application: MMC56x3/LSM303DLHC library, then
   iSensor, then iTransport. The repo's README.md has the full setup.
 
+## Related repository: cgriffis46/STM32_L475_Examples
+
+The B-L475E-IOT01A's firmware moved there on 2026-12-08 (the owner's choice:
+the bring-up had grown past an example of iNetTransport): `b_l475e_iot01a_bringup`
+(FreeRTOS: Wi-Fi, QSPI flash and LittleFS, sensors, web HMI, data log,
+console), `b_l475e_iot01a_st_trace` (ST's WiFi_HTTP_Server traced) and
+`l475_davis_iss` (the bare-metal simulated Davis ISS). The notes on them above
+stay here as their record up to the move; new ones go in that repository's
+CLAUDE.md. It vendors this repository's modules into `lib/Claude-iTransport`
+with `sync_from_claude_itransport.sh` (only tracked files, no tests or
+examples, plus the L432 bring-up's `services.cpp`/`services.h`, which the L475
+bring-up serves echo with; `SOURCE.txt` records the commit) and LittleFS
+v2.9.3 into `lib/littlefs`. `BringupWeb_test` stays here and builds the
+bring-up's `web.cpp` and `resetlog.cpp` from a checkout of it next to this one
+(`../STM32_L475_Examples`) or `-DL475_EXAMPLES_DIR`; without one it is skipped.
+Changing `services.cpp`, the HTTP, storage or ISM43362 code: build that
+repository after syncing.
+
 ## Related repositories: the example projects
 
 cgriffis46/STM32-xSensor-Library (STM32CubeIDE projects: the NUCLEO-L432KC
@@ -2591,6 +2609,9 @@ which records the commit in `SOURCE.txt`; fix bugs here, then sync.
     `wifi` commands and screen, and the bring-up's console on USART1.
 61. The B-L475E-IOT01A bring-up's SRAM1 freed: the large fixed objects and
     part of the FreeRTOS heap (heap_5, two regions) moved to SRAM2.
+62. The B-L475E-IOT01A's examples (the bring-up, the ST trace and the
+    simulated Davis ISS) moved to their own repository,
+    cgriffis46/STM32_L475_Examples, with the modules they use vendored.
 
 ## Open items
 

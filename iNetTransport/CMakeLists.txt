@@ -273,10 +273,15 @@ if(SENSOR_FW_BUILD_TESTS)
     # The B-L475E-IOT01A bring-up's web HMI (web.cpp) as the firmware builds
     # it: the HMI page made by iDisplay's hmi_gen.py and embedded by its
     # tools/embed_pages.py, installed on LittleFS on a simulated MX25R6435F,
-    # served on SocketNetDevice to curl. Needs LITTLEFS_DIR and Python 3.
+    # served on SocketNetDevice to curl. Needs LITTLEFS_DIR, Python 3 and the
+    # bring-up, which lives in cgriffis46/STM32_L475_Examples: a clone next to
+    # this repository's, or L475_EXAMPLES_DIR.
+    set(L475_EXAMPLES_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../STM32_L475_Examples" CACHE PATH
+        "A cgriffis46/STM32_L475_Examples checkout, for BringupWeb_test")
     find_package(Python3 COMPONENTS Interpreter)
-    if(UNIX AND NOT INET_SOCKETS_LWIP AND TARGET inet_littlefs AND Python3_Interpreter_FOUND)
-        set(L475_DIR ${CMAKE_CURRENT_SOURCE_DIR}/examples/b_l475e_iot01a_bringup)
+    if(UNIX AND NOT INET_SOCKETS_LWIP AND TARGET inet_littlefs AND Python3_Interpreter_FOUND
+       AND EXISTS "${L475_EXAMPLES_DIR}/b_l475e_iot01a_bringup/Core/Src/web.cpp")
+        set(L475_DIR ${L475_EXAMPLES_DIR}/b_l475e_iot01a_bringup)
         set(IDISPLAY_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../iDisplay)
         set(L475_HMI ${CMAKE_CURRENT_BINARY_DIR}/l475_hmi)
         add_custom_command(OUTPUT ${L475_HMI}/bringup_preview.html

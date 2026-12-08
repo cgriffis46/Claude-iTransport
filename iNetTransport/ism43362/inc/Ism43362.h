@@ -289,6 +289,10 @@ private:
 	uint16_t _rxLen = 0;
 	char*    _body = nullptr;            // into _rx, NUL-terminated
 	uint16_t _bodyLen = 0;
+	const char* _msg = nullptr;   // "[SOMA]...[EOMA]" messages the module put ahead of an answer (not MR's or a scan's)
+	uint16_t _msgLen = 0;
+	bool _staleJoin = false;      // C0 said "Already connected!": leave (CD) first, then join
+	void stripMessages();
 
 	std::atomic<uint32_t> _stCommands{0}, _stErrors{0}, _stTimeouts{0}, _stRestarts{0},
 		_stJoins{0}, _stLinkLosses{0}, _stRx{0}, _stTx{0}, _stRelistens{0};

@@ -447,6 +447,32 @@ uint32_t Ism43362::runCommand(uint32_t nowMs) {
 // Ok: ends "\r\nOK\r\n> " (after the 0x15 padding); the body is what's
 // between the leading "\r\n" and that. Error: "ERROR" anywhere else. Other:
 // neither (R0 on a closed connection; the prompt).
+// On the board (2026-12-08) messages waiting for MR came ahead of other
+// answers ("[SOMA][TCP SVR] Accepted 192.168.1.216:80[EOMA]\r\n\r\n" then
+// P?'s fields; a CS answer read so lost the link). They are taken off the
+// body here and looked at in finish(). MR's and a scan's answers are made of
+// them, so those are left alone.
+void Ism43362::stripMessages() {
+	_msg = nullptr;
+	_msgLen = 0;
+	if (_op == Op::Messages || _op == Op::ScanAll || _op == Op::ScanFirst || _op == Op::ScanNext || _op == Op::Read ||
+	    _op == Op::Send || _op == Op::Prompt)
+		return;   // R0's body is the connection's data
+	const char* p = _body;
+	const char* end = _body + _bodyLen;
+	while (end - p >= 6 && memcmp(p, "[SOMA]", 6) == 0) {
+		const char* e = static_cast<const char*>(findBytes(p, static_cast<size_t>(end - p), "[EOMA]"));
+		if (e == nullptr) break;
+		if (_msg == nullptr) _msg = p;
+		p = e + 6;
+		_msgLen = static_cast<uint16_t>(p - _msg);
+		while (p < end && (*p == '\r' || *p == '\n')) ++p;
+	}
+	if (_msg == nullptr) return;
+	_bodyLen = static_cast<uint16_t>(end - p);
+	_body = const_cast<char*>(p);
+}
+
 Ism43362::Res Ism43362::classify() {
 	uint16_t n = _rxLen;
 	while (n && _rx[n - 1] == kPad) --n;
@@ -463,11 +489,13 @@ Ism43362::Res Ism43362::classify() {
 		*end = 0;
 		_body = body;
 		_bodyLen = static_cast<uint16_t>(end - body);
+		stripMessages();
 		return Res::Ok;
 	}
 	_body = body;
 	_bodyLen = static_cast<uint16_t>(t + len - body);
-	if (findBytes(body, _bodyLen, "ERROR")) {
+	stripMessages();
+	if (findBytes(_body, _bodyLen, "ERROR")) {
 		++_stErrors;
 		return Res::Error;
 	}
@@ -507,6 +535,7 @@ void Ism43362::finish(Res r, uint32_t nowMs) {
 	_opSock = -1;
 	Sock* k = si >= 0 ? &_s[si] : nullptr;
 	const bool sameReq = k && k->gen == _opGen;
+	if (_msg != nullptr) markAccepted(_msg, _msgLen, nowMs);
 
 	switch (op) {
 	case Op::None:
@@ -546,6 +575,13 @@ void Ism43362::finish(Res r, uint32_t nowMs) {
 		break;
 
 	case Op::Join: {
+		if (r != Res::Ok && findBytes(_body, _bodyLen, "Already connected") != nullptr) {
+			// The module is still joined (the driver thought the link lost):
+			// leave with CD, then join again at once.
+			_staleJoin = true;
+			_leaveReq = true;
+			return;
+		}
 		if (r != Res::Ok) { joinFailed(nowMs); return; }
 		// "[JOIN   ] SSID,192.168.2.18,0,0" (Zephyr's comment): the address
 		// third from the end, since the SSID may hold commas.
@@ -689,13 +725,7 @@ void Ism43362::finish(Res r, uint32_t nowMs) {
 		// WaitServerConnection). ST reads the peer's address from field 2
 		// there, but its AT_ParseTransportSettings calls field 2 the local
 		// address and field 4 the remote one: only "not 0.0.0.0" is relied on.
-		// The board's module put waiting messages ("[SOMA][TCP SVR] Accepted
-		// ip:port[EOMA]") ahead of the fields: read after the last of them.
-		const char* from = _body;
-		for (const char* m = strstr(from, "[EOMA]"); m != nullptr; m = strstr(from, "[EOMA]")) from = m + 6;
-		markAccepted(_body, static_cast<size_t>(from - _body), nowMs);
-		while (*from == '\r' || *from == '\n') ++from;
-		const char* c = strchr(from, ',');
+		const char* c = strchr(_body, ',');   // messages ahead of the fields were taken off in classify()
 		char f[16] = {0};
 		IpAddress ip;
 		if (c) {
@@ -1099,7 +1129,8 @@ uint32_t Ism43362::idle(uint32_t nowMs) {
 	if (_leaveReq) {
 		_joining = false;
 		_joinStep = 0;
-		if (_linkUp) {
+		if (_linkUp || _staleJoin) {
+			_staleJoin = false;
 			text(Op::Leave, _p.cmdTimeoutMs, nowMs, "CD\r");
 			return 0;
 		}

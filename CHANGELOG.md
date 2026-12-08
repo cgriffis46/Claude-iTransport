@@ -43,10 +43,13 @@ pull request, newest first.
   no longer holds the only client slot (a second device couldn't open the
   page). The relistens are on the Wi-Fi stats line.
 
-- ISM43362: a P? answer that starts with waiting messages
-  ("[SOMA][TCP SVR] Accepted ip:port[EOMA]", as the board's module sent) is
-  read after them, and an Accepted among them makes the other listening
-  sockets look at once. `SimIsm43362::messagesInPeer`; `Ism43362_test` 340.
+- ISM43362: messages the module puts ahead of an answer
+  ("[SOMA][TCP SVR] Accepted ip:port[EOMA]", waiting for MR) are taken off
+  every answer but MR's, a scan's and R0's data, and looked at for
+  "Accepted". On the board one came ahead of a P? answer and one ahead of a
+  CS answer, which read as "not joined": the link was dropped and the
+  rejoin answered "Already connected!". That answer now leaves (CD) and
+  joins again. `SimIsm43362::messagesAhead`, `csZero`; `Ism43362_test` 361.
 
 - ISM43362: a socket's set-up stops only what that socket runs (P6=0 for a
   client, P5=0 for a server). On the board (firmware C3.5.2.7) the time

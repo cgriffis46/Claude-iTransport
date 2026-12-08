@@ -392,6 +392,18 @@ uint32_t Ism43362::runCommand(uint32_t nowMs) {
 		_rxLen = _bus.esReadLength();
 		if (_rxLen > kRxBuf) _rxLen = kRxBuf;
 		const Res r = classify();
+		if (_p.answerTap) {
+			uint16_t n = 0;
+			while (n < _txLen && _tx[n] != '\r') ++n;
+			Answer a;
+			a.cmd = reinterpret_cast<const char*>(_tx);
+			a.cmdLen = n;
+			a.body = _body;
+			a.bodyLen = _bodyLen;
+			a.result = r == Res::Ok ? 0 : r == Res::Error ? 1 : 2;
+			a.scan = _op == Op::ScanAll || _op == Op::ScanFirst || _op == Op::ScanNext;
+			_p.answerTap(_p.answerCtx, a);
+		}
 		_state = State::Idle;
 		finish(r, nowMs);
 		return 0;

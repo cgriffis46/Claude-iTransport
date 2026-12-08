@@ -428,6 +428,19 @@ name).
 
 ## What isn't known
 
+**On the board** (the owner's, 2026-12-08, the first run): the clock (80 MHz,
+LSE running), the QSPI flash (the MX25R6435F, ID C22817, quad I/O, high
+performance at 40 MHz, one status write), LittleFS (formatted on that first
+start and mounted in 93 ms), the console (no users: the first admin made at
+the terminal, logins), both sensors (HTS221 27.5 C 29.4 %RH, LPS22HB 1007.45
+hPa) and the memory layout (heap_5 in both regions: 50.7 KB free before the
+network starts) all worked. The Wi-Fi didn't: a scan answered without error
+and found no networks, and about one module command in twenty is answered
+ERROR (which ones wasn't seen). The firmware now logs every ERROR with its
+command and each line of a scan's answers (`[wifi] scan ...`, `[wifi] ERROR
+...`; `eswifi::Param::answerTap`), and with the console the stats lines come
+every minute (`STATS_PERIOD_MS`), so `log` still holds them.
+
 - **The memory layout on the board**: built and linked, never run. Whether
   `.preinit_array` runs before the first allocation (newlib's
   `__libc_init_array` is meant to run it first; read in the startup file,

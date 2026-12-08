@@ -148,9 +148,15 @@
 #define LOG_MIN_FREE_KB 512u
 #endif
 
-/* How often the statistics line is logged, ms. */
+/* How often the statistics lines are logged, ms. With the console a minute:
+ * its log keeps CONSOLE_LOG_LINES lines, and ten lines every 10 s pushed
+ * everything else out of `log` within half a minute (seen on the board). */
 #ifndef STATS_PERIOD_MS
+#if BRINGUP_SHELL
+#define STATS_PERIOD_MS 60000
+#else
 #define STATS_PERIOD_MS 10000
+#endif
 #endif
 
 #endif /* BRINGUP_CONFIG_H */

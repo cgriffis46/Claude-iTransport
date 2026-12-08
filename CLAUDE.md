@@ -2046,6 +2046,14 @@ safeTransport isn't run against it):
   wildcard would have caught a `.sram2_bss` name and loaded it from ROM).
   Heap 72 KB with the console. 208 KB flash, 93.8 KB RAM + 9.3 KB SRAM2; 177
   KB / 89.7 KB without the console. Not run on the board or in PuTTY.
+- First run on the board (the owner's, 2026-12-08): the clock, the QSPI flash
+  (ID C22817, quad, high performance at 40 MHz), LittleFS (formatted, mounted
+  in 93 ms), the console (the first admin made at the terminal), the HTS221 and
+  LPS22HB and heap_5 in both regions (50.7 KB free before the network) worked.
+  The ISM43362's scan answered without error and found no networks, and about
+  one command in twenty was answered ERROR: `eswifi::Param::answerTap` and the
+  bring-up's `[wifi] scan`/`[wifi] ERROR` log lines were added to see why. With
+  the console the stats lines come every minute (they had filled `log`).
 - SRAM2 for the rest (2026-12-08, the owner's choice of two of the ways
   offered to free SRAM1; removing PLCTransport wasn't one, since the bring-up
   never used it):

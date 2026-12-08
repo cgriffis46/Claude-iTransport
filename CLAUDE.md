@@ -1644,7 +1644,12 @@ then a bring-up firmware (written, not run on the board yet: below).
   the peer's close). Ending every connection with P5=0 and starting again
   with P5=1 took no connection after the third start on the board
   (2026-12-08; `keepListening = false` does that still). P5=11/P5=10 are
-  ST's; not yet run on the board. A peer is seen when P?'s second
+  ST's; run on the board (2026-12-08: hundreds of connections on one start).
+  After a lost link without a module reset (CS 0, C0's "Already connected!",
+  CD), or a refused server start, the next set-up sends one P5=0 first (the
+  module may keep a server the driver forgot; a guess from the board's error
+  flood after a rejoin) and fails the other server sockets with it
+  (`stats().cleanups`). A peer is seen when P?'s second
   field isn't 0.0.0.0 (ST's test; ST's own code disagrees on what that field
   is, so only that is relied on). Close: P6=0, P5=10 or P5=0. Receive: R1 (room in
   the host, at most 1460), R2 (`readWaitMs`), R0; data delivered and R0

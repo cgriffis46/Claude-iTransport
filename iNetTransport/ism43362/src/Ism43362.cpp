@@ -73,6 +73,7 @@ Stats Ism43362::stats() const {
 	s.rxBytes = _stRx.load(std::memory_order_relaxed);
 	s.txBytes = _stTx.load(std::memory_order_relaxed);
 	s.relistens = _stRelistens.load(std::memory_order_relaxed);
+	s.cleanups = _stCleanups.load(std::memory_order_relaxed);
 	return s;
 }
 
@@ -523,6 +524,7 @@ uint32_t Ism43362::fault(uint32_t nowMs, bool timeout) {
 	_joining = false;
 	loseLink(false);
 	dropSockets(SocketEvent::Failed);
+	clearLeftovers();   // the reset clears the module
 	if (_dnsBusy) {
 		_dnsBusy = false;
 		if (_host) _host->resolved(false, IpAddress());
@@ -692,7 +694,9 @@ void Ism43362::finish(Res r, uint32_t nowMs) {
 		break;
 
 	case Op::Stop:          // P6=0 / P5=0: refused when nothing was running, so not checked
+		if (_cleanupSock >= 0 && si == _cleanupSock) cleanedUp(static_cast<uint8_t>(si));   // sent, superseded or not
 		if (!sameReq) break;
+		if (k->step == 0) k->leftoverClient = false;
 		++k->step;
 		if (k->req && k->want == Sock::Closed) {
 			sockClosed(static_cast<uint8_t>(si));
@@ -724,6 +728,9 @@ void Ism43362::finish(Res r, uint32_t nowMs) {
 	case Op::Start: {
 		const bool server = k->want == Sock::Listening;
 		if (r != Res::Ok) {
+			// A refused server start: the module may run one the driver lost
+			// track of on this socket or port; the next set-up stops it first.
+			if (server) _leftoverServer = true;
 			if (sameReq) reqFailed(static_cast<uint8_t>(si));
 			break;
 		}
@@ -884,6 +891,15 @@ void Ism43362::loseLink(bool lost) {
 	if (!_linkUp) return;
 	_linkUp = false;
 	_rssi = 0;
+	if (_ready) {
+		// No reset: what the module was running may still run (whether a lost
+		// link or CD ends it isn't known). The next set-up stops it first.
+		for (uint8_t i = 0; i < kSockets; ++i) {
+			Sock& k = _s[i];
+			if (k.kept || (k.mode != Sock::Closed && k.server)) _leftoverServer = true;
+			if (k.mode != Sock::Closed && !k.server) k.leftoverClient = true;
+		}
+	}
 	dropSockets(SocketEvent::Failed);
 	NetConfig none;
 	none.dhcp = true;
@@ -921,6 +937,33 @@ void Ism43362::markAccepted(const char* text, size_t n, uint32_t nowMs) {
 			k.nextPeer = nowMs;
 		}
 	}
+}
+
+// P5=0 for a server the module may have kept went out on socket s. On the
+// board P5=0 stopped every socket's server, so the others are failed too and
+// listen again (their next start is plain: nothing is left over now).
+void Ism43362::cleanedUp(uint8_t s) {
+	_leftoverServer = false;
+	_cleanupSock = -1;
+	for (uint8_t i = 0; i < kSockets; ++i) {
+		if (i == s) continue;
+		Sock& k = _s[i];
+		k.kept = false;
+		if (k.mode == Sock::Closed || !k.server) continue;
+		k.mode = Sock::Closed;
+		k.server = false;
+		if (k.req) {
+			k.step = 0;   // a close or re-listen under way goes on from the start
+			continue;
+		}
+		emitSock(i, SocketEvent::Failed);
+	}
+}
+
+void Ism43362::clearLeftovers() {
+	_leftoverServer = false;
+	_cleanupSock = -1;
+	for (uint8_t i = 0; i < kSockets; ++i) _s[i].leftoverClient = false;
 }
 
 // Everything on the module is gone (a reset, a lost network).
@@ -1049,13 +1092,20 @@ bool Ism43362::nextSockReq(uint8_t s, uint32_t nowMs) {
 	// P5=0 on a socket with no server answered "[TCP TSK] Killed" and stopped
 	// the server another socket was running: a time client's set-up ended
 	// the web server's listen.
-	const bool hasClient = k.mode != Sock::Closed && !k.server;
-	const bool hasServer = (k.mode != Sock::Closed && k.server) || k.kept;   // a kept one on another port, or a connect
+	const bool hasClient = (k.mode != Sock::Closed && !k.server) || k.leftoverClient;
+	const bool ownServer = (k.mode != Sock::Closed && k.server) || k.kept;   // a kept one on another port, or a connect
+	const bool hasServer = ownServer || _leftoverServer;
 	if (k.step == 0 && !hasClient) k.step = 1;
 	if (k.step == 1 && !hasServer) k.step = 2;
 	switch (k.step) {
 	case 0: put("P6=0\r"); return sockCmd(s, Op::Stop, _p.cmdTimeoutMs, nowMs);
-	case 1: put("P5=0\r"); return sockCmd(s, Op::Stop, _p.cmdTimeoutMs, nowMs);
+	case 1:
+		if (_leftoverServer) {
+			_cleanupSock = static_cast<int8_t>(s);
+			++_stCleanups;
+		}
+		put("P5=0\r");
+		return sockCmd(s, Op::Stop, _p.cmdTimeoutMs, nowMs);
 	case 2: put("P1=0\r"); return sockCmd(s, Op::SetType, _p.cmdTimeoutMs, nowMs);   // TCP
 	case 3: put("P2="); putU(k.localPort); put("\r"); return sockCmd(s, Op::SetLocalPort, _p.cmdTimeoutMs, nowMs);
 	case 4:

@@ -167,10 +167,10 @@ bool waitFor(const char *what, uint32_t ms, F done) {
 
 void logChipStats(const char *prefix) {
 	const eswifi::Stats s = g_chip->stats();
-	log_printf("%s%lu commands, %lu errors, %lu timeouts, %lu resets, %lu relistens, READY rose %lu times, %lu transfers aborted",
+	log_printf("%s%lu commands, %lu errors, %lu timeouts, %lu resets, %lu relistens, %lu cleanups, READY rose %lu times, %lu transfers aborted",
 	           prefix, static_cast<unsigned long>(s.commands), static_cast<unsigned long>(s.errors),
 	           static_cast<unsigned long>(s.timeouts), static_cast<unsigned long>(s.restarts),
-	           static_cast<unsigned long>(s.relistens),
+	           static_cast<unsigned long>(s.relistens), static_cast<unsigned long>(s.cleanups),
 	           static_cast<unsigned long>(g_bus->esReadyRises()), static_cast<unsigned long>(g_bus->aborts()));
 }
 
@@ -223,13 +223,15 @@ void tapText(const char* tag, const char* cmd, unsigned cmdLen, const char* p, u
 	char now[128];
 	snprintf(now, sizeof now, "%s %.*s: %s%s", tag, static_cast<int>(cmdLen), cmd, line, k + 4 >= sizeof line ? "..." : "");
 	if (strcmp(now, last) == 0) {
+		// The summary repeats the line: the first one scrolls out of the
+		// console's 32-line log long before 100 repeats.
 		if (++repeats == 100) {
-			log_printf("[wifi] (the line above 100 more times)");
+			log_printf("[wifi] (100 more) %s", now);
 			repeats = 0;
 		}
 		return;
 	}
-	if (repeats > 0) log_printf("[wifi] (the line above %u more times)", repeats);
+	if (repeats > 0) log_printf("[wifi] (%u more) %s", repeats, last);
 	repeats = 0;
 	memcpy(last, now, sizeof last);
 	log_printf("[wifi] %s", now);

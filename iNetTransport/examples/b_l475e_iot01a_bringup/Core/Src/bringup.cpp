@@ -50,6 +50,7 @@
 #include "Stm32EsWifiSpiBus.h"
 #include "Ism43362.h"
 #include "xWifi.h"
+#include "ram2.h"
 
 namespace {
 
@@ -192,13 +193,13 @@ void wifiStart() {
 		WIFI_READY_GPIO_Port, WIFI_READY_Pin,
 		WIFI_WAKE_HIGH != 0,
 	};
-	static Stm32EsWifiSpiBus bus(&hspi3, pins);
-	static eswifi::Ism43362 chip(eswifi::Param(), bus);
+	RAM2_BSS static Stm32EsWifiSpiBus bus(&hspi3, pins);
+	RAM2_BSS static eswifi::Ism43362 chip(eswifi::Param(), bus);
 	xNetInterface::Config cfg;
 	cfg.maxSockets = eswifi::kSockets;   // the echo clients and one spare
 	cfg.rxBufBytes = 1460;               // one R0's worth
 	cfg.ntpIntervalMs = 0;               // the module gives no time
-	static xWifi wifi(chip, cfg);
+	RAM2_BSS static xWifi wifi(chip, cfg);
 	bus.begin();
 	g_bus = &bus;
 	g_chip = &chip;

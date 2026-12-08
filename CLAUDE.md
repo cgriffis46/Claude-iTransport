@@ -2046,6 +2046,27 @@ safeTransport isn't run against it):
   wildcard would have caught a `.sram2_bss` name and loaded it from ROM).
   Heap 72 KB with the console. 208 KB flash, 93.8 KB RAM + 9.3 KB SRAM2; 177
   KB / 89.7 KB without the console. Not run on the board or in PuTTY.
+- SRAM2 for the rest (2026-12-08, the owner's choice of two of the ways
+  offered to free SRAM1; removing PLCTransport wasn't one, since the bring-up
+  never used it):
+  - `RAM2_BSS` (`Core/Inc/ram2.h`) puts the large fixed objects in
+    `.ram2_bss`, after `.ram2_noload`: the Wi-Fi chip, its bus and `xWifi`,
+    LittleFS, the file store, the data log, the web server, the time client
+    and `g_setup`, 12.8 KB.
+  - The FreeRTOS heap is heap_5 (`Core/Src/memory.cpp`), in two regions:
+    what SRAM2 has left (the linker script's `._ram2_heap`, at least
+    `BRINGUP_HEAP_SRAM2`, 8 KB, checked by an ASSERT against a symbol
+    memory.cpp defines in assembler), then `configTOTAL_HEAP_SIZE - 8 KB`
+    in SRAM1.
+  - Both are set up from `.preinit_array`: after the startup code zeroes
+    `.bss`, before any constructor and so before any allocation.
+  - SRAM1 with the console: 73.0 KB of 96 (was 93.8). The heap is 64 + 9.9
+    KB (was 72). Without the console: 68.9 KB of SRAM1. The AWS build, with
+    a throwaway thing: 83.9 KB of SRAM1 (was 94.4), heap 72 + 24.8 KB.
+  - Nothing in SRAM2 is a DMA buffer, and nothing should be: whether DMA
+    reaches 0x10000000 wasn't checked.
+  - Not run on the board. BringupWeb_test passes (web.cpp has the marker;
+    it's empty off ARM).
 
 ## Debugging on hardware
 
@@ -2483,6 +2504,8 @@ which records the commit in `SOURCE.txt`; fix bugs here, then sync.
 60. Wi-Fi set up at the terminal on the B-L475E-IOT01A: the ISM43362's
     scan, `LittleFsBlob` stores for users and the network, `xShell`'s
     `wifi` commands and screen, and the bring-up's console on USART1.
+61. The B-L475E-IOT01A bring-up's SRAM1 freed: the large fixed objects and
+    part of the FreeRTOS heap (heap_5, two regions) moved to SRAM2.
 
 ## Open items
 

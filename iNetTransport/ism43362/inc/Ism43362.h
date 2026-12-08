@@ -191,6 +191,7 @@ private:
 	uint32_t idle(uint32_t nowMs);
 	bool nextJoin(uint32_t nowMs);
 	void scanLine(const char* line, size_t len);
+	void scanLines(bool lastWhole);
 	void scanDone(int count);
 	bool scanEach() const;
 	bool nextSockReq(uint8_t s, uint32_t nowMs);

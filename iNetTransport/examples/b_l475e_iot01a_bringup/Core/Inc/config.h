@@ -55,10 +55,11 @@
 #define WEB_PORT 80
 #endif
 /* How long the ISM43362 may take to answer a command before it is reset
- * (the driver's default is 2000 ms; P? took longer about once a minute on
- * the board, 2026-12-08). */
+ * (the driver's default is 2000 ms). 10 s on the board (2026-12-08) showed the
+ * module frozen, READY low with no rise, not slow; the slowest real answer
+ * seen was C0's 2.9 s, which has its own limit (joinTimeoutMs). */
 #ifndef WIFI_CMD_TIMEOUT_MS
-#define WIFI_CMD_TIMEOUT_MS 10000
+#define WIFI_CMD_TIMEOUT_MS 3000
 #endif
 /* 1: the module's answers to the socket commands (P0..P8, and P? and MR
  * when they change) in the log, the first 60 of them; for chasing the

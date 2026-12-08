@@ -511,6 +511,50 @@ static void testServerManyClients() {
 	check(r.clean(), "no misuse, no spinning");
 }
 
+// The board's module (2026-12-08) hung on a P? sent 1 ms after P5=10 while
+// a second browser's connection waited: nothing goes for releaseSettleMs.
+static int serveAfterRelease(uint32_t settleMs, Rig& r) {
+	r.sim.stopsLikeBoard = true;
+	r.sim.messagesAhead = true;
+	r.sim.releaseFreezeMs = 100;
+	if (!r.up()) return -1;
+	int served = 0;
+	for (int i = 0; i < 6; ++i) {
+		if (!r.chip->listen(0, 80)) break;
+		if (!r.runUntil(1000, [&] { return r.host.count(0, SocketEvent::Listening) == i + 1; })) break;
+		if (r.sim.remoteConnect(80, IpAddress(192, 168, 1, 216), static_cast<uint16_t>(50000 + i)) != 0) break;
+		if (!r.runUntil(2000, [&] { return r.host.count(0, SocketEvent::Connected) == i + 1; })) break;
+		auto req = pattern(100, static_cast<uint8_t>(i));
+		r.sim.remoteSend(0, req);
+		if (r.drain(0, req.size(), 1000) != req) break;
+		r.chip->close(0);
+		if (!r.runUntil(1000, [&] { return r.host.count(0, SocketEvent::Closed) == i + 1; })) break;
+		r.run(settleMs + 50);
+		++served;
+	}
+	return served;
+}
+
+static void testReleaseSettle() {
+	std::printf("quiet after P5=10 (a waiting connection)\n");
+	{
+		Rig r;
+		const int served = serveAfterRelease(300, r);
+		check(served == 6, "6 clients served with the default settle");
+		check(r.sim.releases == 6 && r.sim.releaseFreezes == 0, "no command inside the window");
+		check(r.chip->stats().restarts == 0, "no reset");
+		check(r.clean(), "no misuse, no spinning");
+	}
+	{
+		Param p;
+		p.releaseSettleMs = 0;
+		Rig r(p);
+		serveAfterRelease(0, r);
+		check(r.sim.releaseFreezes >= 1, "without it the next command hangs the module");
+	}
+}
+
+
 // The old way (keepListening false) on the same module: what the board did.
 static void testServerRestartsLeak() {
 	std::printf("P5=0 / P5=1 per connection on a module that leaks them\n");
@@ -1161,6 +1205,7 @@ int main() {
 	testServer();
 	testServerKeptByClients();
 	testServerManyClients();
+	testReleaseSettle();
 	testServerRestartsLeak();
 	testServerAfterRejoin();
 	testCleanupFailsOtherServers();

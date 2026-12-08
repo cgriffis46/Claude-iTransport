@@ -119,6 +119,12 @@ public:
 	bool absent = false;                 // READY never rises
 	bool hang = false;                   // takes commands, never answers
 	std::string hangOn;                  // hang from the first command starting with this
+	// As the board's module (C3.5.2.7, 2026-12-08) with a second browser's
+	// connection waiting: a command taken within this many ms of P5=10's
+	// answer hangs the module (READY low for ever). The window is made up;
+	// the board's P? came 1 ms after. 0: no such fault.
+	uint32_t releaseFreezeMs = 0;
+	int releaseFreezes = 0;              // hung that way
 	bool stuffForever = false;           // READY stays high through a read
 
 	// --- what was seen ---------------------------------------------------------------
@@ -432,6 +438,11 @@ private:
 		std::string c(w.begin(), w.begin() + static_cast<long>(cr));
 		cmds.push_back(c);
 		if (!hangOn.empty() && c.compare(0, hangOn.size(), hangOn) == 0) hang = true;
+		if (releaseFreezeMs && _released && static_cast<int32_t>(_now - (_releasedAt + releaseFreezeMs)) < 0) {
+			hang = true;
+			++releaseFreezes;
+		}
+		_released = false;
 		// after "\r": S3's data, else padding ("\n", ST's 0x0A)
 		std::vector<uint8_t> rest(w.begin() + static_cast<long>(cr) + 1, w.end());
 		if (c.compare(0, 3, "S3=") != 0) {
@@ -550,6 +561,8 @@ private:
 				if (s.st != MSock::ServerConn && s.st != MSock::Server) return error("no server");
 				s.st = MSock::Server; s.rx.clear(); s.peerClosed = false;
 				++releases;
+				_released = true;
+				_releasedAt = _now + procMs;   // when the answer is ready
 				answerIn(procMs, "");
 			} else if (v == "1" || v == "11") {   // Zephyr's 1, ST's 11 ("multi accept"): the same here
 				if (!_linked || s.st != MSock::Idle || s.lport == 0) return error("can't");
@@ -612,6 +625,8 @@ private:
 	}
 
 	uint32_t _now = 0;
+	bool _released = false;              // the last command was P5=10
+	uint32_t _releasedAt = 0;
 	bool _ready = false, _inReset = false, _booting = true;   // powered: boots by itself
 	uint32_t _bootAt = 0;
 	uint32_t _rises = 0;

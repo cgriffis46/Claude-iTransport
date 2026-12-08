@@ -54,6 +54,10 @@ pull request, newest first.
 
 #### Changed
 
+- B-L475E-IOT01A bring-up: `WIFI_CMD_TIMEOUT_MS` is 3 s (was 10 s): the
+  module that didn't answer was frozen, not slow, so a shorter wait only
+  recovers sooner.
+
 - B-L475E-IOT01A bring-up: `WIFI_CMD_TIMEOUT_MS` (10000) for the
   ISM43362's answers; the driver's default stays 2000. On the board
   (2026-12-08) every reset was `P?` unanswered after 2 s, at 28, 115 and
@@ -82,6 +86,15 @@ pull request, newest first.
   (port 7 accepted, port 80 never did).
 
 #### Fixed
+
+- ISM43362: nothing is sent to the module for `Param::releaseSettleMs`
+  (300 ms) after a `P5=10`. On the board (firmware C3.5.2.7, 2026-12-08),
+  with a phone's page open beside a desktop browser's, a `P?` sent 1 ms
+  after `P5=10` was never answered (READY low, no rise) and the module was
+  reset: twice, each time right after `P5=10`; one browser alone ran 12
+  minutes without it. The 300 ms is a guess. `SimIsm43362::releaseFreezeMs`
+  models it (made up), and `Ism43362_test`'s new check fails without the
+  settle.
 
 - iDisplay's HMI preview page in Live mode: one request at a time, each
   given up after `max(4 s, 3 x refreshMs)` ("no answer in N ms"), the next

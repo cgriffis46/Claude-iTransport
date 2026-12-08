@@ -205,6 +205,25 @@ void Ism43362::scanLine(const char* line, size_t len) {
 	addNetwork(_scanOut, _scanMax, _scanCount, w);
 }
 
+// Each "\r\n"-separated line of the answer's body (the last only if
+// lastWhole: an answer cut at the buffer ends in part of one). A line left
+// with a stray line feed or carriage return at either end is trimmed.
+void Ism43362::scanLines(bool lastWhole) {
+	const char* p = _body;
+	const char* end = _body + _bodyLen;
+	while (p < end) {
+		const char* nl = static_cast<const char*>(findBytes(p, static_cast<size_t>(end - p), "\r\n"));
+		if (nl == nullptr && !lastWhole) break;
+		const char* e = nl ? nl : end;
+		const char* b = p;
+		while (b < e && (*b == '\n' || *b == '\r')) ++b;
+		while (e > b && (e[-1] == '\n' || e[-1] == '\r')) --e;
+		scanLine(b, static_cast<size_t>(e - b));
+		if (nl == nullptr) break;
+		p = nl + 2;
+	}
+}
+
 void Ism43362::scanDone(int count) {
 	_scanReq = _scanBusy = _scanNext = false;
 	_scanOut = nullptr;
@@ -724,31 +743,22 @@ void Ism43362::finish(Res r, uint32_t nowMs) {
 		}
 		break;
 
-	case Op::ScanAll: {
+	case Op::ScanAll:
 		if (r == Res::Error) { scanDone(-1); break; }
 		// Ok: every line. Other: cut at the buffer, so only lines that end.
-		const char* p = _body;
-		const char* end = _body + _bodyLen;
-		while (p < end) {
-			const char* nl = static_cast<const char*>(findBytes(p, static_cast<size_t>(end - p), "\r\n"));
-			if (nl == nullptr) {
-				if (r == Res::Ok) scanLine(p, static_cast<size_t>(end - p));
-				break;
-			}
-			scanLine(p, static_cast<size_t>(nl - p));
-			p = nl + 2;
-		}
+		scanLines(r == Res::Ok);
 		scanDone(_scanCount);
 		break;
-	}
 
 	case Op::ScanFirst:
 	case Op::ScanNext:
-		// One network an answer, MR for the next; OK ends it (ST takes nothing
-		// from that answer), ERROR fails it.
-		if (r == Res::Ok) { scanDone(_scanCount); break; }
+		// A network an answer, MR for the next; OK ends it, ERROR fails it.
+		// Every line of an answer is read: the board's module (2026-12-08)
+		// put a lone line feed and "\r\n" before each network after the
+		// first, in the same answer.
 		if (r == Res::Error) { scanDone(-1); break; }
-		scanLine(_body, strcspn(_body, "\r\n"));
+		if (r == Res::Ok) { scanLines(true); scanDone(_scanCount); break; }
+		scanLines(true);
 		if (++_scanSteps >= kScanMaxSteps) scanDone(_scanCount);   // a module that never says OK
 		else _scanNext = true;
 		break;

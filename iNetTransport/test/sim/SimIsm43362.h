@@ -80,8 +80,8 @@ public:
 	uint32_t scanMs = 2500;              // F0: the module scans first (made up)
 	bool scanError = false;              // F0 / F0=2 answer ERROR
 	// As the board's module answered F0=2 (2026-12-08): each line as
-	// "[SOMA]#001,...[EOMA]", and a lone line feed (an answer of its own)
-	// after each network.
+	// "[SOMA]#001,...[EOMA]"; each MR answer starts with a line feed and
+	// "\r\n" before its network, and one more such answer comes before OK.
 	bool somaScan = false;
 	int settingsExtra = 0;               // C?: this many more fields after ST's twelve (the real count isn't known)
 	bool shortEmpty = false;             // an empty answer as "\r\nOK\r\n> " (else "\r\n\r\nOK\r\n> ", as ST's R0 parse implies)
@@ -401,9 +401,17 @@ private:
 			_scanGap = false;
 			answerRaw(scanMs, "\r\n" + framed(_scanList[_scanPos++]) + "\r\n> ");
 		} else if (k == "MR" && _scanning) {
-			if (somaScan && _scanGap) { _scanGap = false; answerRaw(procMs, "\r\n\n\r\n> "); return; }
-			if (_scanPos >= _scanList.size()) { _scanning = false; answerRaw(procMs, "\r\nOK\r\n> "); return; }
-			answerRaw(procMs, "\r\n" + framed(_scanList[_scanPos++]) + "\r\n> ");
+			// The board's module: a line feed and "\r\n" before each network
+			// after the first, in the same answer; one answer of just that
+			// after the last; then OK.
+			const std::string lead = somaScan ? "\r\n\n\r\n" : "\r\n";
+			if (_scanPos >= _scanList.size()) {
+				if (somaScan && _scanGap) { _scanGap = false; answerRaw(procMs, lead + "> "); return; }
+				_scanning = false;
+				answerRaw(procMs, "\r\nOK\r\n> ");
+				return;
+			}
+			answerRaw(procMs, lead + framed(_scanList[_scanPos++]) + "\r\n> ");
 		} else if (k == "Z5") {
 			answerIn(procMs, "C4:7F:51:0A:B3:5E");
 		} else if (k == "C1") { _ssid = v; answerIn(procMs, "");

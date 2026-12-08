@@ -11,6 +11,13 @@ pull request, newest first.
 
 #### Added
 
+- B-L475E-IOT01A bring-up: each `[wifi] reset:` line is preceded by the
+  last 8 commands answered (`[wifi]   before: <s.ms> <cmd> OK|ERROR|-
+  <body>`; bodies for the socket commands only, as C?'s carries the
+  passphrase and R0's the data). On the board (2026-12-08) a P? went
+  unanswered for 10 s with READY low and no rise: the module froze, rather
+  than the driver missing an edge. What came before it is the clue.
+
 - `eswifi::Param::slowAnswerMs`: an answer later than it, but in time, goes
   to `faultTap` with `Fault::reset` false. `Fault` also carries READY's
   level and its rises since the command, to tell a module still busy (READY

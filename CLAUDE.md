@@ -2064,6 +2064,12 @@ safeTransport isn't run against it):
   its network, one answer of only that before OK (firmware not logged yet);
   the driver reads every line of an answer now: `wifi scan` on the board then
   listed 13 named networks, strongest first, with RSSI, channel and security.
+  `f` (forget) in `wifi setup` then froze the console: the lost link failed
+  every socket and `xHttpServer`'s accept loop spun on the ended listen,
+  starving the BelowNormal threads. Fixed (an ended listen pauses 200 ms and
+  listens again; `xClient::closed()`); not yet re-run on the board. A thread
+  that waits on a socket must not loop on a call that returns at once once
+  the interface has closed it.
 - SRAM2 for the rest (2026-12-08, the owner's choice of two of the ways
   offered to free SRAM1; removing PLCTransport wasn't one, since the bring-up
   never used it):

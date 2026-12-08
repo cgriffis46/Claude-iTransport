@@ -10,7 +10,7 @@ pull request, newest first.
 ### 2026-12-08
 
 #### Fixed
-- `eswifi::Ism43362`'s scan on the real module: the B-L475E-IOT01A's ISM43362
+- `eswifi::Ism43362`'s scan on the real module ([#95](https://github.com/cgriffis46/Claude-iTransport/pull/95)): the B-L475E-IOT01A's ISM43362
   (the owner's log, 2026-12-08) wraps each network's line as
   `[SOMA]#001,...,2.4GHz,1[EOMA]` and answers a lone line feed to every other
   `MR`, so every line was skipped ("no networks found"). The wrapping is taken

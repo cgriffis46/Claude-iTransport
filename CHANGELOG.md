@@ -10,7 +10,7 @@ pull request, newest first.
 ### 2026-12-08
 
 #### Added
-- The B-L475E-IOT01A bring-up as an STM32CubeIDE project: `.project`,
+- The B-L475E-IOT01A bring-up as an STM32CubeIDE project ([#92](https://github.com/cgriffis46/Claude-iTransport/pull/92)): `.project`,
   `.cproject` and `.settings/` in `iNetTransport/examples/b_l475e_iot01a_bringup`
   (a CubeIDE CMake project, the L432 bring-up's files with this project's
   name, MCU STM32L475VGTx and `cmake/arm-none-eabi.cmake`; no options, so no

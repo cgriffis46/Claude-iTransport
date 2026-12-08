@@ -9,6 +9,12 @@ pull request, newest first.
 
 ### 2026-12-08
 
+#### Changed
+
+- B-L475E-IOT01A bring-up: `WIFI_ECHO_CLIENTS` 0 turns the echo service off,
+  to see on the board whether the ISM43362 serves one TCP server at a time
+  (port 7 accepted, port 80 never did).
+
 #### Fixed
 - `eswifi::Ism43362`: `join()` with an empty SSID is ignored (and `xWifi::join()`
   refuses it): the board's module answered `C1=` with "ERROR: Insufficient

@@ -52,7 +52,9 @@
 #endif
 
 /* Echo clients served at once. The module has four sockets: with the web
- * HMI's two, one echo client and one spare. */
+ * HMI's two, one echo client and one spare. 0 turns the echo service off
+ * (on the board, 2026-12-08, port 7 accepted while port 80 never did: to
+ * see whether the module serves one TCP server at a time). */
 #ifndef WIFI_ECHO_CLIENTS
 #if BRINGUP_WEB
 #define WIFI_ECHO_CLIENTS 1

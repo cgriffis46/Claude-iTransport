@@ -10,7 +10,7 @@ pull request, newest first.
 ### 2026-12-08
 
 #### Fixed
-- `eswifi::Ism43362`: the address, mask, gateway and DNS from `C?`. Fields
+- `eswifi::Ism43362` ([#94](https://github.com/cgriffis46/Claude-iTransport/pull/94)): the address, mask, gateway and DNS from `C?`. Fields
   counted from a fixed place at the end took DNS1 for the address on the
   B-L475E-IOT01A (the owner's, 2026-12-08: "1.1.1.1" reported once joined), so
   the real module's `C?` answer has more fields after DNS2 than ST's code

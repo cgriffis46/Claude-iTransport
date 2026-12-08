@@ -1,4 +1,0 @@
-D:/Documents/claude/Claude iTransport/iNetTransport/examples/b_l475e_iot01a_bringup/Debug/CMakeFiles/bringup_vendor.dir
-D:/Documents/claude/Claude iTransport/iNetTransport/examples/b_l475e_iot01a_bringup/Debug/CMakeFiles/b_l475e_iot01a_bringup.dir
-D:/Documents/claude/Claude iTransport/iNetTransport/examples/b_l475e_iot01a_bringup/Debug/CMakeFiles/edit_cache.dir
-D:/Documents/claude/Claude iTransport/iNetTransport/examples/b_l475e_iot01a_bringup/Debug/CMakeFiles/rebuild_cache.dir

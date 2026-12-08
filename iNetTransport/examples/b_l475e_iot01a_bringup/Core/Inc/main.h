@@ -48,11 +48,8 @@ extern "C" {
 #define BLE_RST_GPIO_Port    GPIOA
 #define LED_Pin              GPIO_PIN_14
 #define LED_GPIO_Port        GPIOB
-#define FRAM_CS_Pin          GPIO_PIN_2     /* Arduino D10, with -DPLC_RETAIN_STORE=FRAM */
-#define FRAM_CS_GPIO_Port    GPIOA
 
 extern SPI_HandleTypeDef  hspi3;    /* ISM43362, 16-bit words */
-extern SPI_HandleTypeDef  hspi1;    /* the Arduino header's SPI: an FRAM (PLC_RETAIN_STORE=FRAM) */
 extern UART_HandleTypeDef huart1;   /* log */
 extern RNG_HandleTypeDef  hrng;     /* TLS entropy (the AWS build) */
 extern QSPI_HandleTypeDef hqspi;    /* MX25R6435F */

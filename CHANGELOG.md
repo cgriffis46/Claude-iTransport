@@ -29,6 +29,17 @@ pull request, newest first.
   no warnings (also built without LittleFS, without the web HMI and without
   the console). Not run on the board or in PuTTY with this firmware.
 
+#### Changed
+- `LittleFsBlob` is an `iBlobStore`, so PLCTransport's `PlcRetainSaver` can
+  keep retained tags in it as well as the user table and Wi-Fi settings.
+  Its `Load` is now `iBlobStore::Load` (the same three values; callers
+  that write `LittleFsBlob::Load::Ok` are unchanged), and each object gains
+  a vtable pointer: the B-L475E-IOT01A bring-up grows by 8 bytes of RAM
+  and 80 of flash. `BlobStore_test` runs it through the interface: bad
+  paths, a folder at the path (Failed, not Missing), a power cut at every
+  flash operation of a save, and the wear (0.143 erases a save for 200
+  bytes, 1.036 for 600). ([#89](https://github.com/cgriffis46/Claude-iTransport/pull/89))
+
 #### Fixed
 - `xShell` ([#90](https://github.com/cgriffis46/Claude-iTransport/pull/90)): a format-truncation warning on ARM in the scan listing's "more"
   line (the buffer is now 12 bytes).
@@ -38,21 +49,18 @@ pull request, newest first.
 #### Added
 - Storage for PLCTransport's retained tags (`iNetTransport/storage`):
   - `iBlobStore` (load, save all or nothing, erase), with
-    `LittleFsBlobStore` (a temporary file renamed over the old one) and
     `NvRamBlobStore` (two slots with a sequence number and CRC-32C, the
-    blob written before its header, read back after).
+    blob written before its header, read back after). On LittleFS it is
+    `LittleFsBlob` (2026-12-08, below).
   - `iNvRam` and `SpiFram`, a driver for SPI FRAMs (Fujitsu MB85RS,
     Cypress FM25V): the size from the device ID, block protection cleared,
     write-enable checked before every write, every wait bounded.
-  - `SimSpiFram` (test simulator) and `BlobStore_test` (70 checks: power
+  - `SimSpiFram` (test simulator) and `BlobStore_test` (71 checks: power
     cuts at every point of a FRAM save, and the QSPI flash's wear for a
-    blob saved every 10 s). ([#89](https://github.com/cgriffis46/Claude-iTransport/pull/89))
-- The B-L475E-IOT01A bring-up's `-DPLC_RETAIN=ON` (off by default):
-  retained tags restored at start, before anything else, and saved on
-  LittleFS (`-DPLC_RETAIN_STORE=LITTLEFS`, at most every 10 s) or on an
-  SPI FRAM on the Arduino header's SPI1 (`FRAM`, every change). Builds
-  without new warnings; with it off the firmware is the same size as
-  before. Not run on the board. ([#89](https://github.com/cgriffis46/Claude-iTransport/pull/89))
+    blob saved every 10 s).
+  - The B-L475E-IOT01A bring-up doesn't use them yet: with the console its
+    RAM is 97.7% full, and retained tags would take about 1.1 KB more.
+    ([#89](https://github.com/cgriffis46/Claude-iTransport/pull/89))
 - Wi-Fi on the serial terminal ([#90](https://github.com/cgriffis46/Claude-iTransport/pull/90)): `xShell::setWifi(iWifiSetup*)` (iDisplay's
   `terminal/inc/iWifiSetup.h`: a non-blocking scan, save, forget and status,
   implemented by the application) adds admin-only `wifi` commands (status,

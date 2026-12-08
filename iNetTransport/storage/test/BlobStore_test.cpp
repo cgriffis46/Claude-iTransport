@@ -8,21 +8,22 @@
 //    number wrapping, a blob longer than cap, an empty blob, erase, a slot
 //    decayed (the other used, fellBack()), both bad (Failed), and a power
 //    cut after every byte of a save (the old blob or the new, never a mix);
-//  - LittleFsBlobStore on LittleFS on the simulated MX25R6435F: Missing, Ok,
-//    replacing, folders made, a leftover .tmp, cap, erase, bad paths, a power
+//  - LittleFsBlob as an iBlobStore on LittleFS on the simulated MX25R6435F
+//    (LittleFsBlob_test has its own file-level checks): Missing, Ok,
+//    replacing, folders made, a leftover .new, cap, erase, bad paths, a power
 //    cut at every program and erase of a save (old or new, always mountable),
 //    and the erases a save costs (for the wear estimate).
 //
 //   (one line) g++ -std=c++14 -Wall -Wextra -DLFS_NO_MALLOC -Istorage/inc -Iinc -Itest/sim
 //       -I../iTransport/itransport/inc -I$L storage/test/BlobStore_test.cpp storage/src/SpiFram.cpp
-//       storage/src/NvRamBlobStore.cpp storage/src/LittleFsBlobStore.cpp storage/src/LittleFsNor.cpp
+//       storage/src/NvRamBlobStore.cpp storage/src/LittleFsBlob.cpp storage/src/LittleFsNor.cpp
 //       storage/src/QspiNorFlash.cpp lfs.o lfs_util.o
 #include <cstdio>
 #include <cstring>
 #include <random>
 #include <string>
 #include <vector>
-#include "LittleFsBlobStore.h"
+#include "LittleFsBlob.h"
 #include "LittleFsNor.h"
 #include "NvRamBlobStore.h"
 #include "QspiNorFlash.h"
@@ -353,7 +354,7 @@ static void nvRamPowerCuts() {
     check(other == 0 && missing > 0 && failed > 0, what);
 }
 
-// ---------------------------------------------------------------- LittleFsBlobStore
+// ---------------------------------------------------------------- LittleFsBlob
 
 struct NoLock : iLock {
     int depth = 0;
@@ -392,50 +393,54 @@ static Bytes loadAll(iBlobStore& s, iBlobStore::Load& r, size_t cap = 4096) {
 }
 
 static void littleFs() {
-    std::printf("LittleFsBlobStore on the simulated MX25R6435F\n");
+    std::printf("LittleFsBlob as an iBlobStore on the simulated MX25R6435F\n");
     LfsRig r;
     check(r.start(), "mounted");
-    LittleFsBlobStore s(r.fs, "/plc/retain.bin");
+    LittleFsBlob blob(r.fs, "/plc/retain.bin");
+    iBlobStore& s = blob;   // through the interface, as PlcRetainSaver uses it
     iBlobStore::Load res;
     loadAll(s, res);
-    check(res == iBlobStore::Load::Missing && s.pathOk(), "nothing yet: Missing");
+    check(res == iBlobStore::Load::Missing, "nothing yet: Missing");
     const Bytes a = pattern(300, 1), b = pattern(2000, 2);
     check(s.save(a.data(), a.size()) && loadAll(s, res) == a && res == iBlobStore::Load::Ok, "saved (folder made), loaded");
     check(s.save(b.data(), b.size()) && loadAll(s, res) == b, "replaced by a bigger one (beyond inline size)");
     check(s.save(a.data(), a.size()) && loadAll(s, res) == a, "and back");
     struct lfs_info info;
-    check(lfs_stat(r.fs.lfs(), "/plc/retain.bin.tmp", &info) == LFS_ERR_NOENT, "no .tmp left behind");
+    check(lfs_stat(r.fs.lfs(), "/plc/retain.bin.new", &info) == LFS_ERR_NOENT, "no .new left behind");
     Bytes small(10);
     size_t len = 0;
     check(s.load(small.data(), small.size(), len) == iBlobStore::Load::Failed && len == 0, "longer than cap: Failed");
     check(r.lock.depth == 0, "the lock released every time");
 
-    // A leftover .tmp (a cut save) is harmless.
+    // A leftover .new (a cut save) is harmless.
     {
         lfs_file_t f;
         uint8_t buf[LittleFsNor::kCacheBytes];
         struct lfs_file_config fc = {};
         fc.buffer = buf;
-        lfs_file_opencfg(r.fs.lfs(), &f, "/plc/retain.bin.tmp", LFS_O_WRONLY | LFS_O_CREAT, &fc);
+        lfs_file_opencfg(r.fs.lfs(), &f, "/plc/retain.bin.new", LFS_O_WRONLY | LFS_O_CREAT, &fc);
         lfs_file_write(r.fs.lfs(), &f, "junk", 4);
         lfs_file_close(r.fs.lfs(), &f);
     }
-    check(loadAll(s, res) == a, "a leftover .tmp: the file still loads");
+    check(loadAll(s, res) == a, "a leftover .new: the file still loads");
     check(s.save(b.data(), b.size()) && loadAll(s, res) == b, "and the next save goes through it");
     check(s.erase() && (loadAll(s, res), res == iBlobStore::Load::Missing), "erase(): Missing");
     check(s.erase(), "erase() again: fine");
     check(s.save(nullptr, 0) && (loadAll(s, res).empty() && res == iBlobStore::Load::Ok), "an empty blob");
 
-    LittleFsBlobStore noSlash(r.fs, "retain.bin"), dir(r.fs, "/plc/"), longer(r.fs, std::string(61, 'x').insert(0, "/").c_str());
-    check(!noSlash.pathOk() && !dir.pathOk() && !longer.pathOk() && !noSlash.save(a.data(), 1) &&
-              noSlash.load(small.data(), small.size(), len) == iBlobStore::Load::Failed,
-          "bad paths (relative, a folder, too long): refused");
-    LittleFsBlobStore deep(r.fs, "/a/b/c.bin");
+    LittleFsBlob noSlash(r.fs, "retain.bin"), dir(r.fs, "/plc/"),
+        longer(r.fs, std::string(LittleFsBlob::kMaxPath, 'x').insert(0, "/").c_str());
+    check(!noSlash.save(a.data(), 1) && noSlash.load(small.data(), small.size(), len) == iBlobStore::Load::Failed &&
+              !dir.save(a.data(), 1) && dir.load(small.data(), small.size(), len) == iBlobStore::Load::Failed &&
+              !longer.save(a.data(), 1) && longer.load(small.data(), small.size(), len) == iBlobStore::Load::Failed,
+          "bad paths (relative, a folder, too long): refused, Failed");
+    check(loadAll(s, res).empty() && res == iBlobStore::Load::Ok, "and the good file untouched by them");
+    LittleFsBlob deep(r.fs, "/a/b/c.bin");
     check(deep.save(a.data(), a.size()) && loadAll(deep, res) == a, "folders two deep");
 
-    LittleFsBlobStore isDir(r.fs, "/a/b");   // a folder where the file should be
-    check(isDir.load(small.data(), small.size(), len) == iBlobStore::Load::Failed && isDir.lastError() != 0,
-          "the path is a folder: Failed (not Missing), the error kept");
+    LittleFsBlob isDir(r.fs, "/a/b");   // a folder where the file should be
+    check(isDir.load(small.data(), small.size(), len) == iBlobStore::Load::Failed,
+          "the path is a folder: Failed (not Missing)");
 
     r.fs.unmount();
     check(!s.save(a.data(), a.size()) && s.load(small.data(), small.size(), len) == iBlobStore::Load::Failed,
@@ -443,14 +448,14 @@ static void littleFs() {
 }
 
 static void littleFsPowerCuts() {
-    std::printf("LittleFsBlobStore: a power cut at every program and erase of a save\n");
+    std::printf("LittleFsBlob: a power cut at every program and erase of a save\n");
     const Bytes first = pattern(400, 5), second = pattern(400, 6);
     int old = 0, fresh = 0, bad = 0, unmountable = 0;
     long k = 0;
     for (;; ++k) {
         LfsRig r(64);
         if (!r.start()) { ++bad; break; }
-        LittleFsBlobStore s(r.fs, "/plc/retain.bin");
+        LittleFsBlob s(r.fs, "/plc/retain.bin");
         // Some history first, so the save lands on a used metadata block.
         for (int i = 0; i < 20; ++i) {
             const Bytes x = pattern(400, static_cast<uint8_t>(100 + i));
@@ -465,7 +470,7 @@ static void littleFsPowerCuts() {
         g_us += 1000;
         const bool ok = r.flash.begin() && r.fs.mount();
         if (!ok) ++unmountable;
-        LittleFsBlobStore after(r.fs, "/plc/retain.bin");
+        LittleFsBlob after(r.fs, "/plc/retain.bin");
         iBlobStore::Load res = iBlobStore::Load::Failed;
         const Bytes got = ok ? loadAll(after, res) : Bytes();
         if (ok && res == iBlobStore::Load::Ok && got == first) ++old;
@@ -497,7 +502,7 @@ struct CountingFlash : iNorFlash {
 };
 
 static void littleFsWear() {
-    std::printf("LittleFsBlobStore: wear\n");
+    std::printf("LittleFsBlob: wear\n");
     SimQspiChip chip{0xC22817, 8u << 20, g_us};
     SimQspiBus bus{chip, g_us};
     QspiNorFlash flash(bus, LfsRig::qc());
@@ -505,10 +510,10 @@ static void littleFsWear() {
     NoLock lock;
     LittleFsNor fs(counting, LfsRig::lc(&lock, 0));   // the whole 8 MB chip, as the bring-up mounts it
     check(flash.begin() && fs.mount(), "mounted (8 MB)");
-    LittleFsBlobStore s(fs, "/plc/retain.bin");
-    // 200 bytes fits LittleFS's inline limit (the 256 byte cache), so the
-    // blob lives in its folder's metadata; 600 bytes needs a block of its
-    // own every save.
+    LittleFsBlob s(fs, "/plc/retain.bin");
+    // 200 bytes (212 with LittleFsBlob's header) fits LittleFS's inline
+    // limit (256: the cache), so the blob lives in its folder's metadata;
+    // 600 bytes needs a block of its own every save.
     for (size_t bytes : {size_t(200), size_t(600)}) {
         const int kSaves = bytes <= 256 ? 12000 : 3000;   // enough for the metadata pair to move
         counting.perSector.assign(flash.size() / iNorFlash::kSectorBytes, 0);

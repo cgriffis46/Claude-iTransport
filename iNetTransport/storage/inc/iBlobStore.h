@@ -6,7 +6,7 @@
 // retained tags (PlcRetainSaver), a user table, settings. Load it whole,
 // save it whole, erase it.
 //
-//   LittleFsBlobStore   a file on LittleFS (a temporary file renamed over it)
+//   LittleFsBlob        a file on LittleFS (<path>.new renamed over it)
 //   NvRamBlobStore      two slots on a byte-addressable memory (iNvRam: an
 //                       SPI FRAM), the older overwritten
 //
@@ -15,8 +15,8 @@
 // flash or the bus, every wait with a timeout), called from the owner's
 // thread.
 //
-// Same shape as iAuth's auth::iUserStore (on its own branch at the time of
-// writing), so one implementation can serve both.
+// Same shape as iAuth's auth::iUserStore: LittleFsUserStore serves that one
+// from a LittleFsBlob too.
 class iBlobStore {
 public:
     enum class Load : uint8_t {

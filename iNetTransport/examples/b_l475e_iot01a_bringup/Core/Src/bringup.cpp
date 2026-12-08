@@ -31,9 +31,6 @@
 #include "config.h"
 #include "log.h"
 #include "flash.h"
-#if BRINGUP_RETAIN
-#include "retain.h"
-#endif
 #include "clock.h"
 #include "sensors.h"
 #include "datalog.h"
@@ -353,9 +350,6 @@ void statsLine(uint32_t upMs) {
 	clock_stats();
 	sensors_stats();
 	datalog_stats();
-#if BRINGUP_RETAIN
-	retain_stats();
-#endif
 	if (g_chip == nullptr || g_wifi == nullptr) return;
 	const eswifi::Stats s = g_chip->stats();
 	char ip[16];
@@ -389,9 +383,6 @@ void bringupThread(void *) {
 	           board_lse_ok() ? "running (MSI trimmed)" : "not running (MSI untrimmed)", board_reset_cause());
 
 	flash_start();
-#if BRINGUP_RETAIN
-	retain_start();   // the retained tags back before anything else uses them
-#endif
 	wifisetup_init();   // the stored network (needs the flash)
 #if BRINGUP_SHELL
 	console_start(g_tags);   // the shell on USART1: the log goes to its ring from here
@@ -415,9 +406,6 @@ void bringupThread(void *) {
 		}
 #if BRINGUP_WEB
 		updateValues(now - t0);
-#endif
-#if BRINGUP_RETAIN
-		retain_poll(now);
 #endif
 		datalog_poll(now, g_chip != nullptr && g_wifi != nullptr && g_wifi->linkUp() ? g_chip->rssi() : 0);
 		if (now - lastStats >= STATS_PERIOD_MS) {

@@ -10,11 +10,11 @@ pull request, newest first.
 ### 2026-12-08
 
 #### Fixed
-- `eswifi::Ism43362`'s scan, again: the line feed the module sends with each
+- `eswifi::Ism43362`'s scan, again ([#96](https://github.com/cgriffis46/Claude-iTransport/pull/96)): the line feed the module sends with each
   network isn't an answer of its own but comes first in the next network's
   answer (a line feed, "\r\n", then `[SOMA]...[EOMA]`), and the driver read
   only up to the first "\r\n": still "no networks found" on the board (the
-  owner's log, 2026-12-08, with #95's build). Every line of an answer is now
+  owner's log, 2026-12-08, with [#95](https://github.com/cgriffis46/Claude-iTransport/pull/95)'s build). Every line of an answer is now
   read. `SimIsm43362::somaScan` answers that way; `testScanSoma` fails without
   the fix.
 - `eswifi::Ism43362`'s scan on the real module ([#95](https://github.com/cgriffis46/Claude-iTransport/pull/95)): the B-L475E-IOT01A's ISM43362

@@ -79,10 +79,33 @@ public:
 	std::string firmware = "C3.5.2.5.STM";
 	uint32_t scanMs = 2500;              // F0: the module scans first (made up)
 	bool scanError = false;              // F0 / F0=2 answer ERROR
+	// C2 answers ERROR and repeats what it was given (made up: whether the
+	// module does isn't known), so a log of answers must not see it.
+	bool passErrorEcho = false;
 	// As the board's module answered F0=2 (2026-12-08): each line as
 	// "[SOMA]#001,...[EOMA]"; each MR answer starts with a line feed and
 	// "\r\n" before its network, and one more such answer comes before OK.
 	bool somaScan = false;
+	// As the board's module (C3.5.2.7, 2026-12-08): P5=0 on any socket answers
+	// "[TCP TSK] Killed" and stops every socket's server (it stopped another
+	// socket's listen there); P6=0 with no client answers OK too.
+	bool stopsLikeBoard = false;
+	// As the board's module (2026-12-08): messages waiting for MR come at the
+	// start of the next answer instead ("[SOMA]...[EOMA]\r\n\r\n0,..." for a
+	// P?), and are taken by it; not R0's (its data) or a scan's (made up).
+	bool messagesAhead = false;
+	// As the board's module seemed to (2026-12-08): a server whose client
+	// leaves ends with it; P? then shows no peer, and no client is taken
+	// until P5=1 again.
+	bool serverOneShot = false;
+	// As the board's module seemed to (2026-12-08): a server stopped with
+	// P5=0 and started again with P5=1 each connection took nothing after
+	// the third start. A server started after this many since the reset
+	// answers OK but takes no connection (0: no limit; made up as a count).
+	int serverStarts = 0;
+	int serverStartsSeen = 0;            // P5=1/P5=11 answered OK since the reset
+	int releases = 0;                    // P5=10 answered OK
+	int csZero = 0;                      // this many CS answers "0" while still joined (a misread)
 	int settingsExtra = 0;               // C?: this many more fields after ST's twelve (the real count isn't known)
 	bool shortEmpty = false;             // an empty answer as "\r\nOK\r\n> " (else "\r\n\r\nOK\r\n> ", as ST's R0 parse implies)
 	uint32_t dropLagMs = 1;
@@ -202,7 +225,7 @@ public:
 		if (!_linked) return -1;
 		for (int i = 0; i < 4; ++i) {
 			MSock& s = _s[i];
-			if (s.st == MSock::Server && s.lport == port) {
+			if (s.st == MSock::Server && s.lport == port && !s.dead) {
 				s.st = MSock::ServerConn;
 				s.peer = from;
 				s.peerPort = fromPort;
@@ -210,7 +233,8 @@ public:
 				s.rx.clear();
 				s.toPeer.clear();
 				char b[16], m[64];
-				std::snprintf(m, sizeof m, "[TCP SVR] Accepted %s:%u", from.format(b), fromPort);
+				// The board's said ":80" for browsers: the listening port, not theirs.
+				std::snprintf(m, sizeof m, "[TCP SVR] Accepted %s:%u", from.format(b), port);
 				_msgs.push_back(m);
 				return i;
 			}
@@ -221,7 +245,16 @@ public:
 	void remoteSend(int s, const std::vector<uint8_t>& d) {
 		if (connected(s) && !_s[s].peerClosed) _s[s].rx.insert(_s[s].rx.end(), d.begin(), d.end());
 	}
-	void remoteClose(int s) { if (connected(s)) _s[s].peerClosed = true; }
+	void remoteClose(int s) {
+		if (!connected(s)) return;
+		if (serverOneShot && _s[s].st == MSock::ServerConn) {   // the server ends with its connection
+			_s[s].st = MSock::Idle;
+			_s[s].rx.clear();
+			_s[s].peerClosed = false;
+			return;
+		}
+		_s[s].peerClosed = true;
+	}
 	// What the module's socket s sent its peer (taken).
 	std::vector<uint8_t> takeToPeer(int s) {
 		std::vector<uint8_t> v;
@@ -237,6 +270,7 @@ public:
 	bool listening(int s) const { return s >= 0 && s < 4 && _s[s].st == MSock::Server; }
 	bool idleSocket(int s) const { return _s[s].st == MSock::Idle; }
 	size_t pendingMessages() const { return _msgs.size(); }
+	void pushMessage(const std::string& m) { _msgs.push_back(m); }
 	std::string ssidSet() const { return _ssid; }
 	int securitySet() const { return _sec; }
 	int count(const std::string& prefix) const {
@@ -255,6 +289,7 @@ private:
 		IpAddress peer;
 		uint16_t peerPort = 0;
 		bool peerClosed = false;
+		bool dead = false;               // started past serverStarts: takes nothing
 		int server = -1;                 // a Client's index in servers
 		std::deque<uint8_t> rx;
 		std::vector<uint8_t> toPeer;
@@ -285,12 +320,20 @@ private:
 		_g = MSock();
 		_msgs.clear();
 		clearSockets();
+		serverStartsSeen = 0;
 	}
 	void clearSockets() { for (auto& s : _s) s = MSock(); }
 
 	// The answer, later.
-	void answerIn(uint32_t ms, const std::string& body, bool ok = true) {
+	void answerIn(uint32_t ms, const std::string& bodyIn, bool ok = true) {
 		_answer.clear();
+		std::string body = bodyIn;
+		if (messagesAhead && _aheadOk && !_msgs.empty()) {
+			std::string m;
+			for (auto& x : _msgs) m += "[SOMA]" + x + "[EOMA]";
+			_msgs.clear();
+			body = m + "\r\n\r\n" + body;
+		}
 		std::string a = (ok && body.empty() && shortEmpty) ? std::string("\r\nOK\r\n> ")
 			: "\r\n" + body + (ok ? "\r\nOK\r\n> " : "\r\nERROR\r\n> ");
 		_answer.assign(a.begin(), a.end());
@@ -374,6 +417,7 @@ private:
 		}
 		const size_t eq = c.find('=');
 		const std::string k = c.substr(0, eq == std::string::npos ? c.size() : eq);
+		_aheadOk = k != "MR" && k != "F0";
 		const std::string v = eq == std::string::npos ? std::string() : c.substr(eq + 1);
 		uint32_t n = 0;
 		MSock& s = _s[_sel];
@@ -414,10 +458,17 @@ private:
 			answerRaw(procMs, lead + framed(_scanList[_scanPos++]) + "\r\n> ");
 		} else if (k == "Z5") {
 			answerIn(procMs, "C4:7F:51:0A:B3:5E");
-		} else if (k == "C1") { _ssid = v; answerIn(procMs, "");
-		} else if (k == "C2") { _pass = v; answerIn(procMs, "");
+		} else if (k == "C1") {
+			// The board's module (2026-12-08): "ERROR: Insufficient Arguments" and a usage line.
+			if (v.empty()) return answerIn(procMs, "ERROR: Insufficient Arguments\r\nUsage: C1 <0 - 31 Alphanumeric>", false);
+			_ssid = v; answerIn(procMs, "");
+		} else if (k == "C2") {
+			if (passErrorEcho) return answerIn(procMs, "ERROR: bad passphrase " + v, false);
+			_pass = v; answerIn(procMs, "");
 		} else if (k == "C3") { if (!num(v, n) || n > 4) return error("sec"); _sec = static_cast<int>(n); answerIn(procMs, "");
 		} else if (k == "C4") { if (!num(v, n) || n > 2) return error("dhcp"); _dhcp = static_cast<int>(n); answerIn(procMs, "");
+		} else if (k == "C0" && stopsLikeBoard && _linked) {   // the board's answer
+			answerIn(procMs, "Already connected!\r\nERROR: Unknown Error\r\nUsage: C0 ", false);
 		} else if (k == "C0") {
 			bool ok = false;
 			for (auto& ap : aps)
@@ -437,7 +488,9 @@ private:
 			for (int x = 0; x < settingsExtra; ++x) a += ",1";   // fields after ST's twelve
 			for (int x = 0; x > settingsExtra && a.rfind(',') != std::string::npos; --x) a.erase(a.rfind(','));   // or fewer
 			answerIn(procMs, a);
-		} else if (k == "CS") { answerIn(procMs, _linked ? "1" : "0");
+		} else if (k == "CS") {
+			if (csZero > 0) { --csZero; answerIn(procMs, "0"); return; }   // says not joined, though it is
+			answerIn(procMs, _linked ? "1" : "0");
 		} else if (k == "CR") { std::snprintf(line, sizeof line, "%d", rssiDbm); answerIn(procMs, line);
 		} else if (k == "CD") { _linked = false; clearSockets(); answerIn(procMs, "");
 		} else if (k == "D0") {
@@ -461,23 +514,33 @@ private:
 		} else if (k == "P8") { if (!num(v, n)) return error("backlog"); answerIn(procMs, "");
 		} else if (k == "P9" || k == "PK") { answerIn(procMs, "");   // ST sends them (P9=2, PK=1,3000); meaning not modelled
 		} else if (k == "P5") {
-			if (v == "0") {
+			if (v == "0" && stopsLikeBoard) {
+				for (int i = 0; i < 4; ++i)
+					if (_s[i].st == MSock::Server || _s[i].st == MSock::ServerConn) {
+						_s[i].st = MSock::Idle; _s[i].rx.clear(); _s[i].peerClosed = false;
+					}
+				answerIn(procMs, "[TCP TSK] Killed");
+			} else if (v == "0") {
 				if (s.st != MSock::Server && s.st != MSock::ServerConn) return error("no server");
 				s.st = MSock::Idle; s.rx.clear(); s.peerClosed = false;
 				answerIn(procMs, "");
 			} else if (v == "10") {      // ST: end the client's connection, keep listening
 				if (s.st != MSock::ServerConn && s.st != MSock::Server) return error("no server");
 				s.st = MSock::Server; s.rx.clear(); s.peerClosed = false;
+				++releases;
 				answerIn(procMs, "");
 			} else if (v == "1" || v == "11") {   // Zephyr's 1, ST's 11 ("multi accept"): the same here
 				if (!_linked || s.st != MSock::Idle || s.lport == 0) return error("can't");
 				for (int i = 0; i < 4; ++i)
 					if (&_s[i] != &s && _s[i].st == MSock::Server && _s[i].lport == s.lport) return error("port in use");
 				s.st = MSock::Server;
+				++serverStartsSeen;
+				s.dead = serverStarts > 0 && serverStartsSeen > serverStarts;
 				answerIn(procMs, "");
 			} else return error("P5");
 		} else if (k == "P6") {
 			if (v == "0") {
+				if (s.st != MSock::Client && stopsLikeBoard) { answerIn(procMs, ""); return; }
 				if (s.st != MSock::Client) return error("no client");
 				s.st = MSock::Idle; s.rx.clear(); s.peerClosed = false;
 				answerIn(procMs, "");
@@ -557,4 +620,5 @@ private:
 	std::vector<std::string> _scanList;
 	size_t _scanPos = 0;
 	std::deque<std::string> _msgs;
+	bool _aheadOk = false;
 };

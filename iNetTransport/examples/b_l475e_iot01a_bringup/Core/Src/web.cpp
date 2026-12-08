@@ -79,8 +79,9 @@ xHttpServer::Config WebHmi::serverConfig(const WebConfig &cfg) {
 	xHttpServer::Config sc;
 	sc.port = cfg.port;
 	sc.maxClients = cfg.clients;
+	sc.maxRequestsPerConnection = cfg.requestsPerConnection;
 	sc.requestBytes = 1024;    // a GET with the page's tag list and a browser's headers
-	sc.stackWords = 1024;      // 4 KB: the tags handler's 1.4 KB of buffers on top of the server's own
+	sc.stackWords = 1280;      // 5 KB: the tags handler's 2.4 KB of buffers on top of the server's own
 	sc.idleTimeoutMs = 3000;   // a browser's spare connection gives its socket back soon
 	return sc;
 }
@@ -252,7 +253,7 @@ void WebHmi::tagsHandler(const HttpRequest &req, HttpResponse &res, void *ctx) {
 		copy[n] = '\0';
 		names = copy;
 	}
-	char out[1024];
+	char out[kTagsJsonBytes];
 	const size_t n = idisplay::writeTagsJson(*static_cast<idisplay::iTagSource *>(ctx), names, out, sizeof out);
 	if (n == 0) {
 		res.status(500).send("text/plain", "the answer doesn't fit: ask for fewer tags\n");

@@ -72,6 +72,7 @@ Stats Ism43362::stats() const {
 	s.linkLosses = _stLinkLosses.load(std::memory_order_relaxed);
 	s.rxBytes = _stRx.load(std::memory_order_relaxed);
 	s.txBytes = _stTx.load(std::memory_order_relaxed);
+	s.relistens = _stRelistens.load(std::memory_order_relaxed);
 	return s;
 }
 
@@ -91,6 +92,7 @@ void Ism43362::configure(const NetConfig& cfg) {
 }
 
 void Ism43362::join(const char* ssid, const char* passphrase) {
+	if (ssid == nullptr || ssid[0] == 0) return;   // the module refuses C1 without one (seen on the board)
 	strncpy(_ssid, ssid ? ssid : "", sizeof(_ssid) - 1);
 	_ssid[sizeof(_ssid) - 1] = 0;
 	strncpy(_pass, passphrase ? passphrase : "", sizeof(_pass) - 1);
@@ -422,11 +424,14 @@ uint32_t Ism43362::runCommand(uint32_t nowMs) {
 		if (_p.answerTap) {
 			uint16_t n = 0;
 			while (n < _txLen && _tx[n] != '\r') ++n;
+			// The passphrase never goes to the tap: C2's command is cut after
+			// "C2=", and its answer's body left out (the module might repeat it).
+			const bool secret = _op == Op::SetPass;
 			Answer a;
 			a.cmd = reinterpret_cast<const char*>(_tx);
-			a.cmdLen = n;
-			a.body = _body;
-			a.bodyLen = _bodyLen;
+			a.cmdLen = secret && n > 3 ? 3 : n;
+			a.body = secret ? "" : _body;
+			a.bodyLen = secret ? 0 : _bodyLen;
 			a.result = r == Res::Ok ? 0 : r == Res::Error ? 1 : 2;
 			a.scan = _op == Op::ScanAll || _op == Op::ScanFirst || _op == Op::ScanNext;
 			_p.answerTap(_p.answerCtx, a);
@@ -442,6 +447,32 @@ uint32_t Ism43362::runCommand(uint32_t nowMs) {
 // Ok: ends "\r\nOK\r\n> " (after the 0x15 padding); the body is what's
 // between the leading "\r\n" and that. Error: "ERROR" anywhere else. Other:
 // neither (R0 on a closed connection; the prompt).
+// On the board (2026-12-08) messages waiting for MR came ahead of other
+// answers ("[SOMA][TCP SVR] Accepted 192.168.1.216:80[EOMA]\r\n\r\n" then
+// P?'s fields; a CS answer read so lost the link). They are taken off the
+// body here and looked at in finish(). MR's and a scan's answers are made of
+// them, so those are left alone.
+void Ism43362::stripMessages() {
+	_msg = nullptr;
+	_msgLen = 0;
+	if (_op == Op::Messages || _op == Op::ScanAll || _op == Op::ScanFirst || _op == Op::ScanNext || _op == Op::Read ||
+	    _op == Op::Send || _op == Op::Prompt)
+		return;   // R0's body is the connection's data
+	const char* p = _body;
+	const char* end = _body + _bodyLen;
+	while (end - p >= 6 && memcmp(p, "[SOMA]", 6) == 0) {
+		const char* e = static_cast<const char*>(findBytes(p, static_cast<size_t>(end - p), "[EOMA]"));
+		if (e == nullptr) break;
+		if (_msg == nullptr) _msg = p;
+		p = e + 6;
+		_msgLen = static_cast<uint16_t>(p - _msg);
+		while (p < end && (*p == '\r' || *p == '\n')) ++p;
+	}
+	if (_msg == nullptr) return;
+	_bodyLen = static_cast<uint16_t>(end - p);
+	_body = const_cast<char*>(p);
+}
+
 Ism43362::Res Ism43362::classify() {
 	uint16_t n = _rxLen;
 	while (n && _rx[n - 1] == kPad) --n;
@@ -458,11 +489,13 @@ Ism43362::Res Ism43362::classify() {
 		*end = 0;
 		_body = body;
 		_bodyLen = static_cast<uint16_t>(end - body);
+		stripMessages();
 		return Res::Ok;
 	}
 	_body = body;
 	_bodyLen = static_cast<uint16_t>(t + len - body);
-	if (findBytes(body, _bodyLen, "ERROR")) {
+	stripMessages();
+	if (findBytes(_body, _bodyLen, "ERROR")) {
 		++_stErrors;
 		return Res::Error;
 	}
@@ -502,6 +535,7 @@ void Ism43362::finish(Res r, uint32_t nowMs) {
 	_opSock = -1;
 	Sock* k = si >= 0 ? &_s[si] : nullptr;
 	const bool sameReq = k && k->gen == _opGen;
+	if (_msg != nullptr) markAccepted(_msg, _msgLen, nowMs);
 
 	switch (op) {
 	case Op::None:
@@ -541,6 +575,13 @@ void Ism43362::finish(Res r, uint32_t nowMs) {
 		break;
 
 	case Op::Join: {
+		if (r != Res::Ok && findBytes(_body, _bodyLen, "Already connected") != nullptr) {
+			// The module is still joined (the driver thought the link lost):
+			// leave with CD, then join again at once.
+			_staleJoin = true;
+			_leaveReq = true;
+			return;
+		}
 		if (r != Res::Ok) { joinFailed(nowMs); return; }
 		// "[JOIN   ] SSID,192.168.2.18,0,0" (Zephyr's comment): the address
 		// third from the end, since the SSID may hold commas.
@@ -629,9 +670,7 @@ void Ism43362::finish(Res r, uint32_t nowMs) {
 		// "[SOMA]...[EOMA]": a peer accepted (Zephyr's "[TCP SVR] Accepted
 		// ip:port") makes every listening socket look at once.
 		_nextMsg = nowMs + _p.msgPollMs;
-		if (r == Res::Ok && findBytes(_body, _bodyLen, "Accepted"))
-			for (uint8_t i = 0; i < kSockets; ++i)
-				if (_s[i].mode == Sock::Listening) _s[i].nextPeer = nowMs;
+		if (r == Res::Ok) markAccepted(_body, _bodyLen, nowMs);
 		break;
 
 	case Op::Select:
@@ -642,7 +681,24 @@ void Ism43362::finish(Res r, uint32_t nowMs) {
 	case Op::Stop:          // P6=0 / P5=0: refused when nothing was running, so not checked
 		if (!sameReq) break;
 		++k->step;
-		if (k->req && k->want == Sock::Closed) sockClosed(static_cast<uint8_t>(si));
+		if (k->req && k->want == Sock::Closed) {
+			sockClosed(static_cast<uint8_t>(si));
+		} else if (k->req) {   // a set-up's stop: nothing runs on this socket now
+			k->mode = Sock::Closed;
+			k->server = false;
+			k->kept = false;
+		}
+		break;
+
+	case Op::Release:       // P5=10: the served connection ended, the server listens on
+		if (!sameReq) break;
+		if (r == Res::Ok) {
+			sockClosed(static_cast<uint8_t>(si));
+			k->kept = true;
+			k->keptPort = k->localPort;
+		} else {
+			k->mode = Sock::Listening;   // the server in an unknown state: the close goes on with P5=0
+		}
 		break;
 
 	case Op::SetType: case Op::SetLocalPort: case Op::SetRemoteIp:
@@ -661,6 +717,7 @@ void Ism43362::finish(Res r, uint32_t nowMs) {
 		// Running on the module even if superseded: a close that follows stops it.
 		k->server = server;
 		k->mode = server ? Sock::Listening : Sock::Established;
+		k->acceptSeen = false;
 		if (!sameReq) break;
 		k->req = false;
 		if (server) {
@@ -680,7 +737,7 @@ void Ism43362::finish(Res r, uint32_t nowMs) {
 		// WaitServerConnection). ST reads the peer's address from field 2
 		// there, but its AT_ParseTransportSettings calls field 2 the local
 		// address and field 4 the remote one: only "not 0.0.0.0" is relied on.
-		const char* c = strchr(_body, ',');
+		const char* c = strchr(_body, ',');   // messages ahead of the fields were taken off in classify()
 		char f[16] = {0};
 		IpAddress ip;
 		if (c) {
@@ -689,10 +746,22 @@ void Ism43362::finish(Res r, uint32_t nowMs) {
 			if (len < sizeof(f)) { memcpy(f, c + 1, len); f[len] = 0; }
 		}
 		if (IpAddress::parse(f, ip) && !ip.isZero()) {
+			k->acceptSeen = false;
 			k->mode = Sock::Established;
 			k->ip = ip;
 			k->nextRx = nowMs;
 			emitSock(static_cast<uint8_t>(si), SocketEvent::Connected);
+		} else if (k->acceptSeen) {
+			// The module took a connection for this port and P? shows no peer:
+			// it went before it was seen, and on the board (2026-12-08) the
+			// server ended with it (no connection was taken after). Listen
+			// again: P5=0 (this socket runs a server), set up, P5=1.
+			k->acceptSeen = false;
+			k->req = true;
+			k->want = Sock::Listening;
+			k->step = 0;
+			++k->gen;
+			_stRelistens.fetch_add(1, std::memory_order_relaxed);
 		} else {
 			k->nextPeer = nowMs + _p.acceptPollMs;
 		}
@@ -811,10 +880,41 @@ void Ism43362::loseLink(bool lost) {
 	emitDev(DeviceEvent::LinkDown);
 }
 
+// "[TCP SVR] Accepted ip:port" (MR's answer, or ahead of P?'s fields): the
+// port is the listening one (the board's said ":80" for browsers). Those
+// sockets look with P? at once; with no port read, every listening one.
+void Ism43362::markAccepted(const char* text, size_t n, uint32_t nowMs) {
+	const char* p = text;
+	const char* end = text + n;
+	while (p < end) {
+		const char* a = static_cast<const char*>(findBytes(p, static_cast<size_t>(end - p), "Accepted"));
+		if (a == nullptr) return;
+		p = a + 8;
+		uint32_t port = 0;
+		bool digits = false;
+		const char* colon = nullptr;
+		for (const char* q = p; q < end && *q != '[' && *q != '\r' && *q != '\n'; ++q)
+			if (*q == ':') colon = q;
+		if (colon != nullptr)
+			for (const char* q = colon + 1; q < end && *q >= '0' && *q <= '9' && port <= 65535; ++q) {
+				port = port * 10 + static_cast<uint32_t>(*q - '0');
+				digits = true;
+			}
+		for (uint8_t i = 0; i < kSockets; ++i) {
+			Sock& k = _s[i];
+			if (k.mode != Sock::Listening || k.req) continue;
+			if (digits && k.localPort != port) continue;
+			k.acceptSeen = true;
+			k.nextPeer = nowMs;
+		}
+	}
+}
+
 // Everything on the module is gone (a reset, a lost network).
 void Ism43362::dropSockets(SocketEvent ev) {
 	for (uint8_t i = 0; i < kSockets; ++i) {
 		Sock& k = _s[i];
+		k.kept = false;
 		if (k.req && k.want == Sock::Closed) {
 			k.req = false;
 			k.mode = Sock::Closed;
@@ -869,6 +969,8 @@ void Ism43362::sockClosed(uint8_t s) {
 	k.req = false;
 	k.mode = Sock::Closed;
 	k.server = false;
+	k.acceptSeen = false;
+	k.kept = false;
 	emitSock(s, k.closeEv);
 }
 
@@ -895,19 +997,49 @@ bool Ism43362::nextSockReq(uint8_t s, uint32_t nowMs) {
 	Sock& k = _s[s];
 	if (k.want == Sock::Closed) {
 		if (k.mode == Sock::Closed || !_ready) {   // nothing on the module
+			// A server kept by P5=10 stays: xClient closes again after the
+			// peer's close, and the next listen() takes the server back. A
+			// listen() on another port or a connect() stops it.
+			const bool kept = k.kept && _ready;
 			sockClosed(s);
+			k.kept = kept;
 			return false;
 		}
 		if (select(s, nowMs)) return true;
 		_txLen = 0;
+		if (k.server && k.mode == Sock::Established && _p.keepListening) {
+			put("P5=10\r");   // ST's CloseServerConnection: this client goes, the server stays
+			return sockCmd(s, Op::Release, _p.cmdTimeoutMs, nowMs);
+		}
 		put(k.server ? "P5=0\r" : "P6=0\r");
 		return sockCmd(s, Op::Stop, _p.cmdTimeoutMs, nowMs);
 	}
 	if (!_linkUp) return false;   // held until there's an address
+	const bool server = k.want == Sock::Listening;
+	if (server && k.kept && k.keptPort == k.localPort && k.step == 0) {
+		// The module's server still listens on this socket (P5=10 left it):
+		// nothing to send. Starting it again (P5=0, P5=1) is what stopped the
+		// board's module taking connections.
+		k.kept = false;
+		k.server = true;
+		k.mode = Sock::Listening;
+		k.req = false;
+		k.acceptSeen = false;
+		k.nextPeer = nowMs;   // a client may be waiting already
+		emitSock(s, SocketEvent::Listening);
+		return false;
+	}
 	if (select(s, nowMs)) return true;
 	_txLen = 0;
-	const bool server = k.want == Sock::Listening;
-	// Zephyr's order: stop any client, any server, then set up.
+	// Zephyr's order: stop any client, any server, then set up; but only what
+	// this socket is running. On the board (firmware C3.5.2.7, 2026-12-08)
+	// P5=0 on a socket with no server answered "[TCP TSK] Killed" and stopped
+	// the server another socket was running: a time client's set-up ended
+	// the web server's listen.
+	const bool hasClient = k.mode != Sock::Closed && !k.server;
+	const bool hasServer = (k.mode != Sock::Closed && k.server) || k.kept;   // a kept one on another port, or a connect
+	if (k.step == 0 && !hasClient) k.step = 1;
+	if (k.step == 1 && !hasServer) k.step = 2;
 	switch (k.step) {
 	case 0: put("P6=0\r"); return sockCmd(s, Op::Stop, _p.cmdTimeoutMs, nowMs);
 	case 1: put("P5=0\r"); return sockCmd(s, Op::Stop, _p.cmdTimeoutMs, nowMs);
@@ -918,7 +1050,7 @@ bool Ism43362::nextSockReq(uint8_t s, uint32_t nowMs) {
 		put("P3="); putIp(k.ip); put("\r");
 		return sockCmd(s, Op::SetRemoteIp, _p.cmdTimeoutMs, nowMs);
 	case 5:
-		if (server) { put("P5=1\r"); return sockCmd(s, Op::Start, _p.cmdTimeoutMs, nowMs); }
+		if (server) { put(_p.keepListening ? "P5=11\r" : "P5=1\r"); return sockCmd(s, Op::Start, _p.cmdTimeoutMs, nowMs); }
 		put("P4="); putU(k.port); put("\r");
 		return sockCmd(s, Op::SetRemotePort, _p.cmdTimeoutMs, nowMs);
 	case 6:
@@ -1035,7 +1167,8 @@ uint32_t Ism43362::idle(uint32_t nowMs) {
 	if (_leaveReq) {
 		_joining = false;
 		_joinStep = 0;
-		if (_linkUp) {
+		if (_linkUp || _staleJoin) {
+			_staleJoin = false;
 			text(Op::Leave, _p.cmdTimeoutMs, nowMs, "CD\r");
 			return 0;
 		}

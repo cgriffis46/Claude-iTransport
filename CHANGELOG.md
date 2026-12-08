@@ -9,7 +9,89 @@ pull request, newest first.
 
 ### 2026-12-08
 
+#### Added
+
+- B-L475E-IOT01A bring-up ([#99](https://github.com/cgriffis46/Claude-iTransport/pull/99)): `b_l475e_iot01a_bringup.launch`, STM32CubeIDE's
+  debug configuration (ST-LINK, SWD, connect under reset), committed so it
+  isn't lost with the working copy; made from the L432 bring-up's.
+
+#### Changed
+
+- B-L475E-IOT01A bring-up ([#99](https://github.com/cgriffis46/Claude-iTransport/pull/99)): `WIFI_SOCKET_TAP` defaults to 0 now that the web
+  page loads and updates on the board, from a PC and a phone (2026-12-08);
+  set it to 1 to log the module's socket answers again. `WEB_PORT`'s comment
+  no longer says port 80 doesn't work.
+
+- B-L475E-IOT01A bring-up ([#99](https://github.com/cgriffis46/Claude-iTransport/pull/99)): `WEB_CLIENTS` 1. The ISM43362 refused a second
+  server on the web's port ("[TCP SVR] Could not create TCP socket") while
+  one held it, so the second slot only retried a refused listen every
+  200 ms. The Wi-Fi answer log counts a repeated line instead of logging it.
+- B-L475E-IOT01A bring-up ([#99](https://github.com/cgriffis46/Claude-iTransport/pull/99)): `WIFI_SOCKET_TAP` (on) logs the ISM43362's answers
+  to the socket commands (P0..P8, and the polled P? and MR when they change;
+  the first 60), to see why the web server's listen takes no connection.
+- B-L475E-IOT01A bring-up ([#99](https://github.com/cgriffis46/Claude-iTransport/pull/99)): `WEB_PORT` (default 80) sets the web HMI's port,
+  and the log's URLs carry it. On the board the module took the listen on
+  port 80 but answered no connection there, with or without echo on port 7.
+- B-L475E-IOT01A bring-up ([#99](https://github.com/cgriffis46/Claude-iTransport/pull/99)): `WIFI_ECHO_CLIENTS` 0 turns the echo service off,
+  to see on the board whether the ISM43362 serves one TCP server at a time
+  (port 7 accepted, port 80 never did).
+
 #### Fixed
+
+- B-L475E-IOT01A web HMI ([#99](https://github.com/cgriffis46/Claude-iTransport/pull/99)): the page's Live values never updated. The page asks
+  for all 32 tags at once, and their JSON (about 1.1 KB) didn't fit the 1 KB
+  buffer, so every poll got a 500 (a handled answer, so the web stats showed
+  no errors); asking for two tags by hand worked. The buffer is 2 KB
+  (`kTagsJsonBytes` in `web.h`) and the client threads' stacks 5 KB.
+  `BringupWeb_test` (59 checks) now sends the page's own request, every tag of
+  its layout with a desktop browser's headers, and checks the whole list fits
+  at its longest values; with the 1 KB buffer both checks fail.
+
+- `eswifi::Ism43362` ([#99](https://github.com/cgriffis46/Claude-iTransport/pull/99)): servers as ST's code runs them. A server starts once
+  with `P5=11`, each served connection ends with `P5=10` (the module goes on
+  listening) and the next `listen()` on that socket and port sends nothing;
+  `P5=0` only for a listen on another port, a `connect()` or closing a
+  listen. On the B-L475E-IOT01A (2026-12-08) stopping the server with `P5=0`
+  and starting it again with `P5=1` for every connection took no connection
+  after the third start (the web page loaded three times, then never).
+  `Param::keepListening = false` keeps the old way. `SimIsm43362` models the
+  board's limit (`serverStarts`) and counts `releases`; `Ism43362_test` 390
+  checks (a server kept across 12 clients, the old way stopping at 3), 4
+  deliberate breaks caught. ST's `P5=11`/`P5=10` not yet run on the board.
+
+- ISM43362 ([#99](https://github.com/cgriffis46/Claude-iTransport/pull/99)): a listening socket the module said "Accepted" for, whose P? then
+  shows no peer (the connection went before it was seen), listens again
+  (P5=0, P5=1; `Stats::relistens`). On the board the server ended with such
+  a connection and port 80 stayed shut. `SimIsm43362::serverOneShot`;
+  `Ism43362_test` 354.
+- B-L475E-IOT01A bring-up ([#99](https://github.com/cgriffis46/Claude-iTransport/pull/99)): `WEB_REQUESTS_PER_CONNECTION` 1: each web
+  connection closes after one request, so a browser's kept-alive connection
+  no longer holds the only client slot (a second device couldn't open the
+  page). The relistens are on the Wi-Fi stats line.
+
+- ISM43362 ([#99](https://github.com/cgriffis46/Claude-iTransport/pull/99)): messages the module puts ahead of an answer
+  ("[SOMA][TCP SVR] Accepted ip:port[EOMA]", waiting for MR) are taken off
+  every answer but MR's, a scan's and R0's data, and looked at for
+  "Accepted". On the board one came ahead of a P? answer and one ahead of a
+  CS answer, which read as "not joined": the link was dropped and the
+  rejoin answered "Already connected!". That answer now leaves (CD) and
+  joins again. `SimIsm43362::messagesAhead`, `csZero`; `Ism43362_test` 361.
+
+- ISM43362 ([#99](https://github.com/cgriffis46/Claude-iTransport/pull/99)): a socket's set-up stops only what that socket runs (P6=0 for a
+  client, P5=0 for a server). On the board (firmware C3.5.2.7) the time
+  client's P5=0 on another socket answered "[TCP TSK] Killed" and stopped
+  the web server's listen, so the page never loaded. `SimIsm43362::stopsLikeBoard`
+  models it; `Ism43362_test` 332.
+- `eswifi::Ism43362` ([#99](https://github.com/cgriffis46/Claude-iTransport/pull/99)): `join()` with an empty SSID is ignored (and `xWifi::join()`
+  refuses it): the board's module answered `C1=` with "ERROR: Insufficient
+  Arguments" (the owner's log, 2026-12-08). The answer tap no longer passes the
+  passphrase: C2's command is given as `C2=` and its answer's body left out
+  (whether the module repeats it isn't known). The simulator answers an empty
+  `C1=` as the module did, and `passErrorEcho` refuses C2 repeating it;
+  `Ism43362_test` checks both (3 deliberate breaks caught). The bring-up treats
+  an empty `WIFI_SSID` as none, no longer logs RSSI 0 at the join (CR isn't
+  read yet then), and the web stats line is shorter, with the listens ended.
+  Not run on the board.
 - `xHttpServer` ([#98](https://github.com/cgriffis46/Claude-iTransport/pull/98)): the daemon spun when the interface ended its listen. On the
   B-L475E-IOT01A, `f` (forget) in `wifi setup` left the network, the ISM43362
   driver failed every socket, and `accept(500)` then returned false at once

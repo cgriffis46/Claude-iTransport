@@ -68,7 +68,7 @@ const uint16_t kRxBuf   = 1536;      // an answer: R0's data and its framing fit
 const uint16_t kTxBuf   = 1216;      // "S3=nnnn\r" + kTxChunk, padded
 
 // One answer from the module, for a debug log (Param::answerTap): the command
-// as sent up to its '\r' (S3's data left out), the answer's body (between the
+// as sent up to its '\r' (S3's data left out; C2's passphrase too, and its answer's body), the answer's body (between the
 // leading "\r\n" and OK's ending; R0's data is binary), how it was classed,
 // and whether it belongs to a scan (F0, F0=2 and its MRs).
 struct Answer {
@@ -101,6 +101,12 @@ struct Param {
 	uint32_t scanTimeoutMs = 10000;  // F0 / F0=2: the module scans before it answers
 	uint8_t  scanMode = 0;           // 0 by the firmware (ST's), 1 one F0, 2 F0=2 and MR
 	bool     readyIrq = true;        // the bus wakes the driver (esSetWake); false: poll() asks for 1 ms
+	// ST's server (es_wifi.c, its WIFI_StartServer/CloseServerConnection):
+	// P5=11 starts it once, P5=10 ends a served connection and the server
+	// listens on, so the next listen() on that socket and port sends nothing.
+	// false: P5=1 to listen, P5=0 to end a connection (Zephyr's); on the board
+	// (C3.5.2.7, 2026-12-08) that took no connection after the third start.
+	bool     keepListening = true;
 	// Called from poll() with every answer, before the driver acts on it; must
 	// not call the driver. nullptr: none.
 	void   (*answerTap)(void* ctx, const Answer& a) = nullptr;
@@ -109,6 +115,7 @@ struct Param {
 
 struct Stats {
 	uint32_t commands, errors, timeouts, restarts, joins, linkLosses, rxBytes, txBytes;
+	uint32_t relistens;   // a listen started again: the module took a connection that was gone before P? saw it
 };
 
 enum class State : uint8_t {
@@ -152,7 +159,7 @@ private:
 	enum class Op : uint8_t {
 		None, Prompt, Info, Mac, SetSsid, SetPass, SetSec, SetDhcp, Join, Settings, Leave,
 		LinkState, Rssi, Messages, Select, Stop, SetType, SetLocalPort, SetRemoteIp,
-		SetRemotePort, SetBacklog, Start, Peer, SetReadLen, SetReadWait, Read, SetSendWait,
+		SetRemotePort, SetBacklog, Start, Release, Peer, SetReadLen, SetReadWait, Read, SetSendWait,
 		Send, Dns, ScanAll, ScanFirst, ScanNext
 	};
 	enum class Res : uint8_t { Ok, Error, Other };
@@ -173,6 +180,9 @@ private:
 		uint16_t  r1 = 0, r2 = 0xFFFF, s2 = 0xFFFF;   // last values set while this socket was selected
 		uint32_t  gen = 0;               // bumped by each request: an older one's answers are ignored
 		SocketEvent closeEv = SocketEvent::Closed;   // what the close in progress ends with
+		bool      acceptSeen = false;    // the module said "Accepted" for this socket's port; P? to show the peer
+		bool      kept = false;          // Closed here, but the module's server listens on (P5=10)
+		uint16_t  keptPort = 0;          // on this port
 	};
 
 	// The command engine.
@@ -203,6 +213,7 @@ private:
 	void startReset(uint32_t nowMs);
 	void loseLink(bool lost);
 	void dropSockets(SocketEvent ev);
+	void markAccepted(const char* text, size_t n, uint32_t nowMs);
 	void joinFailed(uint32_t nowMs);
 	void reqFailed(uint8_t s);
 	void sockFail(uint8_t s, uint32_t nowMs);
@@ -286,9 +297,13 @@ private:
 	uint16_t _rxLen = 0;
 	char*    _body = nullptr;            // into _rx, NUL-terminated
 	uint16_t _bodyLen = 0;
+	const char* _msg = nullptr;   // "[SOMA]...[EOMA]" messages the module put ahead of an answer (not MR's or a scan's)
+	uint16_t _msgLen = 0;
+	bool _staleJoin = false;      // C0 said "Already connected!": leave (CD) first, then join
+	void stripMessages();
 
 	std::atomic<uint32_t> _stCommands{0}, _stErrors{0}, _stTimeouts{0}, _stRestarts{0},
-		_stJoins{0}, _stLinkLosses{0}, _stRx{0}, _stTx{0};
+		_stJoins{0}, _stLinkLosses{0}, _stRx{0}, _stTx{0}, _stRelistens{0};
 };
 
 } // namespace eswifi

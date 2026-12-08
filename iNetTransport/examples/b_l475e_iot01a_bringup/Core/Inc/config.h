@@ -33,12 +33,32 @@
 #endif
 
 /* The web HMI (web.cpp; CMake's WEB_HMI, on by default, not in the AWS
- * build): the HMI page on port 80, WEB_CLIENTS connections at once. */
+ * build): the HMI page on port WEB_PORT, WEB_CLIENTS connections at once. */
 #ifndef BRINGUP_WEB
 #define BRINGUP_WEB 0
 #endif
+/* 1: on the board (2026-12-08) the ISM43362 refused a second server on
+ * the web's port ("[TCP SVR] Could not create TCP socket") while one
+ * already had it, so a second client slot only retried a refused listen. */
 #ifndef WEB_CLIENTS
-#define WEB_CLIENTS 2
+#define WEB_CLIENTS 1
+#endif
+/* Requests a web connection serves before it is closed. 1: with one client
+ * a browser's kept-alive connection (the page asks for its values every
+ * few seconds) kept a second device out (the board, 2026-12-08). */
+#ifndef WEB_REQUESTS_PER_CONNECTION
+#define WEB_REQUESTS_PER_CONNECTION 1
+#endif
+/* The web HMI's TCP port. Port 80 works on the board (2026-12-08); it once
+ * seemed not to, but that was the time client's P5=0 stopping the server. */
+#ifndef WEB_PORT
+#define WEB_PORT 80
+#endif
+/* 1: the module's answers to the socket commands (P0..P8, and P? and MR
+ * when they change) in the log, the first 60 of them; for chasing the
+ * module's socket behaviour. Off since the web server works on the board. */
+#ifndef WIFI_SOCKET_TAP
+#define WIFI_SOCKET_TAP 0
 #endif
 
 /* The serial terminal (console.cpp; CMake's TERMINAL_SHELL, on with LittleFS
@@ -52,10 +72,12 @@
 #endif
 
 /* Echo clients served at once. The module has four sockets: with the web
- * HMI's two, one echo client and one spare. */
+ * HMI's two, one echo client and one spare. 0 turns the echo service off
+ * (on the board, 2026-12-08, port 7 accepted while port 80 never did: to
+ * see whether the module serves one TCP server at a time). */
 #ifndef WIFI_ECHO_CLIENTS
 #if BRINGUP_WEB
-#define WIFI_ECHO_CLIENTS 1
+#define WIFI_ECHO_CLIENTS 0
 #else
 #define WIFI_ECHO_CLIENTS 3
 #endif

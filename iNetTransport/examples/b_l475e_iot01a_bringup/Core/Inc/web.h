@@ -22,9 +22,19 @@ class HttpLittleFsFiles;
 extern const HttpMemoryFiles::File kWebPages[];
 extern const size_t kWebPageCount;
 
+// The JSON answer to GET /api/tags, built on the client thread's stack. The
+// preview page asks for every tag of its layout at once: hmi/bringup.json's
+// 32 come to about 1.1 KB with real values (1 KB answered 500 on the board,
+// 2026-12-08); BringupWeb_test checks the page's whole list at the longest
+// values a number can take.
+constexpr size_t kTagsJsonBytes = 2048;
+
 struct WebConfig {
 	uint16_t port = 80;
 	uint8_t clients = 2;           /* connections at once, each one of the module's sockets */
+	/* Requests a connection serves before it is closed. 1 with one client:
+	 * else a browser's kept-alive connection holds the only slot. */
+	uint16_t requestsPerConnection = 100;
 	const char *root = "/www";     /* the pages' folder on LittleFS */
 	const char *home = "/hmi.html#live";   /* where "/" sends a browser: the page in Live mode */
 	const HttpMemoryFiles::File *pages = kWebPages;

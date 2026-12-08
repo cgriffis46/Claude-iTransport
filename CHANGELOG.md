@@ -33,6 +33,16 @@ pull request, newest first.
 
 #### Fixed
 
+- ISM43362: a listening socket the module said "Accepted" for, whose P? then
+  shows no peer (the connection went before it was seen), listens again
+  (P5=0, P5=1; `Stats::relistens`). On the board the server ended with such
+  a connection and port 80 stayed shut. `SimIsm43362::serverOneShot`;
+  `Ism43362_test` 354.
+- B-L475E-IOT01A bring-up: `WEB_REQUESTS_PER_CONNECTION` 1: each web
+  connection closes after one request, so a browser's kept-alive connection
+  no longer holds the only client slot (a second device couldn't open the
+  page). The relistens are on the Wi-Fi stats line.
+
 - ISM43362: a P? answer that starts with waiting messages
   ("[SOMA][TCP SVR] Accepted ip:port[EOMA]", as the board's module sent) is
   read after them, and an Accepted among them makes the other listening

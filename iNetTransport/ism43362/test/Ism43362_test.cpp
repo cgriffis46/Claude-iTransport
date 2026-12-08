@@ -524,6 +524,36 @@ static void testPeerAfterMessages() {
 	check(r.clean(), "no misuse, no spinning");
 }
 
+// As on the board: a browser's connection taken by the module and gone
+// before P? saw it ended the server too; the driver listens again.
+static void testServerGoneUnseen() {
+	std::printf("a connection gone before P? saw it: listen again\n");
+	Rig r;
+	r.sim.stopsLikeBoard = true;
+	r.sim.messagesInPeer = true;
+	r.sim.serverOneShot = true;
+	check(r.up(), "LinkUp");
+	check(r.chip->listen(0, 80), "listen()");
+	check(r.runUntil(500, [&] { return r.host.has(0, SocketEvent::Listening); }), "Listening");
+	r.run(1000);
+	check(r.sim.remoteConnect(80, IpAddress(192, 168, 1, 50), 50000) == 0, "a phone connects");
+	r.sim.remoteClose(0);   // and gives up at once
+	check(!r.sim.listening(0), "the module's server ended with it");
+	check(r.runUntil(2000, [&] { return r.sim.listening(0); }), "listening again on the module");
+	check(r.chip->stats().relistens == 1, "counted");
+	check(!r.host.has(0, SocketEvent::Connected) && !r.host.has(0, SocketEvent::Closed) && !r.host.has(0, SocketEvent::Failed),
+	      "nothing reported to the interface");
+	check(r.sim.remoteConnect(80, IpAddress(192, 168, 1, 216), 50001) == 0, "a browser connects");
+	check(r.runUntil(1000, [&] { return r.host.has(0, SocketEvent::Connected); }), "Connected");
+	// Another port's Accepted doesn't touch this one.
+	check(r.chip->listen(1, 7), "listen() on 7");
+	check(r.runUntil(1000, [&] { return r.host.has(1, SocketEvent::Listening); }), "Listening");
+	r.sim.pushMessage("[TCP SVR] Accepted 192.168.1.9:81");
+	r.run(2000);
+	check(r.chip->stats().relistens == 1, "an Accepted for port 81: no listen started again");
+	check(r.clean(), "no misuse, no spinning");
+}
+
 static void testBackpressure() {
 	std::printf("receive back-pressure\n");
 	Rig r;
@@ -900,6 +930,7 @@ int main() {
 	testServer();
 	testServerKeptByClients();
 	testPeerAfterMessages();
+	testServerGoneUnseen();
 	testBackpressure();
 	testHang();
 	testConfigureAgain();

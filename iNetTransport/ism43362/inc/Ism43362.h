@@ -109,6 +109,7 @@ struct Param {
 
 struct Stats {
 	uint32_t commands, errors, timeouts, restarts, joins, linkLosses, rxBytes, txBytes;
+	uint32_t relistens;   // a listen started again: the module took a connection that was gone before P? saw it
 };
 
 enum class State : uint8_t {
@@ -173,6 +174,7 @@ private:
 		uint16_t  r1 = 0, r2 = 0xFFFF, s2 = 0xFFFF;   // last values set while this socket was selected
 		uint32_t  gen = 0;               // bumped by each request: an older one's answers are ignored
 		SocketEvent closeEv = SocketEvent::Closed;   // what the close in progress ends with
+		bool      acceptSeen = false;    // the module said "Accepted" for this socket's port; P? to show the peer
 	};
 
 	// The command engine.
@@ -203,6 +205,7 @@ private:
 	void startReset(uint32_t nowMs);
 	void loseLink(bool lost);
 	void dropSockets(SocketEvent ev);
+	void markAccepted(const char* text, size_t n, uint32_t nowMs);
 	void joinFailed(uint32_t nowMs);
 	void reqFailed(uint8_t s);
 	void sockFail(uint8_t s, uint32_t nowMs);
@@ -288,7 +291,7 @@ private:
 	uint16_t _bodyLen = 0;
 
 	std::atomic<uint32_t> _stCommands{0}, _stErrors{0}, _stTimeouts{0}, _stRestarts{0},
-		_stJoins{0}, _stLinkLosses{0}, _stRx{0}, _stTx{0};
+		_stJoins{0}, _stLinkLosses{0}, _stRx{0}, _stTx{0}, _stRelistens{0};
 };
 
 } // namespace eswifi

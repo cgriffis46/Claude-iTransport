@@ -290,9 +290,10 @@ add_executable(b_l475e_iot01a_bringup
     ${FLASH_SOURCES}
     ${TIME_SENSOR_SOURCES}
     ${WEB_SOURCES}
-    "${FREERTOS_DIR}/portable/MemMang/heap_4.c"   # per firmware: configTOTAL_HEAP_SIZE differs
+    Core/Src/memory.cpp
+    "${FREERTOS_DIR}/portable/MemMang/heap_5.c"   # per firmware: its regions' sizes differ (memory.cpp)
     $<TARGET_OBJECTS:bringup_vendor>)
-set_source_files_properties("${FREERTOS_DIR}/portable/MemMang/heap_4.c" PROPERTIES COMPILE_OPTIONS "-w")
+set_source_files_properties("${FREERTOS_DIR}/portable/MemMang/heap_5.c" PROPERTIES COMPILE_OPTIONS "-w")
 set_target_properties(b_l475e_iot01a_bringup PROPERTIES SUFFIX ".elf" CXX_STANDARD 14 CXX_EXTENSIONS ON)
 target_include_directories(b_l475e_iot01a_bringup PRIVATE ${INCS}
     "${IT}/inc" "${IT}/hw/stm32/inc"
@@ -348,7 +349,8 @@ if(NOT MBEDTLS_DIR STREQUAL "")
         "${INET}/tls/src/MbedTlsClient.cpp"
         ${FLASH_SOURCES}
         ${TIME_SENSOR_SOURCES}
-        "${FREERTOS_DIR}/portable/MemMang/heap_4.c"
+        Core/Src/memory.cpp
+        "${FREERTOS_DIR}/portable/MemMang/heap_5.c"
         $<TARGET_OBJECTS:bringup_vendor>
         $<TARGET_OBJECTS:aws_mbedtls>)
     set_target_properties(b_l475e_iot01a_aws PROPERTIES SUFFIX ".elf" CXX_STANDARD 14 CXX_EXTENSIONS ON)

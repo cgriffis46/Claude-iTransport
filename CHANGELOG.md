@@ -30,6 +30,21 @@ pull request, newest first.
   the console). Not run on the board or in PuTTY with this firmware.
 
 #### Changed
+- The B-L475E-IOT01A bring-up's RAM: the large fixed objects and part of
+  the FreeRTOS heap moved from SRAM1 to SRAM2. That is the Wi-Fi driver,
+  LittleFS, the file store, the data log, the web server, the time client
+  and the Wi-Fi set-up, 12.8 KB, now in `RAM2_BSS` (`Core/Inc/ram2.h`), a
+  new `.ram2_bss` section.
+  - The heap is now heap_5 (`Core/Src/memory.cpp`) in two regions: the rest
+    of SRAM2 (at least `BRINGUP_HEAP_SRAM2`, 8 KB, checked when linking),
+    then `configTOTAL_HEAP_SIZE - 8 KB` of SRAM1. Both are set up from
+    `.preinit_array`, before any constructor.
+  - With the console, SRAM1 use falls from 93.8 KB to 73.0 KB of 96 KB, and
+    the heap is 73.9 KB (was 72 KB). The AWS build's SRAM1 falls from 94.4
+    to 83.9 KB.
+  - Built with FreeRTOS 10.3.1 and 10.6.2, with and without the console,
+    LittleFS, the web HMI and AWS, with no new warnings. `BringupWeb_test`
+    passes. Not run on the board.
 - `LittleFsBlob` is an `iBlobStore`, so PLCTransport's `PlcRetainSaver` can
   keep retained tags in it as well as the user table and Wi-Fi settings.
   Its `Load` is now `iBlobStore::Load` (the same three values; callers

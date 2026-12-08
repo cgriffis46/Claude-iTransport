@@ -21,6 +21,7 @@
 #include <string.h>
 #include "cmsis_os2.h"
 #include "log.h"
+#include "ram2.h"
 #include "web.h"
 #include "xTagJson.h"
 #if BRINGUP_LITTLEFS
@@ -291,7 +292,7 @@ bool web_start(xNetInterface &net, idisplay::iTagSource &tags, HttpLittleFsFiles
 #endif
 	WebConfig c = cfg;
 	if (flash == nullptr) c.logs = nullptr;   // its files wouldn't be served
-	static WebHmi web(net, tags, flash, c);
+	RAM2_BSS static WebHmi web(net, tags, flash, c);
 	if (!web.begin()) {
 		log_printf("[web] the server's buffers don't fit in the FreeRTOS heap");
 		return false;

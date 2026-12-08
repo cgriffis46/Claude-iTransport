@@ -69,15 +69,20 @@ cmake -S . -B build -G "Unix Makefiles" -DLITTLEFS_DIR=<littlefs v2.9.3>
 cmake --build build
 ```
 
-`build/b_l475e_iot01a_bringup.bin`: about 208 KB of flash, 93.8 KB of RAM
-(72 KB of it the FreeRTOS heap) and 9.3 KB of SRAM2 (the console's); without
-the console (`-DTERMINAL_SHELL=OFF`) 177 KB and 89.7 KB (a 68 KB heap). The
-web HMI's pages are about 55 KB of that
+`build/b_l475e_iot01a_bringup.bin`: about 209 KB of flash, 73.0 KB of SRAM1
+and all 32 KB of SRAM2. SRAM2 holds the console's storage (9.3 KB), the
+largest fixed objects (12.8 KB: the Wi-Fi driver, LittleFS, the file store,
+the data log, the web server, the time client, the Wi-Fi set-up) and the
+rest of it, 9.9 KB, as the FreeRTOS heap's first region; the heap's second
+region is 64 KB of SRAM1, so the heap is 73.9 KB in all (see "Memory"
+below). Without the console (`-DTERMINAL_SHELL=OFF`) 178 KB and 68.9 KB of
+SRAM1 (a heap of 60 + 19.2 KB). The web HMI's pages are about 55 KB of that
 flash (the page and its gzipped copy), LittleFS 20.5 KB. Without
 `-DLITTLEFS_DIR` (the flash checked, no file system, no data log, the pages
-served from the firmware, no console): about 145 KB of flash, 82.4 KB of
-RAM. With `-DWEB_HMI=OFF` (no web server, data log or console, three echo
-clients, the heap 52 KB): about 101 KB of flash, 67.2 KB of RAM. LittleFS: `git clone --branch
+served from the firmware, no console): about 146 KB of flash, 68.5 KB of
+SRAM1 (a heap of 60 + 26.1 KB). With `-DWEB_HMI=OFF` (no web server, data
+log or console, three echo clients): about 76 KB of flash, 51.5 KB of SRAM1
+(a heap of 44 + 26.5 KB). LittleFS: `git clone --branch
 v2.9.3 https://github.com/littlefs-project/littlefs`. The web HMI needs
 Python 3 at build time (iDisplay's `hmi_gen.py` makes the page). These sizes
 are with a network set: without LittleFS and without `wifi_secrets.h` the Wi-Fi steps after the
@@ -92,6 +97,31 @@ the package can be given one by one (`-DSTM32_HAL_DIR`, `-DSTM32_CMSIS_DIR`,
 
 With FreeRTOS before 10.5.0 (the package's 10.3.1) services.cpp warns that a
 freed client thread's stack isn't cleared (`configHEAP_CLEAR_MEMORY_ON_FREE`).
+
+## Memory
+
+The L475 has 96 KB of SRAM1 and 32 KB of SRAM2 (at 0x10000000). SRAM2
+holds, in this order:
+- `.ram2_noload`: the console's storage, built by `console.cpp` itself.
+- `.ram2_bss`: variables marked `RAM2_BSS` (`Core/Inc/ram2.h`): the Wi-Fi
+  driver and its bus, LittleFS, the file store, the data log, the web
+  server, the time client and the Wi-Fi set-up. Zeroed at start like
+  `.bss`, but not loaded.
+- the rest: the FreeRTOS heap's first region.
+
+The heap is heap_5 in two regions (`Core/Src/memory.cpp`): the rest of
+SRAM2, then `configTOTAL_HEAP_SIZE - BRINGUP_HEAP_SRAM2` of SRAM1
+(`FreeRTOSConfig.h`; `BRINGUP_HEAP_SRAM2` is 8 KB, and the link fails if
+SRAM2 has less left). `.preinit_array` zeroes `.ram2_bss` and defines the
+regions after the startup code has zeroed `.bss` and before any constructor
+runs. One allocation never spans both regions, so the largest block is
+SRAM1's part (64 KB with the console). The stats line's heap figures, and
+the `heap` tag, cover both regions. The linker's SRAM2 line always reads
+100%, because the heap region takes the rest of it.
+
+Nothing in SRAM2 is a DMA buffer: SPI3, QUADSPI, I2C2 and USART1 all run on
+interrupts. Whether the L4's DMA can reach SRAM2 at 0x10000000 wasn't
+checked (RM0351 not read here). Don't put a buffer used by DMA in SRAM2.
 
 ## Run
 
@@ -300,8 +330,9 @@ cmake -S . -B build -G "Unix Makefiles" -DMBEDTLS_DIR=<mbedtls-3.6.2>
 cmake --build build
 ```
 
-`build/b_l475e_iot01a_aws.bin`: about 138 KB of flash, 90.9 KB of RAM (76 KB
-of it the FreeRTOS heap), measured with a throwaway certificate and key.
+`build/b_l475e_iot01a_aws.bin`: 83.9 KB of SRAM1 and all of SRAM2 (a heap of
+72 KB in SRAM1, where a TLS connection's buffers fit, and 24.8 KB in SRAM2),
+measured with a throwaway certificate and key.
 The AWS build has no console: with LittleFS it joins the network stored in
 `/etc/wifi` (set with the bring-up build's `wifi setup`; the file system is
 the same), else `WIFI_SSID`.
@@ -377,6 +408,13 @@ name).
 - The AWS build has no web HMI.
 
 ## What isn't known
+
+- **The memory layout on the board**: built and linked, never run. Whether
+  `.preinit_array` runs before the first allocation (newlib's
+  `__libc_init_array` is meant to run it first; read in the startup file,
+  not in newlib), and the heap's lowest point with both regions in use,
+  aren't known yet. The stats line reports the lowest point. A heap fault
+  at start points here first.
 
 - **The console on the board**: never run there, nor in PuTTY with this
   firmware (the shell's logins and Wi-Fi screen run on the PC against a

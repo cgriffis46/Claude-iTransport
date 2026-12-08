@@ -22,6 +22,7 @@
 #include "board.h"
 #include "flash.h"
 #include "log.h"
+#include "ram2.h"
 #include "Stm32QspiBus.h"
 #include "QspiNorFlash.h"
 #if BRINGUP_LITTLEFS
@@ -164,7 +165,7 @@ void flash_start() {
 	}
 	LittleFsNor::Config fc;   // the whole chip
 	fc.lock = &g_lock;
-	static LittleFsNor fs(flash, fc);
+	RAM2_BSS static LittleFsNor fs(flash, fc);
 	t0 = osKernelGetTickCount();
 	if (!fs.mount()) {
 		log_printf("[flash] LittleFS: mount failed (%d), flash error %s", fs.error(), errorName(flash.error()));
@@ -185,7 +186,7 @@ void flash_start() {
 	measureUsed(fs);
 	g_totalKb = static_cast<uint32_t>(static_cast<uint64_t>(fs.blockCount()) * fs.blockSize() / 1024);
 #if BRINGUP_WEB
-	static HttpLittleFsFiles files(fs, "/www");
+	RAM2_BSS static HttpLittleFsFiles files(fs, "/www");
 	g_files = &files;
 #endif
 #else

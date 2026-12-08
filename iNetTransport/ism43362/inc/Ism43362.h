@@ -120,6 +120,11 @@ struct Param {
 	// false: P5=1 to listen, P5=0 to end a connection (Zephyr's); on the board
 	// (C3.5.2.7, 2026-12-08) that took no connection after the third start.
 	bool     keepListening = true;
+	// After a P5=10 no command goes to the module for this long. On the board
+	// (C3.5.2.7, 2026-12-08) a P? 1 ms after P5=10, with a second browser's
+	// connection waiting, was never answered (READY held low): the module
+	// seems to take the waiting connection then. 300 is a guess; 0: none.
+	uint32_t releaseSettleMs = 300;
 	// Called from poll() with every answer, before the driver acts on it; must
 	// not call the driver. nullptr: none.
 	void   (*answerTap)(void* ctx, const Answer& a) = nullptr;
@@ -312,6 +317,8 @@ private:
 	uint32_t _cmdStart = 0;
 	uint32_t _cmdTimeout = 0;
 	uint32_t _rises = 0;
+	bool     _settling = false;   // a P5=10 went: nothing until _settleUntil
+	uint32_t _settleUntil = 0;
 	uint16_t _txLen = 0;
 	uint8_t  _tx[kTxBuf];
 	uint8_t  _rx[kRxBuf + 2];

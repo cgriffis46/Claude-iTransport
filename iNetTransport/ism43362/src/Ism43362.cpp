@@ -376,6 +376,15 @@ uint32_t Ism43362::waitFor(uint32_t nowMs, uint32_t start, uint32_t limit) const
 uint32_t Ism43362::runCommand(uint32_t nowMs) {
 	switch (_phase) {
 	case Phase::WaitReady: {
+		if (_settling) {   // after a P5=10: the module may be taking a waiting connection
+			const int32_t left = static_cast<int32_t>(_settleUntil - nowMs);
+			if (left > 0) {
+				_cmdStart = nowMs;   // the settle isn't READY's time
+				return _p.readyIrq ? static_cast<uint32_t>(left) : 1;
+			}
+			_settling = false;
+			_cmdStart = nowMs;
+		}
 		const uint32_t limit = _op == Op::Prompt ? _p.promptTimeoutMs : _p.readyTimeoutMs;
 		if (!_bus.esReady()) {
 			if (nowMs - _cmdStart >= limit) return fault(nowMs, true);
@@ -539,6 +548,7 @@ uint32_t Ism43362::fault(uint32_t nowMs, bool timeout) {
 	_op = Op::None;
 	_ready = false;
 	_joining = false;
+	_settling = false;
 	loseLink(false);
 	dropSockets(SocketEvent::Failed);
 	clearLeftovers();   // the reset clears the module
@@ -725,6 +735,10 @@ void Ism43362::finish(Res r, uint32_t nowMs) {
 		break;
 
 	case Op::Release:       // P5=10: the served connection ended, the server listens on
+		if (_p.releaseSettleMs) {   // answered either way: let the module settle
+			_settling = true;
+			_settleUntil = nowMs + _p.releaseSettleMs;
+		}
 		if (!sameReq) break;
 		if (r == Res::Ok) {
 			sockClosed(static_cast<uint8_t>(si));

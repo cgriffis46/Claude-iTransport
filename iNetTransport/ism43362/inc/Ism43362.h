@@ -163,6 +163,11 @@ struct Param {
 	// - A0: ST's (ES_WIFI_ActivateAP), the address from its "[JOIN   ]".
 	enum class ApStart : uint8_t { AD, A0 };
 	ApStart  apStart = ApStart::AD;
+	// How long AD or A0 may take to answer before the module is reset. A0
+	// seems to answer only once its own setup page (the module's web server)
+	// has been submitted (a guess from the board, where it never answered in
+	// 20 s; Inventek's manual not read): give it minutes to try that page.
+	uint32_t apStartTimeoutMs = 20000;
 	IpAddress apAddress{192, 168, 10, 1};   // Z6 (AD only); a guess at a private subnet
 	// A UDP responder on socket 3 (the interface gets 0..2), answering on
 	// responderPort while the link is up. nullptr: none, four sockets.

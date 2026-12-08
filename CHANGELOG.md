@@ -17,6 +17,9 @@ pull request, newest first.
 
 #### Changed
 
+- B-L475E-IOT01A bring-up: `WIFI_SOCKET_TAP` (on) logs the ISM43362's answers
+  to the socket commands (P0..P8, and the polled P? and MR when they change;
+  the first 60), to see why the web server's listen takes no connection.
 - B-L475E-IOT01A bring-up: `WEB_PORT` (default 80) sets the web HMI's port,
   and the log's URLs carry it. On the board the module took the listen on
   port 80 but answered no connection there, with or without echo on port 7.

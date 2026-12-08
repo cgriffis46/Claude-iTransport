@@ -46,6 +46,11 @@
 #ifndef WEB_PORT
 #define WEB_PORT 80
 #endif
+/* 1: the module's answers to the socket commands (P0..P8, and P? and MR
+ * when they change) in the log, the first 60 of them. */
+#ifndef WIFI_SOCKET_TAP
+#define WIFI_SOCKET_TAP 1
+#endif
 
 /* The serial terminal (console.cpp; CMake's TERMINAL_SHELL, on with LittleFS
  * and the web HMI): xShell with logins on USART1, the log in a ring of

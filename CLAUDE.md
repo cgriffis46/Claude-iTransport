@@ -2057,7 +2057,8 @@ safeTransport isn't run against it):
   The SSID typed in `wifi setup` joined (RSSI about -50), and the time came
   from the HTTP Date header, but the address shown was DNS1 (1.1.1.1): the real
   module's `C?` has more fields after DNS2 than ST's code reads, so the driver
-  now finds `C0`'s address among them (not checked on the board yet).
+  now finds `C0`'s address among them (not checked on the board yet). The web
+  HMI page was served from the board and shown in a browser.
 - SRAM2 for the rest (2026-12-08, the owner's choice of two of the ways
   offered to free SRAM1; removing PLCTransport wasn't one, since the bring-up
   never used it):

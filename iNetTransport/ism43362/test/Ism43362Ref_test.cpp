@@ -222,6 +222,10 @@ int main() {
 	// (P0, P1=1, P8, P2, P5=11), ReceiveDataFrom (R1, R2, R0, P?) and
 	// SendDataTo (P0, P2, P4, P3, S2, S3): the commands the driver sends
 	// for the same things, in the same simulator.
+	// ST's flow goes from the network to the access point without a reset;
+	// the board's module then refused every P5 (2026-12-08, modelled by
+	// apStaleSockets). This test is about the commands' shape: rule off.
+	g_sim.apStaleSockets = false;
 	ES_WIFI_APConfig_t ap;
 	std::memset(&ap, 0, sizeof ap);
 	std::strcpy(reinterpret_cast<char*>(ap.SSID), "L475-setup");

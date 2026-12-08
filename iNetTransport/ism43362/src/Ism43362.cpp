@@ -175,8 +175,8 @@ bool Ism43362::startAccessPoint(const char* ssid, const char* passphrase, uint8_
 	_apChannel = channel;
 	_wantJoin = true;
 	_reportJoinFail = true;
-	if (_linkUp || _joining) {
-		_leaveReq = true;
+	if (_linkUp || _joining || _usedSinceReset) {
+		_leaveReq = true;   // out of what runs now by a module reset (nextStep)
 	} else {
 		_joinNow = true;
 		_joinAsap = true;
@@ -412,6 +412,7 @@ void Ism43362::startReset(uint32_t nowMs) {
 	}
 	_op = Op::None;
 	_udp = Udp();   // nothing runs on a module just reset
+	_usedSinceReset = false;
 }
 
 // --- the command engine ---------------------------------------------------------
@@ -435,6 +436,7 @@ void Ism43362::putIp(const IpAddress& ip) {
 bool Ism43362::command(Op op, uint32_t timeoutMs, uint32_t nowMs) {
 	if (_txLen & 1) _tx[_txLen++] = 0x0A;   // even, padded with line feed (ST, Zephyr)
 	if (op != Op::Messages && op != Op::Select) _msgFresh = false;   // the next P? needs its own MR
+	if (op == Op::Join || (_txLen >= 2 && _tx[0] == 'P')) _usedSinceReset = true;
 	_op = op;
 	_phase = Phase::WaitReady;
 	_cmdStart = nowMs;
@@ -1428,10 +1430,12 @@ uint32_t Ism43362::idle(uint32_t nowMs) {
 	if (_leaveReq) {
 		_joining = false;
 		_joinStep = 0;
-		if (_apUp) {
+		if (_apUp || (_apMode && _wantJoin && _usedSinceReset)) {
 			// Out of the access point: a module reset (the only stop command
 			// known is Zephyr's AE, unseen here). Ready again after it, then
-			// the join wanted, if any.
+			// the join wanted, if any. Into the access point from a module
+			// that has joined or run sockets: a reset too (see
+			// _usedSinceReset).
 			_leaveReq = false;
 			_staleJoin = false;
 			loseLink(false);

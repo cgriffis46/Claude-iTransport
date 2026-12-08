@@ -11,6 +11,16 @@ pull request, newest first.
 
 #### Fixed
 
+- ISM43362 access point: started on a freshly reset module when the module
+  has joined a network or run a socket since its last reset (before: `CD`,
+  then the access point). On the B-L475E-IOT01A, after `CD` from a network
+  where the web server and UDP echo had run, the access point came up but
+  every `P5=1`/`P5=11` on it answered "[TCP  RC] Already Connected" and
+  `P5=0` didn't clear it, so nothing listened. `SimIsm43362` refuses the
+  same way (`apStaleSockets`, on by default; off in `Ism43362Ref_test`,
+  whose ST flow has no reset there). `Ism43362_test` 572 checks; with the
+  reset taken out, 6 of them fail as the board did. Not run on the board.
+
 - ISM43362 access point: started with Zephyr's `Z6=<address>` and `AD`
   (`Param::apStart`, default `AD`; `apAddress` 192.168.10.1) instead of
   ST's `A0`. On the B-L475E-IOT01A (firmware C3.5.2.7) `A0` brought the

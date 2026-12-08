@@ -107,7 +107,7 @@ pull request, newest first.
 
 #### Removed
 
-- STM32CubeIDE's build output for the B-L475E-IOT01A bring-up (`Debug/`,
+- STM32CubeIDE's build output ([#103](https://github.com/cgriffis46/Claude-iTransport/pull/103)) for the B-L475E-IOT01A bring-up (`Debug/`,
   `build/`: object files, the map, the .elf/.bin/.hex), committed by mistake
   after the bring-up moved to STM32_L475_Examples (no network or passphrase
   in them: checked). The top-level `.gitignore` now keeps out `Debug/`,

@@ -467,6 +467,42 @@ static void testServer() {
 	check(r.clean(), "no misuse, no spinning");
 }
 
+// As on the board (2026-12-08): a time client's set-up on another socket
+// sent P5=0, which the module answered "[TCP TSK] Killed", stopping the web
+// server's listen. A set-up stops only what its own socket runs.
+static void testServerKeptByClients() {
+	std::printf("a listen kept while clients come and go (P5=0 stops every server)\n");
+	Rig r;
+	r.sim.stopsLikeBoard = true;
+	check(r.up(), "LinkUp");
+	check(r.chip->listen(0, 80), "listen()");
+	check(r.runUntil(500, [&] { return r.host.has(0, SocketEvent::Listening); }), "Listening");
+	for (int i = 0; i < 3; ++i) {
+		check(r.chip->connect(1, kEcho, 7, 0), "a client connect()");
+		check(r.runUntil(500, [&] { return r.host.count(1, SocketEvent::Connected) == i + 1; }), "Connected");
+		auto d = pattern(300, static_cast<uint8_t>(i));
+		r.host.send(1, d);
+		check(r.drain(1, d.size(), 1000) == d, "echoed");
+		r.chip->close(1);
+		check(r.runUntil(500, [&] { return r.host.count(1, SocketEvent::Closed) == i + 1; }), "closed");
+	}
+	check(r.sim.count("P5=0") == 0, "no P5=0: no socket ran a server that needed stopping");
+	check(r.sim.listening(0), "the module still listens on socket 0");
+	check(r.sim.remoteConnect(80, IpAddress(192, 168, 1, 216), 50000) == 0, "a browser connects to port 80");
+	check(r.runUntil(1500, [&] { return r.host.has(0, SocketEvent::Connected); }), "Connected");
+	r.sim.remoteClose(0);
+	check(r.runUntil(500, [&] { return r.host.has(0, SocketEvent::Closed); }), "it closed: Closed");
+	check(r.sim.count("P5=0") == 1, "its server stopped with P5=0");
+	// A client on a socket that last ran a server: P5=0 then, not P6=0.
+	check(r.chip->listen(2, 81), "listen() on socket 2");
+	check(r.runUntil(500, [&] { return r.host.has(2, SocketEvent::Listening); }), "Listening");
+	const int p6 = r.sim.count("P6=0");
+	check(r.chip->connect(2, kEcho, 7, 0), "socket 2 reused for a client");
+	check(r.runUntil(500, [&] { return r.host.has(2, SocketEvent::Connected); }), "Connected");
+	check(r.sim.count("P5=0") == 2 && r.sim.count("P6=0") == p6, "its server stopped first, no P6=0");
+	check(r.clean(), "no misuse, no spinning");
+}
+
 static void testBackpressure() {
 	std::printf("receive back-pressure\n");
 	Rig r;
@@ -841,6 +877,7 @@ int main() {
 	testClient(true, true);
 	testClientFaults();
 	testServer();
+	testServerKeptByClients();
 	testBackpressure();
 	testHang();
 	testConfigureAgain();

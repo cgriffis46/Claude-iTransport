@@ -646,7 +646,12 @@ void Ism43362::finish(Res r, uint32_t nowMs) {
 	case Op::Stop:          // P6=0 / P5=0: refused when nothing was running, so not checked
 		if (!sameReq) break;
 		++k->step;
-		if (k->req && k->want == Sock::Closed) sockClosed(static_cast<uint8_t>(si));
+		if (k->req && k->want == Sock::Closed) {
+			sockClosed(static_cast<uint8_t>(si));
+		} else if (k->req) {   // a set-up's stop: nothing runs on this socket now
+			k->mode = Sock::Closed;
+			k->server = false;
+		}
 		break;
 
 	case Op::SetType: case Op::SetLocalPort: case Op::SetRemoteIp:
@@ -911,7 +916,13 @@ bool Ism43362::nextSockReq(uint8_t s, uint32_t nowMs) {
 	if (select(s, nowMs)) return true;
 	_txLen = 0;
 	const bool server = k.want == Sock::Listening;
-	// Zephyr's order: stop any client, any server, then set up.
+	// Zephyr's order: stop any client, any server, then set up; but only what
+	// this socket is running. On the board (firmware C3.5.2.7, 2026-12-08)
+	// P5=0 on a socket with no server answered "[TCP TSK] Killed" and stopped
+	// the server another socket was running: a time client's set-up ended
+	// the web server's listen.
+	if (k.step == 0 && (k.mode == Sock::Closed || k.server)) k.step = 1;
+	if (k.step == 1 && (k.mode == Sock::Closed || !k.server)) k.step = 2;
 	switch (k.step) {
 	case 0: put("P6=0\r"); return sockCmd(s, Op::Stop, _p.cmdTimeoutMs, nowMs);
 	case 1: put("P5=0\r"); return sockCmd(s, Op::Stop, _p.cmdTimeoutMs, nowMs);

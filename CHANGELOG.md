@@ -28,6 +28,12 @@ pull request, newest first.
   (port 7 accepted, port 80 never did).
 
 #### Fixed
+
+- ISM43362: a socket's set-up stops only what that socket runs (P6=0 for a
+  client, P5=0 for a server). On the board (firmware C3.5.2.7) the time
+  client's P5=0 on another socket answered "[TCP TSK] Killed" and stopped
+  the web server's listen, so the page never loaded. `SimIsm43362::stopsLikeBoard`
+  models it; `Ism43362_test` 332.
 - `eswifi::Ism43362`: `join()` with an empty SSID is ignored (and `xWifi::join()`
   refuses it): the board's module answered `C1=` with "ERROR: Insufficient
   Arguments" (the owner's log, 2026-12-08). The answer tap no longer passes the

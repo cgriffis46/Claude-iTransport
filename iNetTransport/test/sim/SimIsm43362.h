@@ -126,6 +126,13 @@ public:
 	// --- faults -------------------------------------------------------------------
 	bool absent = false;                 // READY never rises
 	bool hang = false;                   // takes commands, never answers
+	// A0 starts the access point but never answers (the board's module,
+	// C3.5.2.7, 2026-12-08: a laptop joined, READY stayed low).
+	bool a0Silent = false;
+	// AD's answer: OK alone (Zephyr checks only that) or with a [JOIN] line
+	// as A0's (made up: what AD answers isn't known).
+	bool adJoinLine = false;
+	int a0Silences = 0;                  // A0s left unanswered (a0Silent)
 	std::string hangOn;                  // hang from the first command starting with this
 	// As the board's module (C3.5.2.7, 2026-12-08) with a second browser's
 	// connection waiting: a command taken within this many ms of P5=10's
@@ -375,6 +382,7 @@ private:
 		_sel = 0;
 		_ssid.clear(); _pass.clear(); _sec = 0; _dhcp = 1; _scanning = false;
 		_ap = false; _apSsid.clear(); _apPass.clear(); _apSec = 0; _apCh = 0;
+		_silent = false;
 		_g = MSock();
 		_msgs.clear();
 		clearSockets();
@@ -411,7 +419,7 @@ private:
 		later(ms);
 	}
 	void later(uint32_t ms) {
-		if (hang) return;
+		if (hang || _silent) return;
 		_pendingDue = true;
 		_pendingRead = false;
 		_pendingAt = _now + (ms ? ms : 1);
@@ -568,13 +576,19 @@ private:
 		} else if (k == "A2") { _apPass = v; answerIn(procMs, "");
 		} else if (k == "AC") { if (!num(v, n) || n < 1 || n > 13) return error("ch"); _apCh = static_cast<int>(n); answerIn(procMs, "");
 		} else if (k == "AT") { if (!num(v, n) || n < 1) return error("max"); answerIn(procMs, "");
-		} else if (k == "A0") {
+		} else if (k == "Z6") {           // the access point's address (Zephyr's)
+			IpAddress ip;
+			if (!IpAddress::parse(v.c_str(), ip)) return error("ip");
+			apIp = ip;
+			answerIn(procMs, "");
+		} else if (k == "A0" || k == "AD") {
 			if (_linked || _apSsid.empty() || (_apSec != 0 && (_apPass.size() < 8 || _apPass.size() > 63)))
 				return answerIn(procMs, "", false);
 			_ap = true;
 			_linked = true;
+			if (k == "A0" && a0Silent) { _silent = true; ++a0Silences; return; }
 			std::snprintf(line, sizeof line, "[JOIN   ] %s,%s,0,0", _apSsid.c_str(), apIp.format(b));
-			answerIn(joinMs, line);
+			answerIn(joinMs, (k == "A0" || adJoinLine) ? std::string(line) : std::string());
 		} else if (k == "AE") {
 			_ap = false; _linked = false; dropSocketsKeepServers(); answerIn(procMs, "");
 		} else if (k == "Z5") {
@@ -765,6 +779,7 @@ private:
 	std::string _ssid, _pass;
 	int _sec = 0, _dhcp = 1;
 	bool _ap = false;
+	bool _silent = false;               // a0Silent: the A0 left unanswered until a reset
 	std::string _apSsid, _apPass;
 	int _apSec = 0, _apCh = 0;
 	MSock _s[4];

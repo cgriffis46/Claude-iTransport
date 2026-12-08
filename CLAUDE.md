@@ -1705,9 +1705,15 @@ then a bring-up firmware (written, not run on the board yet: below).
   `ES_WIFI_ActivateAP`: `AS=0,<ssid>` (ST writes "AS=0, " with a space;
   Zephyr none: we follow Zephyr there), `A1=` `Param::apSecurity` (3, ST's
   WPA2) or 0 when open, `A2=` (left out when open, as Zephyr), `AC=`,
-  `AT=` `apMaxClients` (2), `A0`: the address from its "[JOIN   ]" line
-  (/24 assumed; gateway and DNS the same address), then addressChanged and
-  LinkUp. No CS/CR on the AP, RSSI 0. Phones given an address ("[AP DHCP]
+  `AT=` `apMaxClients` (2), then (`Param::apStart`) Zephyr's `Z6=`
+  `apAddress` (192.168.10.1, a guess) and `AD`, OK enough, the address
+  Z6's unless the answer has a "[JOIN   ]" line (the default since the
+  board, C3.5.2.7, 2026-12-08: ST's `A0` brought the AP up, a laptop
+  joined, but never answered, READY low for 20 s, and the module was reset
+  each time, 8 times in a row), or ST's `A0`, the address from its
+  "[JOIN   ]" line (/24 assumed; gateway and DNS the same address), then
+  addressChanged and LinkUp. Whether `AD` answers on the board, and with
+  what, isn't known yet. No CS/CR on the AP, RSSI 0. Phones given an address ("[AP DHCP]
   Assigned <mac> to <ip>", in MR answers or ahead of others) are counted
   (`stats().apAssigned`). `join()` ends the AP with a module reset (no
   command to stop it is relied on: Zephyr's `AE` wasn't tried); `leave()`
@@ -1732,7 +1738,7 @@ then a bring-up firmware (written, not run on the board yet: below).
   instance). `SimIsm43362`: AS/A1/A2/AC/AT/A0 (the AP at 192.168.10.1),
   AE, `apClientJoin()`, UDP servers with datagram queues
   (`udpSend()`/`udpSent`), P? with the peer in field 1 and the module's
-  own address in field 3; `errors` (why each ERROR). `Ism43362_test` 545
+  own address in field 3; `errors` (why each ERROR). `Ism43362_test` 560 (15 for AD/Z6 and the silent A0)
   checks (46 AP, 50 UDP, 3 more in the fault tap), 10 deliberate breaks caught (two only after
   checks were added for them: a hang on A2 seen by the fault tap, and a
   leave/join that restarts the responder); `Ism43362Ref_test` 59: ST's

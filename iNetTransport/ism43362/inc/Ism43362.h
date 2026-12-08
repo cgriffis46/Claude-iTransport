@@ -40,11 +40,11 @@
  *     whole lines that came;
  *   - DNS: D0. No time from the module: requestTime() says false (no
  *     SNTP command was found in ST's or Zephyr's code);
- *   - access point (startAccessPoint(), ST's ES_WIFI_ActivateAP): AS=0,SSID,
- *     A1 security, A2 passphrase, AC channel, AT clients, A0, whose answer
- *     holds "[JOIN   ] SSID,ip,..." as C0's does; the module runs its own
- *     DHCP ("[AP DHCP]" messages, counted). Zephyr's order differs (A1, A2,
- *     AS, AC, Z6=ip, AD); ST's is followed. ST writes "AS=0, SSID" with a
+ *   - access point (startAccessPoint()): AS=0,SSID, A1 security, A2
+ *     passphrase, AC channel, AT clients (ST's ES_WIFI_ActivateAP), then
+ *     Zephyr's Z6=address and AD (Param::apStart; ST's A0, whose answer
+ *     holds "[JOIN   ] SSID,ip,...", never answered on the board); the
+ *     module runs its own DHCP ("[AP DHCP]" messages, counted). ST writes "AS=0, SSID" with a
  *     space: left out here (Zephyr has none), since the module may keep it.
  *     Leaving the access point resets the module: the only stop command
  *     known is Zephyr's AE, unseen here, and a reset is known to work;
@@ -154,6 +154,16 @@ struct Param {
 	// module's limit isn't known here).
 	uint8_t  apSecurity = 3;
 	uint8_t  apMaxClients = 2;
+	// How the access point is started, after AS, A1, A2, AC and AT:
+	// - AD: Zephyr's (eswifi_core.c): Z6=apAddress, then AD; its answer only
+	//   needs OK. The address is apAddress unless the answer has a
+	//   "[JOIN   ]" line. The default: on the board (C3.5.2.7, 2026-12-08)
+	//   ST's A0 brought the access point up (a laptop joined) but never
+	//   answered, READY low for 20 s, so the module was reset each time.
+	// - A0: ST's (ES_WIFI_ActivateAP), the address from its "[JOIN   ]".
+	enum class ApStart : uint8_t { AD, A0 };
+	ApStart  apStart = ApStart::AD;
+	IpAddress apAddress{192, 168, 10, 1};   // Z6 (AD only); a guess at a private subnet
 	// A UDP responder on socket 3 (the interface gets 0..2), answering on
 	// responderPort while the link is up. nullptr: none, four sockets.
 	iUdpResponder* responder = nullptr;
@@ -225,7 +235,8 @@ private:
 		LinkState, Rssi, Messages, Select, Stop, SetType, SetLocalPort, SetRemoteIp,
 		SetRemotePort, SetBacklog, Start, Release, Peer, SetReadLen, SetReadWait, Read, SetSendWait,
 		Send, Dns, ScanAll, ScanFirst, ScanNext,
-		ApStart,                 // A0
+		ApStart,                 // A0 or AD
+		ApAddress,               // Z6
 		UdpSetup, UdpRead, UdpPeer, UdpSetPort, UdpSetIp, UdpSend
 	};
 	enum class Res : uint8_t { Ok, Error, Other };

@@ -9,6 +9,18 @@ pull request, newest first.
 
 ### 2026-12-08
 
+#### Fixed
+
+- ISM43362 access point: started with Zephyr's `Z6=<address>` and `AD`
+  (`Param::apStart`, default `AD`; `apAddress` 192.168.10.1) instead of
+  ST's `A0`. On the B-L475E-IOT01A (firmware C3.5.2.7) `A0` brought the
+  access point up, and a laptop joined it, but never answered: READY stayed
+  low for 20 s, the driver reset the module, started it again, and so on (8
+  resets in 5 minutes). ST's `A0` is still there (`ApStart::A0`).
+  `SimIsm43362` takes `Z6`/`AD` and can leave `A0` unanswered as the board
+  did (`a0Silent`); `Ism43362_test` 560 checks (545 before). Whether `AD`
+  answers on the module is not known yet.
+
 #### Added
 
 - `xWifi::startAccessPoint()` and `accessPoint()`: the device's access point

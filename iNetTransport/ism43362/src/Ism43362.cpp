@@ -709,7 +709,7 @@ void Ism43362::finish(Res r, uint32_t nowMs) {
 		if (_wantJoin) { _joinNow = true; _nextJoin = nowMs; }
 		break;
 
-	case Op::SetSsid: case Op::SetPass: case Op::SetSec: case Op::SetDhcp:
+	case Op::SetSsid: case Op::SetPass: case Op::SetSec: case Op::SetDhcp: case Op::ApAddress:
 		if (r != Res::Ok) { joinFailed(nowMs); return; }
 		++_joinStep;
 		break;
@@ -770,11 +770,17 @@ void Ism43362::finish(Res r, uint32_t nowMs) {
 	}
 
 	case Op::ApStart: {
-		// A0: "[JOIN   ] SSID,ip,0,0" (ST's ActivateAP fails without it). The
-		// mask isn't given: a /24 is assumed; the module is the phones'
-		// gateway and DNS (its DHCP's; general knowledge, not checked).
+		// A0: "[JOIN   ] SSID,ip,0,0" (ST's ActivateAP fails without it). AD:
+		// OK (Zephyr's), the address Z6's unless a [JOIN] line says
+		// otherwise. The mask isn't given: a /24 is assumed; the module is
+		// the phones' gateway and DNS (its DHCP's; general knowledge, not
+		// checked).
 		IpAddress ip;
-		if (r != Res::Ok || !joinAddress(_body, _bodyLen, ip)) { joinFailed(nowMs); return; }
+		if (r != Res::Ok) { joinFailed(nowMs); return; }
+		if (!joinAddress(_body, _bodyLen, ip)) {
+			if (_p.apStart == Param::ApStart::A0) { joinFailed(nowMs); return; }
+			ip = _p.apAddress;
+		}
 		_net = NetConfig();
 		_net.dhcp = true;
 		_net.mac = _mac;
@@ -1345,7 +1351,7 @@ bool Ism43362::nextPeer(uint8_t s, uint32_t nowMs) {
 
 bool Ism43362::nextJoin(uint32_t nowMs) {
 	_txLen = 0;
-	if (_apMode) {   // ST's ES_WIFI_ActivateAP: AS, A1, A2, AC, AT, A0
+	if (_apMode) {   // ST's ES_WIFI_ActivateAP: AS, A1, A2, AC, AT; then Z6, AD (Zephyr's) or A0 (ST's)
 		switch (_joinStep) {
 		case 0:
 			put("AS=0,"); put(_ssid); put("\r");
@@ -1363,8 +1369,15 @@ bool Ism43362::nextJoin(uint32_t nowMs) {
 		case 4:
 			put("AT="); putU(_p.apMaxClients); put("\r");
 			return command(Op::SetDhcp, _p.cmdTimeoutMs, nowMs);
+		case 5:
+			if (_p.apStart == Param::ApStart::A0) { ++_joinStep; return nextJoin(nowMs); }
+			{
+				char ip[16];
+				put("Z6="); put(_p.apAddress.format(ip)); put("\r");
+			}
+			return command(Op::ApAddress, _p.cmdTimeoutMs, nowMs);
 		default:
-			put("A0\r");
+			put(_p.apStart == Param::ApStart::A0 ? "A0\r" : "AD\r");
 			return command(Op::ApStart, _p.joinTimeoutMs, nowMs);
 		}
 	}

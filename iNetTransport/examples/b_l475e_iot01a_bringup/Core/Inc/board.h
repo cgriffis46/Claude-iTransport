@@ -16,9 +16,6 @@ void board_init(void);           /* GPIO, SPI3 (16-bit), USART1, EXTI1, QUADSPI 
 int  board_qspi_ok(void);        /* HAL_QSPI_Init passed */
 int  board_lse_ok(void);
 uint32_t board_spi_hz(void);     /* SPI3's clock */
-int  board_spi1_init(void);      /* SPI1 on the Arduino header (D13 PA5 SCK, D12 PA6 MISO, D11 PA7 MOSI,
-                                    D10 PA2 CS), 8-bit, mode 0, 10 MHz: the FRAM; 0 if it failed
-                                    (only with PLC_RETAIN_STORE=FRAM) */
 int  board_rng_init(void);       /* the RNG (40 MHz from PLL Q), for TLS; 0 if it didn't start */
 const char *board_reset_cause(void);
 int  board_i2c2_init(void);      /* I2C2 (PB10/PB11, 100 kHz): the HTS221 and LPS22HB; 0 if it failed */

@@ -12,8 +12,9 @@
 #                      STM32 QUADSPI side (compiled by the application).
 #   LittleFsNor        LittleFS on it, with static buffers (LFS_NO_MALLOC);
 #   LittleFsBlob       one small file saved whole and atomically (.new +
-#                      rename, CRC-32): settings, iAuth's user table
-#                      (LittleFsUserStore.h); with LITTLEFS_DIR.
+#                      rename, CRC-32), an iBlobStore: settings, iAuth's
+#                      user table (LittleFsUserStore.h), PLCTransport's
+#                      retained tags; with LITTLEFS_DIR.
 #   HttpLittleFsFiles  its files served (HttpFileSource) and uploaded
 #                      (HttpFileStore), and a log's files (iLogStore).
 #                      With LITTLEFS_DIR (inet_littlefs).
@@ -22,8 +23,6 @@
 #   SpiFram            an SPI FRAM (MB85RS, FM25V) as an iNvRam (byte-
 #                      addressable, no erase); NvRamBlobStore an iBlobStore
 #                      in two slots on one. In inet_spinor.
-#   LittleFsBlobStore  an iBlobStore as a file on LittleFS (a temporary file
-#                      renamed over it); in inet_littlefs.
 #   CsvDayLog          a data log in daily CSV files on an iLogStore,
 #                      oldest removed when space runs low; in inet_spinor.
 #   HttpFatFsFiles     the same on FatFs, for an SD card. The application
@@ -74,12 +73,10 @@ if(NOT LITTLEFS_DIR STREQUAL "")
         inc/LittleFsNor.h
         inc/HttpLittleFsFiles.h
         inc/LittleFsBlob.h
-        inc/LittleFsBlobStore.h
         inc/LittleFsUserStore.h
         src/LittleFsNor.cpp
         src/HttpLittleFsFiles.cpp
         src/LittleFsBlob.cpp
-        src/LittleFsBlobStore.cpp
     )
     target_link_libraries(inet_littlefs PUBLIC inet_spinor littlefs_inet inet_http)
     set_target_properties(inet_littlefs PROPERTIES ARCHIVE_OUTPUT_DIRECTORY ${INET_LIB_DIR})

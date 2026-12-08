@@ -237,7 +237,51 @@ void tapText(const char* tag, const char* cmd, unsigned cmdLen, const char* p, u
 	log_printf("[wifi] %s", now);
 }
 
+// The last commands answered, printed with each reset: the board's module
+// froze (READY low, no answer) about once a minute (2026-12-08), and what
+// came before is the clue. Bodies only for the socket commands (P...): C?'s
+// carries the passphrase, R0's the data.
+struct RecentCmd {
+	uint32_t ms;
+	char     cmd[14];
+	char     body[26];
+	uint8_t  result;
+};
+constexpr unsigned kRecentCmds = 8;
+RecentCmd g_recent[kRecentCmds];
+unsigned g_recentNext = 0;
+
+void keepPrintable(char* out, size_t cap, const char* p, size_t n) {
+	size_t k = 0;
+	for (size_t i = 0; i < n && k + 1 < cap; ++i) {
+		const char c = p[i];
+		out[k++] = (c >= ' ' && c <= '~') ? c : '.';
+	}
+	out[k] = 0;
+}
+
+void rememberCmd(const eswifi::Answer& a) {
+	RecentCmd& r = g_recent[g_recentNext % kRecentCmds];
+	++g_recentNext;
+	r.ms = osKernelGetTickCount();
+	keepPrintable(r.cmd, sizeof r.cmd, a.cmd, a.cmdLen);
+	const bool socketCmd = a.cmdLen > 0 && a.cmd[0] == 'P';
+	keepPrintable(r.body, sizeof r.body, a.body, socketCmd ? a.bodyLen : 0);
+	r.result = a.result;
+}
+
+void logRecentCmds() {
+	const unsigned n = g_recentNext < kRecentCmds ? g_recentNext : kRecentCmds;
+	for (unsigned i = g_recentNext - n; i != g_recentNext; ++i) {
+		const RecentCmd& r = g_recent[i % kRecentCmds];
+		log_printf("[wifi]   before: %lu.%03lu %s %s %s", static_cast<unsigned long>(r.ms / 1000),
+		           static_cast<unsigned long>(r.ms % 1000), r.cmd,
+		           r.result == 0 ? "OK" : r.result == 1 ? "ERROR" : "-", r.body);
+	}
+}
+
 void wifiAnswerTap(void*, const eswifi::Answer& a) {
+	rememberCmd(a);
 	if (a.scan) {
 		if (!g_tapInScan) { g_tapInScan = true; g_tapScanLines = 0; }
 		const char* tag = a.result == 0 ? "scan OK" : a.result == 1 ? "scan ERROR" : "scan";
@@ -298,6 +342,7 @@ void wifiFaultTap(void*, const eswifi::Fault& f) {
 		log_printf("[wifi] slow: %s answered after %lu ms", n ? cmd : "(the prompt)", static_cast<unsigned long>(f.ms));
 		return;
 	}
+	logRecentCmds();
 	// READY high with no rise since the command: an edge missed, not a busy module.
 	log_printf("[wifi] reset: %s %s at %s after %lu ms (READY %s, rose %lu)", n ? cmd : "(the prompt)",
 	           f.timeout ? "timed out" : "failed", f.step, static_cast<unsigned long>(f.ms),

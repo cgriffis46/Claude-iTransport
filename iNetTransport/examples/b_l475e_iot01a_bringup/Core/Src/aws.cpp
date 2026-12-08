@@ -44,7 +44,7 @@ uint32_t g_seq = 0;
 // are taken at the handshake and given back when it closes. A request that
 // can't fit is refused here, so mbedTLS fails the handshake (and the MQTT
 // thread tries again later) instead of pvPortMalloc() calling the
-// malloc-failed hook, which stops the board. heap_4 puts an 8 byte header
+// malloc-failed hook, which stops the board. heap_5 puts an 8 byte header
 // on each block and rounds to 8. (Another thread allocating between the
 // look and the malloc can still end in the hook: rare, not ruled out.)
 void *tlsCalloc(size_t n, size_t size) {

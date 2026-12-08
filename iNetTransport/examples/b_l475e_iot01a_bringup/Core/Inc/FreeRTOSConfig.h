@@ -46,7 +46,13 @@ void vAssertCalled(const char *file, int line);
 #else
 #define configTOTAL_HEAP_SIZE                    ((size_t)(52 * 1024))
 #endif
-/* heap_4 zeroes a block when it is freed: a client thread's stack (what
+/* heap_5 in two regions (memory.cpp): what SRAM2 has left after the
+ * console's storage and the RAM2_BSS objects (at least BRINGUP_HEAP_SRAM2,
+ * checked by the linker), then configTOTAL_HEAP_SIZE - BRINGUP_HEAP_SRAM2 in
+ * SRAM1. So the heap is at least configTOTAL_HEAP_SIZE. A plain number: the
+ * assembler reads it too. */
+#define BRINGUP_HEAP_SRAM2                       (8 * 1024)
+/* heap_5 zeroes a block when it is freed: a client thread's stack (what
  * the connection's data passed through) doesn't rest in RAM after it
  * ends. Ignored by kernels before V10.5.0 (general knowledge; services.cpp
  * warns at build time). */

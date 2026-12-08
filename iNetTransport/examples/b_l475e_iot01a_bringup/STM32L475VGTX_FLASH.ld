@@ -179,6 +179,30 @@ SECTIONS
     . = ALIGN(8);
   } >SRAM2
 
+  /* Zeroed at start (memory.cpp, before the constructors), not loaded: the
+   * bring-up's large fixed objects (RAM2_BSS, ram2.h). */
+  .ram2_bss (NOLOAD) :
+  {
+    . = ALIGN(8);
+    _sram2_bss = .;
+    *(.ram2_bss)
+    *(.ram2_bss*)
+    . = ALIGN(8);
+    _eram2_bss = .;
+  } >SRAM2
+
+  /* The rest of SRAM2: the FreeRTOS heap's first region (heap_5,
+   * memory.cpp). At least what FreeRTOSConfig.h plans there. */
+  ._ram2_heap (NOLOAD) :
+  {
+    . = ALIGN(8);
+    _ram2_heap_start = .;
+    . = ORIGIN(SRAM2) + LENGTH(SRAM2);
+    _ram2_heap_end = .;
+  } >SRAM2
+  ASSERT(_ram2_heap_end - _ram2_heap_start >= _ram2_heap_min,
+         "SRAM2 has less room than BRINGUP_HEAP_SRAM2 (FreeRTOSConfig.h) plans for the heap")
+
   /* Uninitialized data section into "RAM" Ram type memory */
   . = ALIGN(4);
   .bss :

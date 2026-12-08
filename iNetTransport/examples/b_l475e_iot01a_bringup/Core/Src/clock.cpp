@@ -21,6 +21,7 @@
 #include "log.h"
 #include "HttpDate.h"
 #include "xHttpClient.h"
+#include "ram2.h"
 
 namespace {
 
@@ -94,7 +95,7 @@ void syncThread(void *arg) {
 	xNetInterface &net = *static_cast<xNetInterface *>(arg);
 	xHttpClient::Config cfg;
 	cfg.keepAlive = false;
-	static xHttpClient client(net, cfg);
+	RAM2_BSS static xHttpClient client(net, cfg);
 	for (;;) {
 		uint32_t wait = g_v.syncs == 0 ? TIME_RETRY_MS : TIME_SYNC_MS;
 		if (net.linkUp()) {

@@ -222,14 +222,16 @@ void wifiAnswerTap(void*, const eswifi::Answer& a) {
 			const char* nl = p;
 			while (nl < end && !(nl[0] == '\r' && nl + 1 < end && nl[1] == '\n')) ++nl;
 			const bool prompt = nl - p == 2 && p[0] == '>' && p[1] == ' ';   // the "> " that ends an answer
-			if (nl > p && !prompt) {
+			bool blank = true;   // the lone line feeds the module answers between networks
+			for (const char* q = p; q < nl && blank; ++q) blank = *q == '\n' || *q == '\r' || *q == ' ';
+			if (nl > p && !prompt && !blank) {
 				tapText(tag, a.cmd, a.cmdLen, p, static_cast<unsigned>(nl - p));
 				++g_tapScanLines;
 				any = true;
 			}
 			p = nl + 2;
 		}
-		if (!any && g_tapScanLines < kTapLines) {
+		if (!any && a.result != 2 && g_tapScanLines < kTapLines) {   // OK or ERROR with nothing else
 			tapText(tag, a.cmd, a.cmdLen, "", 0);
 			++g_tapScanLines;
 		}

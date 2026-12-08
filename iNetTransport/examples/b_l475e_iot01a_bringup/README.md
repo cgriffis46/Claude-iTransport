@@ -442,7 +442,10 @@ command and each line of a scan's answers (`[wifi] scan ...`, `[wifi] ERROR
 every minute (`STATS_PERIOD_MS`), so `log` still holds them. Joining by a
 typed SSID worked (RSSI about -50, the time set from the Date header), but the
 address shown was DNS1's (1.1.1.1), read from the wrong field of `C?`'s answer;
-fixed in the driver, not yet seen on the board. The web HMI page was served
+fixed in the driver, and then shown right (192.168.4.156). The scan's lines
+come as `[SOMA]#001,...[EOMA]`, with a lone line feed answered between
+networks, which the driver skipped; it now reads them (not yet seen on the
+board). The web HMI page was served
 and shown in a browser. Four module resets and four
 timeouts in the first ten minutes aren't explained yet.
 

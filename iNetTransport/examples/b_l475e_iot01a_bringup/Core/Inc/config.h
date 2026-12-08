@@ -33,12 +33,18 @@
 #endif
 
 /* The web HMI (web.cpp; CMake's WEB_HMI, on by default, not in the AWS
- * build): the HMI page on port 80, WEB_CLIENTS connections at once. */
+ * build): the HMI page on port WEB_PORT, WEB_CLIENTS connections at once. */
 #ifndef BRINGUP_WEB
 #define BRINGUP_WEB 0
 #endif
 #ifndef WEB_CLIENTS
 #define WEB_CLIENTS 2
+#endif
+/* The web HMI's TCP port. On the board (2026-12-08) the ISM43362 took
+ * P5=1 on port 80 and answered no connection there, while port 7 worked:
+ * perhaps the module's own web server (general knowledge, not checked). */
+#ifndef WEB_PORT
+#define WEB_PORT 80
 #endif
 
 /* The serial terminal (console.cpp; CMake's TERMINAL_SHELL, on with LittleFS

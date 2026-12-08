@@ -344,15 +344,20 @@ void netStart() {
 #if BRINGUP_WEB
 	WebConfig wc;
 	wc.clients = WEB_CLIENTS;
+	wc.port = WEB_PORT;
 #if BRINGUP_LOG
 	if (datalog_values().on) wc.logs = flash_files();   // /logs, /api/logs
 #endif
 	if (web_start(wifi, g_tags, flash_files(), wc)) {
 		const WebInstall in = web_install_result();
-		log_printf("[web] HMI on http://%s/ (-> %s), %u clients at once; pages: %u on the flash already, %u written, "
-		           "%u from the firmware", ipStr(wifi.address().ip, a), wc.home, static_cast<unsigned>(wc.clients),
-		           in.same, in.written, flash_files() == nullptr ? static_cast<unsigned>(wc.pageCount) : in.failed);
-		if (wc.logs != nullptr) log_printf("[web] the data log: http://%s/logs", ipStr(wifi.address().ip, a));
+		log_printf("[web] HMI on http://%s:%u/ (-> %s), %u clients at once", ipStr(wifi.address().ip, a),
+		           static_cast<unsigned>(wc.port), wc.home, static_cast<unsigned>(wc.clients));
+		log_printf("[web] pages: %u on the flash already, %u written, %u from the firmware", in.same, in.written,
+		           flash_files() == nullptr ? static_cast<unsigned>(wc.pageCount) : in.failed);
+		if (wc.logs != nullptr) {
+			log_printf("[web] the data log: http://%s:%u/logs", ipStr(wifi.address().ip, a),
+			           static_cast<unsigned>(wc.port));
+		}
 	}
 #endif
 #endif

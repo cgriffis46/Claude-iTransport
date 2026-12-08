@@ -30,7 +30,7 @@ pull request, newest first.
   the console). Not run on the board or in PuTTY with this firmware.
 
 #### Changed
-- The B-L475E-IOT01A bring-up's RAM: the large fixed objects and part of
+- The B-L475E-IOT01A bring-up's RAM ([#91](https://github.com/cgriffis46/Claude-iTransport/pull/91)): the large fixed objects and part of
   the FreeRTOS heap moved from SRAM1 to SRAM2. That is the Wi-Fi driver,
   LittleFS, the file store, the data log, the web server, the time client
   and the Wi-Fi set-up, 12.8 KB, now in `RAM2_BSS` (`Core/Inc/ram2.h`), a

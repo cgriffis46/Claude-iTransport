@@ -272,6 +272,76 @@ static void testJoin() {
 	}
 }
 
+// A0's own setup page (Inventek's manual; the board, 2026-12-08): a phone
+// picks a network there, the module joins it as a station and A0 answers.
+struct Provisioned {
+	int calls = 0;
+	std::string ssid, pass;
+	int sec = -1;
+};
+
+static void testPageJoin() {
+	std::printf("A0's setup page\n");
+	for (int form = 0; form < 2; ++form) {
+		Provisioned got;
+		Param p;
+		p.apStart = Param::ApStart::A0;
+		p.apStartTimeoutMs = 600000;
+		p.rejoinMs = 2000;
+		p.provisioned = [](void* ctx, const char* ssid, const char* pass, uint8_t sec) {
+			auto* g = static_cast<Provisioned*>(ctx);
+			++g->calls;
+			g->ssid = ssid;
+			g->pass = pass;
+			g->sec = sec;
+		};
+		p.provisionedCtx = &got;
+		Rig r(p);
+		r.sim.a0Silent = true;
+		r.sim.aps.push_back({"my,home", "pa,ss word,1", true});   // commas in both
+		check(r.start(), "Ready");
+		r.chip->startAccessPoint("L475-setup", "k7Qm2pXa9z", 6);
+		check(r.runUntil(5000, [&] { return r.sim.a0Silences == 1; }), "A0 sent, waiting for its page");
+		r.run(60000);
+		check(!r.host.hasDev(DeviceEvent::LinkUp) && !r.host.hasDev(DeviceEvent::Failed), "a minute on: still waiting");
+		check(r.sim.pageJoin("my,home", "pa,ss word,1", form == 1), "a network picked on the page");
+		check(r.runUntil(5000, [&] { return r.host.hasDev(DeviceEvent::LinkUp); }),
+		      form ? "the manual's answer: LinkUp" : "the board's answer: LinkUp");
+		check(!r.chip->accessPoint() && r.chip->linkUp(), "a station, not the access point");
+		check(!r.host.addrs.empty() && r.host.addrs.back().ip == r.sim.leaseIp &&
+		      r.host.addrs.back().subnet == r.sim.leaseMask && r.host.addrs.back().gateway == r.sim.leaseGw,
+		      "the network's address, mask and gateway (C? read)");
+		check(got.calls == 1 && got.ssid == "my,home" && got.pass == "pa,ss word,1" && got.sec == 4,
+		      "provisioned: the SSID, passphrase and security, once");
+		check(r.chip->stats().provisioned == 1, "counted");
+		const int cs = r.sim.count("CS");
+		r.run(12000);
+		check(r.sim.count("CS") > cs, "the link polled again (CS) as for any join");
+		r.sim.dropLink();
+		check(r.runUntil(15000, [&] { return r.host.hasDev(DeviceEvent::LinkDown); }), "a lost link noticed");
+		const int c1 = r.sim.count("C1=my,home"), c2 = r.sim.count("C2=pa,ss word,1");
+		check(r.runUntil(15000, [&] { return r.chip->linkUp(); }) && c1 == 0 && r.sim.count("C1=my,home") >= 1 &&
+		      r.sim.count("C2=pa,ss word,1") > c2 && r.sim.count("A0") == 1,
+		      "rejoined that network by C1/C2/C0, not the access point again");
+		check(got.calls == 1, "provisioned not called again for a rejoin");
+		check(r.clean(), "no misuse, no spinning");
+	}
+	{
+		// ST's assumption: A0 answers at once with the access point's own
+		// [JOIN] line. That is still the access point, not a page join.
+		Provisioned got;
+		Param p;
+		p.apStart = Param::ApStart::A0;
+		p.provisioned = [](void* ctx, const char*, const char*, uint8_t) { ++static_cast<Provisioned*>(ctx)->calls; };
+		p.provisionedCtx = &got;
+		Rig r(p);
+		check(r.start(), "Ready");
+		r.chip->startAccessPoint("L475-setup", "k7Qm2pXa9z", 6);
+		check(r.runUntil(5000, [&] { return r.host.hasDev(DeviceEvent::LinkUp); }) && r.chip->accessPoint() &&
+		      got.calls == 0, "A0 with the access point's own [JOIN] line: the access point, nothing provisioned");
+	}
+}
+
 static void testLinkLoss() {
 	std::printf("link loss\n");
 	Param p;
@@ -1634,6 +1704,7 @@ int main() {
 	testConfigureAgain();
 	testWrap();
 	testAccessPoint();
+	testPageJoin();
 	testResponder();
 	std::printf("\n%s (%d failure%s)\n", g_failures ? "FAILED" : "passed", g_failures, g_failures == 1 ? "" : "s");
 	return g_failures ? 1 : 0;

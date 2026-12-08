@@ -69,6 +69,60 @@ bool joinAddress(const char* body, size_t n, IpAddress& ip) {
 	return fieldFromEnd(line, 3, f, sizeof(f)) && IpAddress::parse(f, ip) && !ip.isZero();
 }
 
+// Where field n counted from the end (1 = the last) starts; nullptr if
+// there are fewer fields.
+const char* fieldFromEndAt(const char* s, int n) {
+	const char* e = s + strlen(s);
+	for (int k = 1;; ++k) {
+		const char* b = e;
+		while (b > s && b[-1] != ',') --b;
+		if (k == n) return b;
+		if (b == s) return nullptr;
+		e = b - 1;
+	}
+}
+
+// A0's answer once its setup page joined a network: the "[JOIN   ]" line's
+// SSID and address. The board's module (C3.5.2.7) gave C0's form,
+// "[JOIN   ] SSID,ip,0,0"; Inventek's manual shows "[JOIN ] SSID" and
+// "[DHCP ] ip" on two lines: both are read.
+bool pageJoin(const char* body, size_t n, char* ssid, size_t cap, IpAddress& ip) {
+	const char* end = body + n;
+	const char* j = static_cast<const char*>(findBytes(body, n, "[JOIN"));
+	if (j == nullptr) return false;
+	const char* b = j;
+	while (b < end && *b != ']') ++b;
+	if (b == end) return false;
+	++b;
+	while (b < end && *b == ' ') ++b;
+	size_t len = 0;
+	while (b + len < end && b[len] != '\r' && b[len] != '\n') ++len;
+	char line[128];
+	if (len == 0 || len >= sizeof line) return false;
+	memcpy(line, b, len);
+	line[len] = 0;
+	char f[16];
+	if (fieldFromEnd(line, 3, f, sizeof(f)) && IpAddress::parse(f, ip) && !ip.isZero()) {
+		const char* ipAt = fieldFromEndAt(line, 3);
+		len = static_cast<size_t>(ipAt - 1 - line);
+	} else {
+		const char* d = static_cast<const char*>(findBytes(body, n, "[DHCP"));
+		if (d == nullptr) return false;
+		while (d < end && *d != ']') ++d;
+		if (d == end) return false;
+		++d;
+		while (d < end && *d == ' ') ++d;
+		size_t k = 0;
+		while (d + k < end && k < sizeof(f) - 1 && ((d[k] >= '0' && d[k] <= '9') || d[k] == '.')) { f[k] = d[k]; ++k; }
+		f[k] = 0;
+		if (!IpAddress::parse(f, ip) || ip.isZero()) return false;
+	}
+	if (len == 0 || len >= cap) return false;
+	memcpy(ssid, line, len);
+	ssid[len] = 0;
+	return true;
+}
+
 // Field i (0-based) of a comma-separated line, copied to out; false if none.
 bool fieldAt(const char* s, int i, char* out, size_t cap) {
 	for (int k = 0; k < i; ++k) {
@@ -126,6 +180,7 @@ Stats Ism43362::stats() const {
 	s.udpOut = _stUdpOut.load(std::memory_order_relaxed);
 	s.udpDropped = _stUdpDropped.load(std::memory_order_relaxed);
 	s.udpStarts = _stUdpStarts.load(std::memory_order_relaxed);
+	s.provisioned = _stProvisioned.load(std::memory_order_relaxed);
 	return s;
 }
 
@@ -187,6 +242,28 @@ bool Ism43362::startAccessPoint(const char* ssid, const char* passphrase, uint8_
 // C2's and A2's text is a passphrase: never shown to a tap.
 bool Ism43362::secretCmd() const {
 	return _txLen >= 3 && (memcmp(_tx, "C2=", 3) == 0 || memcmp(_tx, "A2=", 3) == 0);
+}
+
+// C?'s answer after A0's page joined a network, the address field k from
+// the end: SSID, passphrase, security, DHCP, IP version, address, ... The
+// SSID is the [JOIN] line's, so the passphrase is what lies between it and
+// the security field (either may hold commas). Kept for rejoins and handed
+// to Param::provisioned; nothing if the line doesn't start with the SSID.
+void Ism43362::pageSettings(int k) {
+	const char* b = _body;
+	while (*b == '\r' || *b == '\n' || *b == ' ') ++b;
+	const char* secAt = fieldFromEndAt(b, k + 3);
+	const size_t ns = strlen(_ssid);
+	if (secAt == nullptr || secAt - b < static_cast<ptrdiff_t>(ns + 2) || memcmp(b, _ssid, ns) != 0 || b[ns] != ',') return;
+	const size_t np = static_cast<size_t>(secAt - 1 - (b + ns + 1));
+	if (np >= sizeof(_pass)) return;
+	memcpy(_pass, b + ns + 1, np);
+	_pass[np] = 0;
+	char f[8];
+	uint32_t sec = 0;
+	if (!fieldFromEnd(b, k + 3, f, sizeof(f)) || !parseU(f, sec) || sec > 255) sec = _pass[0] ? 4 : 0;
+	++_stProvisioned;
+	if (_p.provisioned) _p.provisioned(_p.provisionedCtx, _ssid, _pass, static_cast<uint8_t>(sec));
 }
 
 void Ism43362::leave() {
@@ -756,9 +833,11 @@ void Ism43362::finish(Res r, uint32_t nowMs) {
 				if (fieldFromEnd(_body, k - 1, f, sizeof(f)) && IpAddress::parse(f, a)) _net.subnet = a;
 				if (fieldFromEnd(_body, k - 2, f, sizeof(f)) && IpAddress::parse(f, a)) _net.gateway = a;
 				if (fieldFromEnd(_body, k - 3, f, sizeof(f)) && IpAddress::parse(f, a)) _net.dns = a;
+				if (_fromPage) pageSettings(k);
 				break;
 			}
 		}
+		_fromPage = false;
 		_joining = false;
 		_joinNow = false;
 		_reportJoinFail = false;
@@ -779,6 +858,25 @@ void Ism43362::finish(Res r, uint32_t nowMs) {
 		// checked).
 		IpAddress ip;
 		if (r != Res::Ok) { joinFailed(nowMs); return; }
+		if (_p.apStart == Param::ApStart::A0) {
+			// The module's page joined a network (Inventek's manual: A0
+			// answers only then, the access point shut): a station now. C?
+			// next, for the mask, gateway, DNS and the passphrase.
+			char ssid[33];
+			if (pageJoin(_body, _bodyLen, ssid, sizeof(ssid), ip) && strcmp(ssid, _ssid) != 0) {
+				memcpy(_ssid, ssid, strlen(ssid) + 1);
+				memset(_pass, 0, sizeof(_pass));
+				_apMode = false;
+				_fromPage = true;
+				_usedSinceReset = true;
+				_net = NetConfig();
+				_net.dhcp = true;
+				_net.mac = _mac;
+				_net.ip = ip;
+				_joinStep = 5;   // nextJoin(): C?
+				break;
+			}
+		}
 		if (!joinAddress(_body, _bodyLen, ip)) {
 			if (_p.apStart == Param::ApStart::A0) { joinFailed(nowMs); return; }
 			ip = _p.apAddress;

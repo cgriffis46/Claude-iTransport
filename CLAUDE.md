@@ -1756,7 +1756,11 @@ then a bring-up firmware (written, not run on the board yet: below).
   server of the module's own (on the board it answered port 80 with a 404
   while our server listened there: our pages need another port on the AP);
   `AE` ends either. No command to turn those web servers off is listed.
-  `Param::apStartTimeoutMs` (20 s) lets A0 wait for its page. Not verified: none of it on a module;
+  `Param::apStartTimeoutMs` (20 s) lets A0 wait for its page. On the board
+  (2026-12-08) the page listed networks (Join, Other, Direct Connect, WPS);
+  picking one joined it and A0 answered in C0's form: the driver is then a
+  station, reads C? (the passphrase between the [JOIN] SSID and the security
+  field) and calls `Param::provisioned` (`stats().provisioned`). Not verified: none of it on a module;
   whether the module keeps ST's space in "AS=0, " (the simulator drops it),
   the AP's address and subnet, A0's answer beyond ST's parse, whether R0
   hands one datagram at a time, which P? field is the sender's, whether

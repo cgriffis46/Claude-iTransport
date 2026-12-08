@@ -323,6 +323,25 @@ public:
 		char b[16];
 		_msgs.push_back("[AP DHCP] Assigned " + mac + " to " + ip.format(b));
 	}
+	// A phone picks a network on A0's own setup page (a0Silent): the module
+	// joins it as a station, shuts the access point and answers A0 with C0's
+	// form (the board's, C3.5.2.7) or, with manualForm, Inventek's manual's
+	// "[JOIN ] SSID" and "[DHCP ] ip" lines.
+	bool pageJoin(const std::string& ssid, const std::string& pass, bool manualForm = false) {
+		if (!_silent) return false;
+		_silent = false;
+		_ap = false;
+		_ssid = ssid;
+		_pass = pass;
+		_sec = pass.empty() ? 0 : 4;
+		_dhcp = 1;
+		_linked = true;
+		char b[16], line[160];
+		if (manualForm) std::snprintf(line, sizeof line, "[JOIN ] %s\r\n[DHCP ] %s", ssid.c_str(), leaseIp.format(b));
+		else std::snprintf(line, sizeof line, "[JOIN   ] %s,%s,0,0", ssid.c_str(), leaseIp.format(b));
+		answerIn(joinMs, line);
+		return true;
+	}
 	bool apUp() const { return _ap; }
 	std::string apSsid() const { return _apSsid; }
 	std::string apPass() const { return _apPass; }

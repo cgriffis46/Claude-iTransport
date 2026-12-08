@@ -10,7 +10,7 @@ pull request, newest first.
 ### 2026-12-08
 
 #### Added
-- The B-L475E-IOT01A bring-up's console: logins and Wi-Fi set-up on the
+- The B-L475E-IOT01A bring-up's console ([#90](https://github.com/cgriffis46/Claude-iTransport/pull/90)): logins and Wi-Fi set-up on the
   ST-LINK's serial port (`-DTERMINAL_SHELL`, on by default with LittleFS and
   the web HMI). `console.cpp` runs iDisplay's `xShell` on USART1 (now
   interrupt-driven) with iAuth's logins: the users in `/etc/users` on the
@@ -30,13 +30,13 @@ pull request, newest first.
   the console). Not run on the board or in PuTTY with this firmware.
 
 #### Fixed
-- `xShell`: a format-truncation warning on ARM in the scan listing's "more"
+- `xShell` ([#90](https://github.com/cgriffis46/Claude-iTransport/pull/90)): a format-truncation warning on ARM in the scan listing's "more"
   line (the buffer is now 12 bytes).
 
 ### 2026-12-07
 
 #### Added
-- Wi-Fi on the serial terminal: `xShell::setWifi(iWifiSetup*)` (iDisplay's
+- Wi-Fi on the serial terminal ([#90](https://github.com/cgriffis46/Claude-iTransport/pull/90)): `xShell::setWifi(iWifiSetup*)` (iDisplay's
   `terminal/inc/iWifiSetup.h`: a non-blocking scan, save, forget and status,
   implemented by the application) adds admin-only `wifi` commands (status,
   `scan`, `join <n>` from the scan, `join` with a typed SSID, `forget`) and
@@ -48,7 +48,7 @@ pull request, newest first.
   redraws on each key and when the status changes; idle logout closes it.
   `shell_auth_test` (now 139 checks, ASan/UBSan clean), 13 deliberate
   breaks caught. Not run in PuTTY.
-- A Wi-Fi scan for the B-L475E-IOT01A's ISM43362: `iWifiDevice::scan()`
+- A Wi-Fi scan for the B-L475E-IOT01A's ISM43362 ([#90](https://github.com/cgriffis46/Claude-iTransport/pull/90)): `iWifiDevice::scan()`
   (`WifiNetwork`: SSID, BSSID, RSSI, channel, `WifiSecurity`) answered
   through `iNetDeviceHost::scanned()`, and `xWifi::scan(out, max,
   timeoutMs)`. `eswifi::Ism43362` follows ST's `ES_WIFI_ListAccessPoints`:
@@ -65,7 +65,7 @@ pull request, newest first.
   deliberate breaks caught. About 1.2 KB of code (M4F, -Os). The `F0=2`/`MR`
   answer's exact text, timings and how WPA3 is named are inferred from ST's
   code (Inventek's manual not read); not run on a module.
-- `LittleFsBlob` (`iNetTransport/storage`): one small file on LittleFS
+- `LittleFsBlob` (`iNetTransport/storage`, [#90](https://github.com/cgriffis46/Claude-iTransport/pull/90)): one small file on LittleFS
   saved whole: a 12 byte header (length, CRC-32) and the data written to
   `<path>.new`, then renamed over the old file (atomic in LittleFS). `load()`
   is Missing only when no file is there; anything unreadable is Failed.

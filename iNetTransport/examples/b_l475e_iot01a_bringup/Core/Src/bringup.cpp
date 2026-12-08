@@ -167,9 +167,10 @@ bool waitFor(const char *what, uint32_t ms, F done) {
 
 void logChipStats(const char *prefix) {
 	const eswifi::Stats s = g_chip->stats();
-	log_printf("%s%lu commands, %lu errors, %lu timeouts, %lu resets, READY rose %lu times, %lu transfers aborted",
+	log_printf("%s%lu commands, %lu errors, %lu timeouts, %lu resets, %lu relistens, READY rose %lu times, %lu transfers aborted",
 	           prefix, static_cast<unsigned long>(s.commands), static_cast<unsigned long>(s.errors),
 	           static_cast<unsigned long>(s.timeouts), static_cast<unsigned long>(s.restarts),
+	           static_cast<unsigned long>(s.relistens),
 	           static_cast<unsigned long>(g_bus->esReadyRises()), static_cast<unsigned long>(g_bus->aborts()));
 }
 
@@ -191,6 +192,13 @@ void whyNotReady() {
 const int kTapLines = 24;
 int g_tapScanLines = 0;
 bool g_tapInScan = false;
+#if WIFI_SOCKET_TAP
+const unsigned kTapSockLines = 60;   // then quiet, so the log isn't flooded
+const unsigned kTapLast = 64;
+unsigned g_tapSockLines = 0;
+char g_tapLastPeer[kTapLast];
+char g_tapLastMsg[kTapLast];
+#endif
 
 void tapText(const char* tag, const char* cmd, unsigned cmdLen, const char* p, unsigned n) {
 	char line[84];
@@ -208,7 +216,23 @@ void tapText(const char* tag, const char* cmd, unsigned cmdLen, const char* p, u
 		}
 	}
 	line[k] = 0;
-	log_printf("[wifi] %s %.*s: %s%s", tag, static_cast<int>(cmdLen), cmd, line, k + 4 >= sizeof line ? "..." : "");
+	// The same line again (a refused listen retried every 200 ms) is counted,
+	// not logged, so it can't push out what came before it.
+	static char last[128];
+	static unsigned repeats = 0;
+	char now[128];
+	snprintf(now, sizeof now, "%s %.*s: %s%s", tag, static_cast<int>(cmdLen), cmd, line, k + 4 >= sizeof line ? "..." : "");
+	if (strcmp(now, last) == 0) {
+		if (++repeats == 100) {
+			log_printf("[wifi] (the line above 100 more times)");
+			repeats = 0;
+		}
+		return;
+	}
+	if (repeats > 0) log_printf("[wifi] (the line above %u more times)", repeats);
+	repeats = 0;
+	memcpy(last, now, sizeof last);
+	log_printf("[wifi] %s", now);
 }
 
 void wifiAnswerTap(void*, const eswifi::Answer& a) {
@@ -239,6 +263,21 @@ void wifiAnswerTap(void*, const eswifi::Answer& a) {
 		return;
 	}
 	if (a.result == 1) { tapText("ERROR", a.cmd, a.cmdLen, a.body, a.bodyLen); return; }
+#if WIFI_SOCKET_TAP
+	// The socket commands' answers (P0..P8; P? and MR only when the answer
+	// changes, since they are polled): to see what the module says while a
+	// server listens. None of them carries the passphrase.
+	if (a.cmdLen >= 2 && (a.cmd[0] == 'P' || (a.cmd[0] == 'M' && a.cmd[1] == 'R')) && g_tapSockLines < kTapSockLines) {
+		const bool polled = a.cmd[1] == '?' || a.cmd[1] == 'R';
+		char *last = a.cmd[1] == '?' ? g_tapLastPeer : g_tapLastMsg;
+		const unsigned n = a.bodyLen < kTapLast - 1 ? a.bodyLen : kTapLast - 1;
+		if (polled && strlen(last) == n && memcmp(last, a.body, n) == 0) return;
+		if (polled) { memcpy(last, a.body, n); last[n] = 0; }
+		tapText(a.result == 0 ? "sock OK" : "sock", a.cmd, a.cmdLen, a.body, a.bodyLen);
+		++g_tapSockLines;
+		return;
+	}
+#endif
 	// The module's firmware and the join's answer (the SSID and the address;
 	// C? isn't logged: it carries the passphrase).
 	const bool info = a.cmdLen == 2 && ((a.cmd[0] == 'I' && a.cmd[1] == '?') || (a.cmd[0] == 'C' && a.cmd[1] == '0'));
@@ -291,7 +330,7 @@ void wifiStart() {
 #if BRINGUP_LITTLEFS
 	wifisetup_attach(wifi, chip);   // its thread joins the stored network (or WIFI_SSID)
 #else
-	if (strcmp(WIFI_SSID, "your-ssid") == 0) {
+	if (WIFI_SSID[0] == 0 || strcmp(WIFI_SSID, "your-ssid") == 0) {
 		log_printf("[wifi] no network to join: copy Core/Inc/wifi_secrets.h.example to wifi_secrets.h and fill it in "
 		           "(or -DWIFI_SSID/-DWIFI_PASS), then rebuild. The module checks above still count.");
 		return;
@@ -304,8 +343,8 @@ void wifiStart() {
 		logChipStats("[wifi] ");
 		return;
 	}
-	log_printf("[wifi] joined in %lu ms, RSSI %d dBm", static_cast<unsigned long>(osKernelGetTickCount() - t0),
-	           chip.rssi());
+	// The RSSI comes from CR, polled every linkPollMs once joined: on the stats line.
+	log_printf("[wifi] joined in %lu ms", static_cast<unsigned long>(osKernelGetTickCount() - t0));
 
 #endif
 }
@@ -335,20 +374,30 @@ void netStart() {
 	aws_start(wifi);
 #endif
 #else
+#if WIFI_ECHO_CLIENTS > 0
 	services_start(wifi, "wifi", g_stats, SERVICE_ECHO, WIFI_ECHO_CLIENTS);
 	log_printf("[wifi] services: echo :7, %u clients at once", static_cast<unsigned>(WIFI_ECHO_CLIENTS));
+#else
+	log_printf("[wifi] services: echo off (WIFI_ECHO_CLIENTS 0)");
+#endif
 #if BRINGUP_WEB
 	WebConfig wc;
 	wc.clients = WEB_CLIENTS;
+	wc.port = WEB_PORT;
+	wc.requestsPerConnection = WEB_REQUESTS_PER_CONNECTION;
 #if BRINGUP_LOG
 	if (datalog_values().on) wc.logs = flash_files();   // /logs, /api/logs
 #endif
 	if (web_start(wifi, g_tags, flash_files(), wc)) {
 		const WebInstall in = web_install_result();
-		log_printf("[web] HMI on http://%s/ (-> %s), %u clients at once; pages: %u on the flash already, %u written, "
-		           "%u from the firmware", ipStr(wifi.address().ip, a), wc.home, static_cast<unsigned>(wc.clients),
-		           in.same, in.written, flash_files() == nullptr ? static_cast<unsigned>(wc.pageCount) : in.failed);
-		if (wc.logs != nullptr) log_printf("[web] the data log: http://%s/logs", ipStr(wifi.address().ip, a));
+		log_printf("[web] HMI on http://%s:%u/ (-> %s), %u clients at once", ipStr(wifi.address().ip, a),
+		           static_cast<unsigned>(wc.port), wc.home, static_cast<unsigned>(wc.clients));
+		log_printf("[web] pages: %u on the flash already, %u written, %u from the firmware", in.same, in.written,
+		           flash_files() == nullptr ? static_cast<unsigned>(wc.pageCount) : in.failed);
+		if (wc.logs != nullptr) {
+			log_printf("[web] the data log: http://%s:%u/logs", ipStr(wifi.address().ip, a),
+			           static_cast<unsigned>(wc.port));
+		}
 	}
 #endif
 #endif
@@ -428,10 +477,12 @@ void statsLine(uint32_t upMs) {
 #endif
 #if BRINGUP_WEB
 	const xHttpServer::Stats h = web_stats();
-	log_printf("[stats] web: %lu connections, %lu requests, %lu answered with errors, %lu timeouts, %lu refused "
-	           "(no thread), %u now", static_cast<unsigned long>(h.accepted), static_cast<unsigned long>(h.requests),
+	// Short: the console's log keeps 100 characters a line.
+	log_printf("[stats] web: %lu conn, %lu req, %lu err, %lu timeouts, %lu no thread, %u now, %lu listens ended",
+	           static_cast<unsigned long>(h.accepted), static_cast<unsigned long>(h.requests),
 	           static_cast<unsigned long>(h.errors), static_cast<unsigned long>(h.timeouts),
-	           static_cast<unsigned long>(h.spawnFailures), static_cast<unsigned>(h.active));
+	           static_cast<unsigned long>(h.spawnFailures), static_cast<unsigned>(h.active),
+	           static_cast<unsigned long>(h.listenEnded));
 #endif
 	log_printf("[stats] wifi: stack used, most: client threads %lu of %lu B, listeners %lu of %lu B",
 	           static_cast<unsigned long>(g_stats.clientStackPeak.load()), static_cast<unsigned long>(SERVICE_CLIENT_STACK),

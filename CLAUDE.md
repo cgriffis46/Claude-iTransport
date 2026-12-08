@@ -1623,9 +1623,30 @@ then a bring-up firmware (written, not run on the board yet: below).
   `msgPollMs`; "Accepted" makes the listening sockets look with P? at once.
   Sockets 0..3: P0 only when another socket was selected (forgotten at each
   reset). Client: P6=0, P5=0, P1=0, P2, P3, P4, P6=1 (Zephyr's order).
-  Server: P6=0, P5=0, P1=0, P2, P8=1, P5=1; a peer is seen when P?'s second
+  On the board the web page loaded with one client (2026-12-08); a second
+  server on the same port answered "[TCP SVR] Could not create TCP socket"
+  (the bring-up's WEB_CLIENTS is 1), R0 on a connection the peer dropped
+  answered "-1" and ERROR, and messages waiting for MR came at the start of
+  other answers (P?'s, and CS's, which then read as a lost link; C0 then
+  answered "Already connected!"): they are taken off every answer but MR's,
+  a scan's and R0's. A connection the module took and lost before P? saw it
+  seemed to end the server (port 80 shut): an "Accepted" for a listening
+  socket's port with no peer at the next P? makes it listen again. Its web
+  connections close after one request (WEB_REQUESTS_PER_CONNECTION).
+  Server: P6=0, P5=0, P1=0, P2, P8=1, P5=11 (P6=0 and P5=0 only when that
+  socket runs a client or server: on the board's C3.5.2.7, 2026-12-08, P5=0
+  on any socket answered "[TCP TSK] Killed" and stopped another socket's
+  server). A served connection ends with P5=10 and the module's server
+  listens on (`keepListening`, ST's WIFI_StartServer/CloseServerConnection);
+  the next listen() on that socket and port sends nothing; a listen on
+  another port, a connect() or closing a listen stops it with P5=0; a
+  close() of the already closed socket leaves it (xClient closes again after
+  the peer's close). Ending every connection with P5=0 and starting again
+  with P5=1 took no connection after the third start on the board
+  (2026-12-08; `keepListening = false` does that still). P5=11/P5=10 are
+  ST's; not yet run on the board. A peer is seen when P?'s second
   field isn't 0.0.0.0 (ST's test; ST's own code disagrees on what that field
-  is, so only that is relied on). Close: P6=0 or P5=0. Receive: R1 (room in
+  is, so only that is relied on). Close: P6=0, P5=10 or P5=0. Receive: R1 (room in
   the host, at most 1460), R2 (`readWaitMs`), R0; data delivered and R0
   again at once, else every `rxPollMs`; an R0 answer with neither OK nor
   ERROR is the peer closing (Closed), ERROR fails it. Send: S2 then
@@ -1851,9 +1872,11 @@ The owner's plan's next step (2026-12-07), in `examples/b_l475e_iot01a_bringup`:
   pages only that run. `WebHmi` (net, tags, flash source injected): `GET /`
   302 to `/hmi.html#live`; `GET /api/tags` passes the raw `names=` value
   (copied out, 384 bytes at most, when other parameters follow; 414 past
-  that) to `writeTagsJson()` into a 1 KB buffer on the client's stack (500 if
-  it doesn't fit); the rest `HttpStaticFiles` over the flash, then the
-  firmware. xHttpServer: 2 clients (`WEB_CLIENTS`), 1 KB requests, 4 KB
+  that) to `writeTagsJson()` into a 2 KB buffer on the client's stack
+  (`kTagsJsonBytes`; 500 if it doesn't fit: the page asks for all 32 tags at
+  once, about 1.1 KB, which the 1 KB buffer refused on the board, 2026-12-08,
+  so Live never updated); the rest `HttpStaticFiles` over the flash, then the
+  firmware. xHttpServer: 2 clients (`WEB_CLIENTS`, 1 in the board's build), 1 KB requests, 5 KB
   stacks, 3 s idle timeout; daemon 1.5 KB. Plain HTTP, read only (the page's
   Live mode never writes); no uploads (`HttpFileAdmin` needs WebAuth, which
   wants HTTPS).
@@ -1868,8 +1891,9 @@ The owner's plan's next step (2026-12-07), in `examples/b_l475e_iot01a_bringup`:
   flash, 79.0 KB RAM with LittleFS; 116 KB / 76.0 KB without; 69 KB / 60.3 KB
   with it off (all with a network set: without `wifi_secrets.h` the linker
   drops everything after the module step).
-- `BringupWeb_test` (iNetTransport, needs LITTLEFS_DIR and Python 3; 40
-  checks, 57 with the data log's below): web.cpp built as the firmware builds it (BRINGUP_LITTLEFS) on
+- `BringupWeb_test` (iNetTransport, needs LITTLEFS_DIR and Python 3; 59
+  checks with the data log's below; the page's own request, every tag of its
+  layout with a desktop browser's headers, included): web.cpp built as the firmware builds it (BRINGUP_LITTLEFS) on
   test/stub + stub_cmsis, the real generated page, LittleFS on `SimQspiChip`,
   `WebHmi` on SocketNetDevice asked by curl, `web_start()` with the chip
   refusing programs, and every tag the JSON reads found in bringup.cpp's table.

@@ -11,6 +11,7 @@ static bool copyBounded(char* dst, const char* src, size_t max) {
 
 bool xWifi::join(const char* ssid, const char* passphrase, uint32_t timeoutMs) {
     if (events_ == nullptr) return false; // begin() first
+    if (ssid == nullptr || ssid[0] == 0) return false;   // no network named
     if (!copyBounded(ssid_, ssid, kMaxSsid)) return false;
     if (!copyBounded(pass_, passphrase ? passphrase : "", kMaxPassphrase)) return false;
 

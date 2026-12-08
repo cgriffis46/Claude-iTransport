@@ -10,7 +10,7 @@ pull request, newest first.
 ### 2026-12-08
 
 #### Added
-- `eswifi::Param::answerTap` (`Ism43362`): every answer from the module, with
+- `eswifi::Param::answerTap` (`Ism43362`, [#93](https://github.com/cgriffis46/Claude-iTransport/pull/93)): every answer from the module, with
   its command, body, result and whether it belongs to a scan, for a debug log
   (`Ism43362_test`'s new `testAnswerTap`). The B-L475E-IOT01A bring-up logs
   each ERROR with its command and each line of a scan's answers: on the board's

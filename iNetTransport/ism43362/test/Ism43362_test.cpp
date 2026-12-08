@@ -758,7 +758,8 @@ static void testFaultTap() {
 	p.faultCtx = &seen;
 	p.faultTap = [](void* ctx, const Fault& f) {
 		static_cast<Seen*>(ctx)->v.push_back(std::string(f.cmd, f.cmdLen) + " " + f.step + (f.timeout ? " t " : " f ") +
-		                                     std::to_string(f.ms));
+		                                     std::to_string(f.ms) + (f.ready ? " high " : " low ") + std::to_string(f.rises) +
+		                                     (f.reset ? "" : " slow"));
 	};
 	Rig r(p);
 	check(r.up(), "LinkUp");
@@ -768,6 +769,7 @@ static void testFaultTap() {
 	std::printf("        %s\n", seen.v.empty() ? "" : seen.v[0].c_str());
 	check(!seen.v.empty() && seen.v[0].find(" answer t ") != std::string::npos && seen.v[0][0] != ' ',
 	      "the command, waiting for its answer, timed out");
+	check(!seen.v.empty() && seen.v[0].find(" low 0") != std::string::npos, "READY low, no rise: the module, not a missed edge");
 	r.sim.hang = false;
 	check(r.runUntil(6000, [&] { return r.host.countDev(DeviceEvent::LinkUp) == 2; }), "joined again");
 	const size_t before = seen.v.size();
@@ -782,6 +784,29 @@ static void testFaultTap() {
 	      "\"C2=\" and never the passphrase");
 	r.sim.hangOn.clear();
 	r.sim.hang = false;
+}
+
+// An answer later than slowAnswerMs but in time: reported, not a reset.
+static void testSlowAnswer() {
+	std::printf("slowAnswerMs: a late answer reported, no reset\n");
+	struct Seen { std::vector<Fault> v; } seen;
+	Param p;
+	p.cmdTimeoutMs = 10000;
+	p.slowAnswerMs = 1000;
+	p.faultCtx = &seen;
+	p.faultTap = [](void* ctx, const Fault& f) { static_cast<Seen*>(ctx)->v.push_back(f); };
+	Rig r(p);
+	check(r.up(), "LinkUp");
+	check(seen.v.empty(), "nothing while all is well");
+	const uint32_t restarts = r.chip->stats().restarts;
+	r.sim.procMs = 3000;   // every ordinary command answered after 3 s
+	check(r.runUntil(10000, [&] { return !seen.v.empty(); }), "a slow answer reported");
+	check(!seen.v.empty() && !seen.v[0].reset && !seen.v[0].timeout && seen.v[0].ms >= 3000 && seen.v[0].ms < 3100 &&
+	      seen.v[0].rises >= 1, "as slow, about 3000 ms, after a rise");
+	r.sim.procMs = 1;
+	r.run(3000);
+	check(r.chip->stats().restarts == restarts && r.chip->stats().timeouts == 0, "no reset");
+	check(r.host.countDev(DeviceEvent::LinkUp) == 1, "the link stayed up");
 }
 
 static void testHang() {
@@ -1145,6 +1170,7 @@ int main() {
 	testBackpressure();
 	testHang();
 	testFaultTap();
+	testSlowAnswer();
 	testConfigureAgain();
 	testWrap();
 	std::printf("\n%s (%d failure%s)\n", g_failures ? "FAILED" : "passed", g_failures, g_failures == 1 ? "" : "s");

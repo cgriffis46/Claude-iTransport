@@ -86,12 +86,16 @@ struct Fault {
 	uint16_t    cmdLen;
 	const char* step;                // "ready" (READY before writing), "write", "answer" (READY to rise), "read"
 	bool        timeout;             // else the bus failed or a read was too long
-	uint32_t    ms;                  // since the command started
+	uint32_t    ms;                  // since the command started (the answer step: since the command went)
+	bool        reset = true;        // false: not a fault, an answer slower than Param::slowAnswerMs
+	bool        ready = false;       // READY's level then
+	uint32_t    rises = 0;           // READY's rises since the command went (0 at "ready"/"write")
 };
 
 struct Param {
 	uint8_t  security = 4;           // C3 with a passphrase: 4 WPA/WPA2 (ST's ES_WIFI_SEC_WPA_WPA2); 0 without
 	uint32_t cmdTimeoutMs = 2000;    // an answer to an ordinary command
+	uint32_t slowAnswerMs = 0;       // an answer later than this goes to faultTap with reset false (0: none)
 	uint32_t joinTimeoutMs = 20000;  // C0
 	uint32_t connectTimeoutMs = 20000;   // P6=1
 	uint32_t dnsTimeoutMs = 10000;   // D0

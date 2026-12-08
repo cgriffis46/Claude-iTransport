@@ -405,6 +405,21 @@ uint32_t Ism43362::runCommand(uint32_t nowMs) {
 		// READY must have fallen and risen again since the command went:
 		// a level still high from before isn't the answer.
 		if (_bus.esReadyRises() != _rises && _bus.esReady()) {
+			if (_p.slowAnswerMs && _p.faultTap && nowMs - _cmdStart > _p.slowAnswerMs) {
+				uint16_t n = 0;
+				while (n < _txLen && _tx[n] != '\r') ++n;
+				if (n > 3 && memcmp(_tx, "C2=", 3) == 0) n = 3;   // never the passphrase
+				Fault f;
+				f.cmd = reinterpret_cast<const char*>(_tx);
+				f.cmdLen = n;
+				f.step = "answer";
+				f.timeout = false;
+				f.ms = nowMs - _cmdStart;
+				f.reset = false;
+				f.ready = true;
+				f.rises = _bus.esReadyRises() - _rises;
+				_p.faultTap(_p.faultCtx, f);
+			}
 			if (!_bus.esBeginRead(_rx, kRxBuf)) return fault(nowMs, false);
 			_phase = Phase::Reading;
 			_cmdStart = nowMs;
@@ -515,6 +530,8 @@ uint32_t Ism43362::fault(uint32_t nowMs, bool timeout) {
 		       : _phase == Phase::WaitAnswer ? "answer" : "read";
 		f.timeout = timeout;
 		f.ms = nowMs - _cmdStart;
+		f.ready = _bus.esReady();
+		f.rises = _phase == Phase::WaitAnswer || _phase == Phase::Reading ? _bus.esReadyRises() - _rises : 0;
 		_p.faultTap(_p.faultCtx, f);
 	}
 	if (timeout) ++_stTimeouts;

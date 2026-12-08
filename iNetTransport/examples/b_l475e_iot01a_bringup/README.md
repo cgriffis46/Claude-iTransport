@@ -69,6 +69,25 @@ cmake -S . -B build -G "Unix Makefiles" -DLITTLEFS_DIR=<littlefs v2.9.3>
 cmake --build build
 ```
 
+LittleFS: when `-DLITTLEFS_DIR` isn't given, a `littlefs` clone next to the
+repository's folder is used if there is one (`git clone --branch v2.9.3
+https://github.com/littlefs-project/littlefs` from the folder that holds the
+repository); `-DLITTLEFS_DIR=OFF` builds without it.
+
+**In STM32CubeIDE** (it brings the compiler, make and CMake): File > Import >
+Existing Projects into Workspace, this folder (`b_l475e_iot01a_bringup`),
+then Project > Build Project. It is a CubeIDE CMake project, like the L432
+bring-up's: `Debug/b_l475e_iot01a_bringup.elf` (and `.bin`, `.hex`, `.map`).
+Debug and Release are both built at -Os. Options go into the project's CMake
+settings (C/C++ Build), for example `-DSTM32CUBE_L4_DIR=<folder>` for a package
+outside `~/STM32Cube/Repository`, or `-DLITTLEFS_DIR=<folder>`; keep the
+Wi-Fi passphrase out of them (the `.cproject` is committed): use
+`wifi_secrets.h` or `wifi setup`. To flash and debug through the ST-LINK,
+make a debug configuration (Run > Debug Configurations > STM32 C/C++
+Application) for that `.elf`. (Not tried here: CubeIDE wasn't run; the files
+are the L432 project's, made in CubeIDE, with this project's name, MCU and
+toolchain file.)
+
 `build/b_l475e_iot01a_bringup.bin`: about 209 KB of flash, 73.0 KB of SRAM1
 and all 32 KB of SRAM2. SRAM2 holds the console's storage (9.3 KB), the
 largest fixed objects (12.8 KB: the Wi-Fi driver, LittleFS, the file store,

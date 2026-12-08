@@ -10,6 +10,16 @@ pull request, newest first.
 ### 2026-12-08
 
 #### Added
+- The B-L475E-IOT01A bring-up as an STM32CubeIDE project: `.project`,
+  `.cproject` and `.settings/` in `iNetTransport/examples/b_l475e_iot01a_bringup`
+  (a CubeIDE CMake project, the L432 bring-up's files with this project's
+  name, MCU STM32L475VGTx and `cmake/arm-none-eabi.cmake`; no options, so no
+  passphrase in them), imported with File > Import > Existing Projects. With
+  no `-DLITTLEFS_DIR`, a `littlefs` clone next to the repository's folder is
+  used if there is one; `-DLITTLEFS_DIR=OFF` builds without. Checked from the
+  command line (xPack GCC 14): found and built (209 KB), OFF built (145 KB),
+  and configured as CubeIDE calls CMake (`-B Debug`, the toolchain file by
+  relative path). Not opened in CubeIDE.
 - The B-L475E-IOT01A bring-up's console ([#90](https://github.com/cgriffis46/Claude-iTransport/pull/90)): logins and Wi-Fi set-up on the
   ST-LINK's serial port (`-DTERMINAL_SHELL`, on by default with LittleFS and
   the web HMI). `console.cpp` runs iDisplay's `xShell` on USART1 (now

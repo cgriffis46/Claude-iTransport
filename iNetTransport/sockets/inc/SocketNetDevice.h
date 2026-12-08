@@ -97,6 +97,7 @@ private:
         int      fd = -1;
         uint16_t port = 0;
         uint8_t  users = 0;                // sockets listening through it
+        bool     idleTimed = false;        // idleSince holds when users last fell to 0
         uint32_t idleSince = 0;
     };
     struct Queued { uint8_t s; SocketEvent ev; };

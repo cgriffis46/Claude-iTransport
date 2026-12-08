@@ -2276,8 +2276,8 @@ cmake -S iWeather -B build -DSENSOR_FW_BUILD_TESTS=ON \
 
 Last known results: iNetTransport 56 with MBEDTLS_DIR, LITTLEFS_DIR and
 STM32L4_HAL_DIR, 46 with ISM43362_REF_DIR (2026-12-08: LittleFsBlob_test new;
-Tls_test failed once run in parallel with the other socket tests, passed in
-sequence), iDisplay 29 at levels 0 and 3 (shell_auth_test now 139). iNetTransport 55 with MBEDTLS_DIR, LITTLEFS_DIR and
+Tls_test's intermittent ECONNREFUSED was SocketNetDevice closing an idle
+listener at once on an even ms, fixed the same day), iDisplay 29 at levels 0 and 3 (shell_auth_test now 139). iNetTransport 55 with MBEDTLS_DIR, LITTLEFS_DIR and
 STM32L4_HAL_DIR (2026-12-07: WebAuthTable_test new), iDisplay 29 at levels 0
 and 3, iAuth 1, PLCTransport 9 and safeTransport 27 (with PLCTransport and
 LITTLEFS_DIR) against it. iDisplay 29 (2026-12-07, levels 0 and 3: shell_auth_test

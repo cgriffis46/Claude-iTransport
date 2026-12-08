@@ -106,6 +106,33 @@ static void echo(const HttpRequest& req, HttpResponse& res, void*) {
     res.send("application/octet-stream", req.body(), req.bodyLength());
 }
 
+// SocketNetDevice on its own, poll() driven by hand with a chosen nowMs:
+// a host that only records the last socket event.
+struct EventHost : iNetDeviceHost {
+    SocketEvent last[8] = {};
+    void wakeFromIsr() override {}
+    size_t rxSpace(uint8_t) override { return 0; }
+    void rxDeliver(uint8_t, const uint8_t*, size_t) override {}
+    size_t txPending(uint8_t) override { return 0; }
+    size_t txTake(uint8_t, uint8_t*, size_t) override { return 0; }
+    void socketEvent(uint8_t s, SocketEvent ev) override { if (s < 8) last[s] = ev; }
+    void deviceEvent(DeviceEvent) override {}
+    void addressChanged(const NetConfig&) override {}
+    void resolved(bool, const IpAddress&) override {}
+    void timeReceived(bool, uint64_t, uint32_t) override {}
+};
+// true: something listens on 127.0.0.1:port (the connection is closed again).
+static bool listening(uint16_t port) {
+    const int fd = ::socket(AF_INET, SOCK_STREAM, 0);
+    sockaddr_in a{};
+    a.sin_family = AF_INET;
+    a.sin_port = htons(port);
+    a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    const bool ok = ::connect(fd, reinterpret_cast<sockaddr*>(&a), sizeof a) == 0;
+    ::close(fd);
+    return ok;
+}
+
 int main() {
     // ---- the interface ----
     SocketNetDevice dev;
@@ -283,6 +310,49 @@ int main() {
             const int64_t diff = static_cast<int64_t>(eth.unixTimeMs()) - static_cast<int64_t>(ntp.unixMs);
             check(diff >= 0 && diff < 1000, "the server's time");
         }
+    }
+
+    std::printf("a listening port nobody uses lingers, then closes\n");
+    {
+        // The linger is timed from the first poll after the last listening
+        // socket took its connection. That stamp was once nowMs | 1, ahead
+        // of nowMs on an even ms: a second poll in the same ms saw
+        // nowMs - idleSince wrap to ~4e9 and closed the port at once,
+        // refusing connections until the next listen() (Tls_test's
+        // DeviceCert part failed so, a run in a few).
+        SocketNetDevice d;
+        EventHost h;
+        d.attach(h);
+        NetConfig n;
+        n.ip = IpAddress(127, 0, 0, 1);
+        n.subnet = IpAddress(255, 0, 0, 0);
+        d.configure(n);
+        uint32_t t = 1000;   // even
+        d.poll(t);
+        const uint16_t port = freePort();
+        d.listen(0, port);
+        d.poll(t);
+        check(h.last[0] == SocketEvent::Listening, "listen()");
+        const int peer = ::socket(AF_INET, SOCK_STREAM, 0);
+        sockaddr_in a{};
+        a.sin_family = AF_INET;
+        a.sin_port = htons(port);
+        a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        ::connect(peer, reinterpret_cast<sockaddr*>(&a), sizeof a);
+        for (int i = 0; i < 100 && h.last[0] != SocketEvent::Connected; ++i) {
+            d.poll(t);
+            std::this_thread::sleep_for(milliseconds(1));
+        }
+        check(h.last[0] == SocketEvent::Connected, "a peer: the socket takes it, none listens now");
+        d.poll(t);   // the linger starts here
+        d.poll(t);   // and a second poll in the same (even) millisecond
+        check(listening(port), "two polls in one even ms: the port still listens");
+        d.poll(t + 1999);
+        check(listening(port), "1999 ms on: still");
+        d.poll(t + 2000);
+        check(!listening(port), "2000 ms (listenLingerMs) on: closed");
+        ::close(peer);
+        d.close(0);
     }
 
     web.stop();

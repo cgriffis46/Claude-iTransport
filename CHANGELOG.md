@@ -126,6 +126,22 @@ pull request, newest first.
 
 #### Fixed
 
+- `SocketNetDevice`: a listening port no longer closes the moment its last
+  listening socket takes a connection. The linger (`listenLingerMs`, 2 s)
+  was stamped `nowMs | 1`, a millisecond ahead on an even `nowMs`; a second
+  `poll()` in the same millisecond saw `nowMs - idleSince` wrap to
+  4294967295 and closed the port, which refused connections until the next
+  `listen()`. Now the time itself is stamped, with a flag for "not timed
+  yet". This was `Tls_test`'s intermittent failure (about 2 runs in 11,
+  alone or in parallel): its `DeviceCert` server has one client slot, and
+  the three checks after the DNS-name one got ECONNREFUSED (curl exit 7,
+  openssl `BIO_connect: Connection refused`), not a verdict on the
+  certificate. The same hit `curl -L follows it` on the one-slot port-80
+  server now and then. `SocketNetDevice_test` drives `poll()` at one even
+  millisecond twice and fails without the change. `Tls_test` passed 50 of
+  50 alone and 10 of 10 in the whole suite at `ctest -j8`; before, its
+  `DeviceCert` checks failed 4 times in 105 runs.
+
 - ISM43362 ([#100](https://github.com/cgriffis46/Claude-iTransport/pull/100)): while a server listens, every `P?` is sent right after an `MR`,
   in the order ST's `ES_WIFI_WaitServerConnection` uses ("mandatory to
   flush MR async messages"; `Param::msgBeforePeer`, on by default). Before

@@ -11,6 +11,21 @@ pull request, newest first.
 
 #### Added
 
+- ISM43362 access point and UDP responder (for the captive portal):
+  `iWifiDevice::startAccessPoint()`/`accessPoint()`, and in
+  `eswifi::Ism43362` ST's `ES_WIFI_ActivateAP` sequence (AS, A1, A2, AC,
+  AT, A0; the address from A0's "[JOIN   ]" line; no CS/CR on the AP;
+  phones' "[AP DHCP]" messages counted; A2's passphrase kept out of every
+  tap) and `Param::responder`, an `iUdpResponder` (for `CaptiveDns`) on
+  socket 3 as a module UDP server (P1=1, P2, P5=1; R1/R2/R0, MR, P? for the
+  sender, P4/P3/S2/S3 for the reply), restarted after errors and lost links
+  with P5=0 first. `SimIsm43362` models the AP, phones joining and UDP
+  servers. `Ism43362_test` 545 checks (446 before), `Ism43362Ref_test` 59
+  (ST's ActivateAP, WaitAPStateChange, ReceiveDataFrom and SendDataTo on the
+  same simulator), 10 deliberate breaks caught. Not run on a module: the
+  answers, the P? field holding the sender and whether P3/P4 redirect a UDP
+  server's S3 are from ST's and Zephyr's code, not Inventek's reference.
+
 - `iNetTransport/examples/b_l475e_iot01a_st_trace` ([#100](https://github.com/cgriffis46/Claude-iTransport/pull/100)): ST's own WiFi_HTTP_Server
   for the B-L475E-IOT01A, built from the STM32CubeL4 package unchanged, with
   every ISM43362 command and answer traced on USART1 (time, how long the

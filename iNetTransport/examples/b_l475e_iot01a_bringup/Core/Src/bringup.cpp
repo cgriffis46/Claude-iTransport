@@ -215,7 +215,23 @@ void tapText(const char* tag, const char* cmd, unsigned cmdLen, const char* p, u
 		}
 	}
 	line[k] = 0;
-	log_printf("[wifi] %s %.*s: %s%s", tag, static_cast<int>(cmdLen), cmd, line, k + 4 >= sizeof line ? "..." : "");
+	// The same line again (a refused listen retried every 200 ms) is counted,
+	// not logged, so it can't push out what came before it.
+	static char last[128];
+	static unsigned repeats = 0;
+	char now[128];
+	snprintf(now, sizeof now, "%s %.*s: %s%s", tag, static_cast<int>(cmdLen), cmd, line, k + 4 >= sizeof line ? "..." : "");
+	if (strcmp(now, last) == 0) {
+		if (++repeats == 100) {
+			log_printf("[wifi] (the line above 100 more times)");
+			repeats = 0;
+		}
+		return;
+	}
+	if (repeats > 0) log_printf("[wifi] (the line above %u more times)", repeats);
+	repeats = 0;
+	memcpy(last, now, sizeof last);
+	log_printf("[wifi] %s", now);
 }
 
 void wifiAnswerTap(void*, const eswifi::Answer& a) {

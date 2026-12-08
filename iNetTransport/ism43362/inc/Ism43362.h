@@ -406,6 +406,12 @@ private:
 	uint16_t _bodyLen = 0;
 	const char* _msg = nullptr;   // "[SOMA]...[EOMA]" messages the module put ahead of an answer (not MR's or a scan's)
 	uint16_t _msgLen = 0;
+	// The module has joined or run a socket since its last reset. The
+	// access point starts on a module reset first then: on the board
+	// (C3.5.2.7, 2026-12-08), after CD from a network whose web server and
+	// UDP server were running, every P5=1/P5=11 on the access point answered
+	// "[TCP  RC] Already Connected" and P5=0 didn't clear it.
+	bool _usedSinceReset = false;
 	bool _staleJoin = false;      // C0 said "Already connected!": leave (CD) first, then join
 	// The module may still run a server the driver no longer knows of (the
 	// link was lost without a reset, or a server start was refused): the next

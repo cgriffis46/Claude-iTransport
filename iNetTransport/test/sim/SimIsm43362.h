@@ -133,6 +133,12 @@ public:
 	// as A0's (made up: what AD answers isn't known).
 	bool adJoinLine = false;
 	int a0Silences = 0;                  // A0s left unanswered (a0Silent)
+	// The board (C3.5.2.7, 2026-12-08): once a socket has been used on a
+	// joined network, an access point started after CD without a reset
+	// refuses every P5=1/P5=11 with "[TCP  RC] Already Connected" (P5=0
+	// doesn't help). Counted in apStaleRefusals.
+	bool apStaleSockets = true;
+	int apStaleRefusals = 0;
 	std::string hangOn;                  // hang from the first command starting with this
 	// As the board's module (C3.5.2.7, 2026-12-08) with a second browser's
 	// connection waiting: a command taken within this many ms of P5=10's
@@ -383,6 +389,7 @@ private:
 		_ssid.clear(); _pass.clear(); _sec = 0; _dhcp = 1; _scanning = false;
 		_ap = false; _apSsid.clear(); _apPass.clear(); _apSec = 0; _apCh = 0;
 		_silent = false;
+		_sockUsed = false; _staleForAp = false;
 		_g = MSock();
 		_msgs.clear();
 		clearSockets();
@@ -627,7 +634,7 @@ private:
 			if (csZero > 0) { --csZero; answerIn(procMs, "0"); return; }   // says not joined, though it is
 			answerIn(procMs, _linked ? "1" : "0");
 		} else if (k == "CR") { std::snprintf(line, sizeof line, "%d", rssiDbm); answerIn(procMs, line);
-		} else if (k == "CD") { _linked = false; dropSocketsKeepServers(); answerIn(procMs, "");
+		} else if (k == "CD") { _linked = false; if (_sockUsed) _staleForAp = true; dropSocketsKeepServers(); answerIn(procMs, "");
 		} else if (k == "D0") {
 			if (!_linked) return error("not joined");
 			auto it = dnsTable.find(v);
@@ -649,6 +656,11 @@ private:
 		} else if (k == "P8") { if (!num(v, n)) return error("backlog"); answerIn(procMs, "");
 		} else if (k == "P9" || k == "PK") { answerIn(procMs, "");   // ST sends them (P9=2, PK=1,3000); meaning not modelled
 		} else if (k == "P5") {
+			if (!_ap) _sockUsed = true;
+			if (_ap && _staleForAp && apStaleSockets && v != "0" && v != "10") {
+				++apStaleRefusals;
+				return answerIn(procMs, "[TCP  RC] Already Connected\r\nERROR: Unknown Error\r\nUsage: P5 ", false);
+			}
 			if (v == "0" && stopsLikeBoard) {
 				for (int i = 0; i < 4; ++i)
 					if (_s[i].st == MSock::Server || _s[i].st == MSock::ServerConn || _s[i].st == MSock::UdpServer) {
@@ -779,7 +791,9 @@ private:
 	std::string _ssid, _pass;
 	int _sec = 0, _dhcp = 1;
 	bool _ap = false;
-	bool _silent = false;               // a0Silent: the A0 left unanswered until a reset
+	bool _silent = false;
+	bool _sockUsed = false;             // a P5 on a joined network since power-up
+	bool _staleForAp = false;           // and CD since: an access point now refuses P5 (apStaleSockets)               // a0Silent: the A0 left unanswered until a reset
 	std::string _apSsid, _apPass;
 	int _apSec = 0, _apCh = 0;
 	MSock _s[4];

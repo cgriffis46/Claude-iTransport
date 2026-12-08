@@ -1250,6 +1250,24 @@ static void testScan() {
 	}
 }
 
+struct TestResponder : iUdpResponder {
+	int calls = 0;
+	IpAddress from;
+	uint16_t port = 0;
+	std::vector<uint8_t> last;
+	size_t respond(const IpAddress& f, uint16_t p, uint8_t* buf, size_t len, size_t cap, uint32_t) override {
+		++calls;
+		from = f;
+		port = p;
+		last.assign(buf, buf + len);
+		if (len && buf[0] == 'x') return 0;          // nothing to say
+		if (len + 1 > cap) return 0;
+		std::reverse(buf, buf + len);
+		buf[len] = '!';
+		return len + 1;
+	}
+};
+
 // --- the access point --------------------------------------------------------------
 
 static void testAccessPoint() {
@@ -1317,15 +1335,49 @@ static void testAccessPoint() {
 		check(r.up(), "joined as a station");
 		const int resets = r.sim.resets;
 		check(r.chip->startAccessPoint("L475-setup", "k7Qm2pXa9z", 11), "then the access point asked");
-		check(r.runUntil(5000, [&] { return r.chip->accessPoint(); }), "the access point up");
-		check(r.sim.count("CD") == 1 && r.sim.resets == resets, "the network left with CD first, no reset");
+		check(r.runUntil(8000, [&] { return r.chip->accessPoint(); }), "the access point up");
+		check(r.sim.count("CD") == 0 && r.sim.resets == resets + 1, "the network left by a module reset, no CD");
 		check(r.host.countDev(DeviceEvent::LinkDown) == 1 && r.host.countDev(DeviceEvent::LinkUp) == 2,
 		      "LinkDown, then LinkUp");
 		r.chip->join("home", "correct horse");
 		check(r.runUntil(8000, [&] { return r.chip->linkUp() && !r.chip->accessPoint(); }), "join(): a station again");
-		check(r.sim.resets == resets + 1 && !r.sim.apUp() && r.sim.linked(), "by way of a reset");
+		check(r.sim.resets == resets + 2 && !r.sim.apUp() && r.sim.linked(), "by way of a reset (one in, one out)");
 		check(r.host.addrs.back().ip == r.sim.leaseIp, "the network's lease");
 		check(r.clean(), "no misuse, no spinning");
+	}
+	{
+		// The board (2026-12-08): joined, a web server and a UDP responder
+		// running, then the access point. Without a reset the module refused
+		// every P5 there ("[TCP  RC] Already Connected").
+		Param p;
+		TestResponder echo;
+		p.responder = &echo;
+		p.responderPort = 7;
+		Rig r(p);
+		check(r.up(), "joined");
+		check(r.chip->listen(0, 80) && r.runUntil(3000, [&] { return r.host.has(0, SocketEvent::Listening); }),
+		      "a web server on the network");
+		check(r.runUntil(3000, [&] { return r.chip->stats().udpStarts >= 1; }), "and the UDP responder");
+		const int resets = r.sim.resets;
+		check(r.chip->startAccessPoint("L475-setup", "k7Qm2pXa9z", 6), "then the access point");
+		check(r.runUntil(8000, [&] { return r.chip->accessPoint(); }), "up");
+		check(r.sim.resets == resets + 1, "by way of a module reset");
+		r.host.events.clear();
+		check(r.chip->listen(0, 80) && r.runUntil(3000, [&] { return r.host.has(0, SocketEvent::Listening); }),
+		      "the web server listens on the access point");
+		check(r.runUntil(3000, [&] { return r.chip->stats().udpStarts >= 2; }), "the UDP responder starts there");
+		r.run(5000);
+		check(r.sim.apStaleRefusals == 0 && r.chip->stats().errors == 0, "no P5 refused, no ERROR");
+		check(r.clean(), "no misuse, no spinning");
+	}
+	{
+		// Never joined since the reset: the access point starts at once.
+		Rig r;
+		check(r.start(), "Ready");
+		const int resets = r.sim.resets;
+		r.chip->startAccessPoint("L475-setup", "k7Qm2pXa9z", 6);
+		check(r.runUntil(5000, [&] { return r.chip->accessPoint(); }) && r.sim.resets == resets,
+		      "a fresh module: no reset first");
 	}
 	{
 		// ST's A0, answered with its [JOIN] line (as the simulator and
@@ -1403,23 +1455,6 @@ static void testAccessPoint() {
 
 // --- the UDP responder -------------------------------------------------------------
 
-struct TestResponder : iUdpResponder {
-	int calls = 0;
-	IpAddress from;
-	uint16_t port = 0;
-	std::vector<uint8_t> last;
-	size_t respond(const IpAddress& f, uint16_t p, uint8_t* buf, size_t len, size_t cap, uint32_t) override {
-		++calls;
-		from = f;
-		port = p;
-		last.assign(buf, buf + len);
-		if (len && buf[0] == 'x') return 0;          // nothing to say
-		if (len + 1 > cap) return 0;
-		std::reverse(buf, buf + len);
-		buf[len] = '!';
-		return len + 1;
-	}
-};
 
 static void testResponder() {
 	std::printf("UDP responder\n");

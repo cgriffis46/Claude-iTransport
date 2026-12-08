@@ -63,7 +63,7 @@
  * see whether the module serves one TCP server at a time). */
 #ifndef WIFI_ECHO_CLIENTS
 #if BRINGUP_WEB
-#define WIFI_ECHO_CLIENTS 1
+#define WIFI_ECHO_CLIENTS 0
 #else
 #define WIFI_ECHO_CLIENTS 3
 #endif

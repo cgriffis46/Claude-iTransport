@@ -17,6 +17,9 @@ pull request, newest first.
 
 #### Changed
 
+- B-L475E-IOT01A bring-up: `WEB_PORT` (default 80) sets the web HMI's port,
+  and the log's URLs carry it. On the board the module took the listen on
+  port 80 but answered no connection there, with or without echo on port 7.
 - B-L475E-IOT01A bring-up: `WIFI_ECHO_CLIENTS` 0 turns the echo service off,
   to see on the board whether the ISM43362 serves one TCP server at a time
   (port 7 accepted, port 80 never did).

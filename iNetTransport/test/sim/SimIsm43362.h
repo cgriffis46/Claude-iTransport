@@ -114,6 +114,7 @@ public:
 	// --- faults -------------------------------------------------------------------
 	bool absent = false;                 // READY never rises
 	bool hang = false;                   // takes commands, never answers
+	std::string hangOn;                  // hang from the first command starting with this
 	bool stuffForever = false;           // READY stays high through a read
 
 	// --- what was seen ---------------------------------------------------------------
@@ -410,6 +411,7 @@ private:
 		if (cr == w.size()) { bad("command without \\r"); error("x"); return; }
 		std::string c(w.begin(), w.begin() + static_cast<long>(cr));
 		cmds.push_back(c);
+		if (!hangOn.empty() && c.compare(0, hangOn.size(), hangOn) == 0) hang = true;
 		// after "\r": S3's data, else padding ("\n", ST's 0x0A)
 		std::vector<uint8_t> rest(w.begin() + static_cast<long>(cr) + 1, w.end());
 		if (c.compare(0, 3, "S3=") != 0) {

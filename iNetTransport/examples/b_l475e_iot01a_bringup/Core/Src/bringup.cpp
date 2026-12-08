@@ -284,6 +284,18 @@ void wifiAnswerTap(void*, const eswifi::Answer& a) {
 	if (info && a.result == 0) tapText("answer", a.cmd, a.cmdLen, a.body, a.bodyLen);
 }
 
+// A command the module didn't finish (it is reset): which, and where it
+// stuck. Not counted against the tap's lines: there are few.
+void wifiFaultTap(void*, const eswifi::Fault& f) {
+	char cmd[24];
+	const unsigned n = f.cmdLen < sizeof cmd - 1 ? f.cmdLen : sizeof cmd - 1;
+	memcpy(cmd, f.cmd, n);
+	cmd[n] = 0;
+	for (unsigned i = 0; i < n; ++i) if (cmd[i] < ' ' || cmd[i] > '~') cmd[i] = '.';
+	log_printf("[wifi] reset: %s %s at %s after %lu ms", n ? cmd : "(the prompt)",
+	           f.timeout ? "timed out" : "failed", f.step, static_cast<unsigned long>(f.ms));
+}
+
 void wifiStart() {
 	static const Stm32EsWifiPins pins = {
 		WIFI_CS_GPIO_Port, WIFI_CS_Pin,
@@ -295,6 +307,7 @@ void wifiStart() {
 	RAM2_BSS static Stm32EsWifiSpiBus bus(&hspi3, pins);
 	eswifi::Param param;
 	param.answerTap = wifiAnswerTap;     // errors and scan answers in the log
+	param.faultTap = wifiFaultTap;       // each reset: the command and where it stuck
 	RAM2_BSS static eswifi::Ism43362 chip(param, bus);
 	xNetInterface::Config cfg;
 	cfg.maxSockets = eswifi::kSockets;   // the echo clients and one spare

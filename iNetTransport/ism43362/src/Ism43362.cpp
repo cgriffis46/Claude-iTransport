@@ -503,6 +503,19 @@ Ism43362::Res Ism43362::classify() {
 }
 
 uint32_t Ism43362::fault(uint32_t nowMs, bool timeout) {
+	if (_p.faultTap) {
+		uint16_t n = 0;
+		while (n < _txLen && _tx[n] != '\r') ++n;   // the prompt has none (_txLen 0)
+		if (n > 3 && memcmp(_tx, "C2=", 3) == 0) n = 3;   // never the passphrase
+		Fault f;
+		f.cmd = reinterpret_cast<const char*>(_tx);
+		f.cmdLen = n;
+		f.step = _phase == Phase::WaitReady ? "ready" : _phase == Phase::Writing ? "write"
+		       : _phase == Phase::WaitAnswer ? "answer" : "read";
+		f.timeout = timeout;
+		f.ms = nowMs - _cmdStart;
+		_p.faultTap(_p.faultCtx, f);
+	}
 	if (timeout) ++_stTimeouts;
 	++_stRestarts;
 	_op = Op::None;

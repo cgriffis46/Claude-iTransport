@@ -41,6 +41,16 @@
 #define WEB_CLIENTS 2
 #endif
 
+/* The serial terminal (console.cpp; CMake's TERMINAL_SHELL, on with LittleFS
+ * and the web HMI): xShell with logins on USART1, the log in a ring of
+ * CONSOLE_LOG_LINES lines read with `log`. */
+#ifndef BRINGUP_SHELL
+#define BRINGUP_SHELL 0
+#endif
+#ifndef CONSOLE_LOG_LINES
+#define CONSOLE_LOG_LINES 32
+#endif
+
 /* Echo clients served at once. The module has four sockets: with the web
  * HMI's two, one echo client and one spare. */
 #ifndef WIFI_ECHO_CLIENTS

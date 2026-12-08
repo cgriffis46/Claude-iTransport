@@ -57,8 +57,11 @@ Needs `arm-none-eabi-gcc` on `PATH` and ST's STM32CubeL4 package (found in
 `~/STM32Cube/Repository`, or give `-DSTM32CUBE_L4_DIR=...`), which has the
 HAL, CMSIS and FreeRTOS (Middlewares/Third_Party/FreeRTOS/Source).
 
-1. Copy `Core/Inc/wifi_secrets.h.example` to `Core/Inc/wifi_secrets.h` and
-   put your network in it (git-ignored). A 2.4 GHz WPA/WPA2 network.
+1. The network: with LittleFS it is set at the serial terminal (`wifi
+   setup`, below) and kept on the flash, so nothing needs to go into the
+   build. Without LittleFS (or as the default until one is stored), copy
+   `Core/Inc/wifi_secrets.h.example` to `Core/Inc/wifi_secrets.h` and put
+   your network in it (git-ignored). A 2.4 GHz WPA/WPA2 network.
 2. Build:
 
 ```
@@ -66,16 +69,18 @@ cmake -S . -B build -G "Unix Makefiles" -DLITTLEFS_DIR=<littlefs v2.9.3>
 cmake --build build
 ```
 
-`build/b_l475e_iot01a_bringup.bin`: about 176 KB of flash, 90.2 KB of RAM
-(68 KB of it the FreeRTOS heap); the web HMI's pages are about 55 KB of that
+`build/b_l475e_iot01a_bringup.bin`: about 208 KB of flash, 93.8 KB of RAM
+(72 KB of it the FreeRTOS heap) and 9.3 KB of SRAM2 (the console's); without
+the console (`-DTERMINAL_SHELL=OFF`) 177 KB and 89.7 KB (a 68 KB heap). The
+web HMI's pages are about 55 KB of that
 flash (the page and its gzipped copy), LittleFS 20.5 KB. Without
 `-DLITTLEFS_DIR` (the flash checked, no file system, no data log, the pages
-served from the firmware): about 146 KB of flash, 83.6 KB of RAM. With
-`-DWEB_HMI=OFF` (no web server and no data log, three echo clients, the heap
-52 KB): about 96 KB of flash, 67.1 KB of RAM. LittleFS: `git clone --branch
+served from the firmware, no console): about 145 KB of flash, 82.4 KB of
+RAM. With `-DWEB_HMI=OFF` (no web server, data log or console, three echo
+clients, the heap 52 KB): about 101 KB of flash, 67.2 KB of RAM. LittleFS: `git clone --branch
 v2.9.3 https://github.com/littlefs-project/littlefs`. The web HMI needs
 Python 3 at build time (iDisplay's `hmi_gen.py` makes the page). These sizes
-are with a network set: without `wifi_secrets.h` the Wi-Fi steps after the
+are with a network set: without LittleFS and without `wifi_secrets.h` the Wi-Fi steps after the
 module (and so the services and the web server) are dropped by the linker.
 
 Options: `-DWIFI_SSID=... -DWIFI_PASS=...` instead of the file;
@@ -149,6 +154,41 @@ SPI3 or its speed.
 
 `http://192.168.1.23/logs` lists the log's files, newest first, each a link
 to download (`/log/20261207.csv`); `/api/logs` is the same as JSON.
+
+## The console: logins and Wi-Fi set-up on the serial port
+
+With LittleFS and the web HMI (`-DTERMINAL_SHELL=ON`, the default), the
+ST-LINK's virtual COM port is also a terminal: iDisplay's `xShell` on USART1
+(115200 8N1, interrupt-driven), with iAuth's logins. Use PuTTY (or any
+VT100 terminal) set to UTF-8.
+
+- **The first admin**: a new board (no `/etc/users` on the flash) asks at the
+  terminal for a name and a password, twice. There is no password in the
+  firmware; being at the cable is the proof. A `/etc/users` that is there
+  but can't be read refuses every login (it is never taken as "no users").
+- **Passwords** are PBKDF2-SHA-256 hashes with a salt from the L475's RNG,
+  in `/etc/users` (iAuth's blob, saved whole: a new file then a rename, so a
+  power cut leaves the old table or the new one). Typed passwords are echoed
+  as stars and wiped once used. `help` lists what the role may do: `user
+  add/del/list/passwd`, `passwd`, `logout`, `tags`, `get`, `set`, `log [n]`.
+- **Wi-Fi** (admins): `wifi` (status), `wifi scan`, `wifi join <n>` (from
+  the scan) or `wifi join` (an SSID typed), `wifi forget`, and `wifi setup`,
+  a screen: the networks found, strongest first, picked with Up/Down and
+  Enter, `t` to type an SSID, `r` to scan again, `f` to forget, Esc back to
+  the prompt. The network is saved in `/etc/wifi` and joined at once, and at
+  every start from then on (the compiled `WIFI_SSID` only while nothing is
+  stored). **The Wi-Fi passphrase is stored in the clear** in `/etc/wifi`:
+  the module needs it to join, so it can't be hashed. Anyone who can read
+  the QSPI flash (a probe on the chip, or the board's SWD) can read it.
+- **The log**: once the shell runs, the log lines no longer go to the port
+  (they would garble a typed password's line): they go to a ring of the
+  last 32, read with `log [n]`. Lines before that, and panics, still go
+  straight out.
+- The services and the web server start once the link first has an
+  address, so a board set up at the terminal brings them up when it joins.
+- RAM: the console's storage (about 9.3 KB: the shell, the user table, the
+  log ring) is in SRAM2, which nothing else uses; its two threads (3 KB and
+  2.5 KB) come from the heap.
 
 ## The time, the sensors and the data log
 
@@ -262,6 +302,9 @@ cmake --build build
 
 `build/b_l475e_iot01a_aws.bin`: about 138 KB of flash, 90.9 KB of RAM (76 KB
 of it the FreeRTOS heap), measured with a throwaway certificate and key.
+The AWS build has no console: with LittleFS it joins the network stored in
+`/etc/wifi` (set with the bring-up build's `wifi setup`; the file system is
+the same), else `WIFI_SSID`.
 
 3. Flash it as above. After the DNS line the log says:
 
@@ -334,6 +377,14 @@ name).
 - The AWS build has no web HMI.
 
 ## What isn't known
+
+- **The console on the board**: never run there, nor in PuTTY with this
+  firmware (the shell's logins and Wi-Fi screen run on the PC against a
+  VT100 model: iDisplay's `shell_auth_test`). How long a login's PBKDF2
+  takes on the M4 (estimated at about 1.6 s for 20000 iterations), whether
+  the arrow keys reach the screen, and the console thread's stack use are
+  unknown. The scan's answer from a real module is inferred from ST's code.
+  No factory reset yet (erasing `/etc/users`).
 
 - **The time, the sensors and the data log on the board**: never run there.
   Whether `TIME_URL` answers through the module (and how its Date is),

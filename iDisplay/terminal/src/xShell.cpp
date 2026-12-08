@@ -293,7 +293,7 @@ void xShell::listMore() {
             const Listing was = listing_;
             listing_ = Listing::None;
             if (was == Listing::Wifi && netFound_ > netCount_) {
-                char n[8];
+                char n[12];
                 snprintf(n, sizeof n, "%d", netFound_ - netCount_);
                 emitLine("(", n, " more, weaker)");
             }

@@ -10,6 +10,16 @@ pull request, newest first.
 ### 2026-12-08
 
 #### Fixed
+- `eswifi::Ism43362`: `join()` with an empty SSID is ignored (and `xWifi::join()`
+  refuses it): the board's module answered `C1=` with "ERROR: Insufficient
+  Arguments" (the owner's log, 2026-12-08). The answer tap no longer passes the
+  passphrase: C2's command is given as `C2=` and its answer's body left out
+  (whether the module repeats it isn't known). The simulator answers an empty
+  `C1=` as the module did, and `passErrorEcho` refuses C2 repeating it;
+  `Ism43362_test` checks both (3 deliberate breaks caught). The bring-up treats
+  an empty `WIFI_SSID` as none, no longer logs RSSI 0 at the join (CR isn't
+  read yet then), and the web stats line is shorter, with the listens ended.
+  Not run on the board.
 - `xHttpServer` ([#98](https://github.com/cgriffis46/Claude-iTransport/pull/98)): the daemon spun when the interface ended its listen. On the
   B-L475E-IOT01A, `f` (forget) in `wifi setup` left the network, the ISM43362
   driver failed every socket, and `accept(500)` then returned false at once

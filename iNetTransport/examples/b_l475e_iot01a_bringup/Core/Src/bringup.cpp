@@ -291,7 +291,7 @@ void wifiStart() {
 #if BRINGUP_LITTLEFS
 	wifisetup_attach(wifi, chip);   // its thread joins the stored network (or WIFI_SSID)
 #else
-	if (strcmp(WIFI_SSID, "your-ssid") == 0) {
+	if (WIFI_SSID[0] == 0 || strcmp(WIFI_SSID, "your-ssid") == 0) {
 		log_printf("[wifi] no network to join: copy Core/Inc/wifi_secrets.h.example to wifi_secrets.h and fill it in "
 		           "(or -DWIFI_SSID/-DWIFI_PASS), then rebuild. The module checks above still count.");
 		return;
@@ -304,8 +304,8 @@ void wifiStart() {
 		logChipStats("[wifi] ");
 		return;
 	}
-	log_printf("[wifi] joined in %lu ms, RSSI %d dBm", static_cast<unsigned long>(osKernelGetTickCount() - t0),
-	           chip.rssi());
+	// The RSSI comes from CR, polled every linkPollMs once joined: on the stats line.
+	log_printf("[wifi] joined in %lu ms", static_cast<unsigned long>(osKernelGetTickCount() - t0));
 
 #endif
 }
@@ -428,10 +428,12 @@ void statsLine(uint32_t upMs) {
 #endif
 #if BRINGUP_WEB
 	const xHttpServer::Stats h = web_stats();
-	log_printf("[stats] web: %lu connections, %lu requests, %lu answered with errors, %lu timeouts, %lu refused "
-	           "(no thread), %u now", static_cast<unsigned long>(h.accepted), static_cast<unsigned long>(h.requests),
+	// Short: the console's log keeps 100 characters a line.
+	log_printf("[stats] web: %lu conn, %lu req, %lu err, %lu timeouts, %lu no thread, %u now, %lu listens ended",
+	           static_cast<unsigned long>(h.accepted), static_cast<unsigned long>(h.requests),
 	           static_cast<unsigned long>(h.errors), static_cast<unsigned long>(h.timeouts),
-	           static_cast<unsigned long>(h.spawnFailures), static_cast<unsigned>(h.active));
+	           static_cast<unsigned long>(h.spawnFailures), static_cast<unsigned>(h.active),
+	           static_cast<unsigned long>(h.listenEnded));
 #endif
 	log_printf("[stats] wifi: stack used, most: client threads %lu of %lu B, listeners %lu of %lu B",
 	           static_cast<unsigned long>(g_stats.clientStackPeak.load()), static_cast<unsigned long>(SERVICE_CLIENT_STACK),

@@ -654,6 +654,28 @@ static void testAnswerTap() {
 	check(r.runUntil(10000, [&] { return r.host.scannedCount > 1; }) && r.host.scanResult == -1, "an ERROR'd scan");
 	check(t.results.back() == 1 && t.scans.back() && t.cmds.back() == "F0=2", "its ERROR given, with the command");
 	check(r.clean(), "no misuse");
+
+	// An empty SSID: the board's module answered C1= with "ERROR:
+	// Insufficient Arguments" (2026-12-08). Never sent.
+	const int c1 = r.sim.count("C1");
+	r.chip->join("", "whatever passphrase");
+	r.run(3000);
+	check(r.sim.count("C1") == c1 && !r.host.hasDev(DeviceEvent::JoinFailed), "join(\"\"): nothing sent");
+
+	// The passphrase never reaches the tap, even when C2 is refused and
+	// the module repeats it.
+	r.sim.passErrorEcho = true;
+	const size_t mark = t.cmds.size();
+	r.chip->join("home", "correct horse");
+	check(r.runUntil(3000, [&] { return r.sim.count("C2") > 0; }), "C2 sent");
+	r.run(500);
+	bool leaked = false, c2Seen = false;
+	for (size_t k = mark; k < t.cmds.size(); ++k) {
+		if (t.cmds[k].find("horse") != std::string::npos || t.bodies[k].find("horse") != std::string::npos) leaked = true;
+		if (t.cmds[k] == "C2=" && t.results[k] == 1 && t.bodies[k].empty()) c2Seen = true;
+	}
+	check(c2Seen, "C2's ERROR given as \"C2=\", no body");
+	check(!leaked, "the passphrase in no command or body given to the tap");
 }
 
 static void testScan() {

@@ -79,6 +79,9 @@ public:
 	std::string firmware = "C3.5.2.5.STM";
 	uint32_t scanMs = 2500;              // F0: the module scans first (made up)
 	bool scanError = false;              // F0 / F0=2 answer ERROR
+	// C2 answers ERROR and repeats what it was given (made up: whether the
+	// module does isn't known), so a log of answers must not see it.
+	bool passErrorEcho = false;
 	// As the board's module answered F0=2 (2026-12-08): each line as
 	// "[SOMA]#001,...[EOMA]"; each MR answer starts with a line feed and
 	// "\r\n" before its network, and one more such answer comes before OK.
@@ -414,8 +417,13 @@ private:
 			answerRaw(procMs, lead + framed(_scanList[_scanPos++]) + "\r\n> ");
 		} else if (k == "Z5") {
 			answerIn(procMs, "C4:7F:51:0A:B3:5E");
-		} else if (k == "C1") { _ssid = v; answerIn(procMs, "");
-		} else if (k == "C2") { _pass = v; answerIn(procMs, "");
+		} else if (k == "C1") {
+			// The board's module (2026-12-08): "ERROR: Insufficient Arguments" and a usage line.
+			if (v.empty()) return answerIn(procMs, "ERROR: Insufficient Arguments\r\nUsage: C1 <0 - 31 Alphanumeric>", false);
+			_ssid = v; answerIn(procMs, "");
+		} else if (k == "C2") {
+			if (passErrorEcho) return answerIn(procMs, "ERROR: bad passphrase " + v, false);
+			_pass = v; answerIn(procMs, "");
 		} else if (k == "C3") { if (!num(v, n) || n > 4) return error("sec"); _sec = static_cast<int>(n); answerIn(procMs, "");
 		} else if (k == "C4") { if (!num(v, n) || n > 2) return error("dhcp"); _dhcp = static_cast<int>(n); answerIn(procMs, "");
 		} else if (k == "C0") {

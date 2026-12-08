@@ -10,7 +10,7 @@ const char kOk[] = "\r\nOK\r\n> ";       // ST's AT_OK_STRING: every good answer
 const uint16_t kOkLen = sizeof(kOk) - 1;
 const uint8_t kPad = 0x15;               // answers are padded with NAK
 const int kSettingsFields = 32;         // C?: the most fields looked through for the address
-const uint8_t kScanMaxSteps = 64;        // F0=2/MR answers at most in one scan
+const uint8_t kScanMaxSteps = 200;       // F0=2/MR answers at most in one scan (two a network on the board)
 
 const void* findBytes(const void* hay, size_t n, const char* needle) {
 	const size_t m = strlen(needle);
@@ -154,6 +154,13 @@ void Ism43362::addNetwork(WifiNetwork* out, uint8_t max, uint8_t& count, const W
 // the SSID can't shift them. Hidden networks (no SSID) and lines that don't
 // parse are left out.
 void Ism43362::scanLine(const char* line, size_t len) {
+	// The board's module (2026-12-08) wraps each line as an asynchronous
+	// message: "[SOMA]#001,...,2.4GHz,1[EOMA]". ST's code doesn't show it.
+	static const char kSoma[] = "[SOMA]";
+	static const char kEoma[] = "[EOMA]";
+	const size_t somaLen = sizeof(kSoma) - 1, eomaLen = sizeof(kEoma) - 1;
+	if (len >= somaLen && memcmp(line, kSoma, somaLen) == 0) { line += somaLen; len -= somaLen; }
+	if (len >= eomaLen && memcmp(line + len - eomaLen, kEoma, eomaLen) == 0) len -= eomaLen;
 	if (len < 2 || line[0] != '#' || _scanOut == nullptr) return;
 	char b[160];
 	if (len >= sizeof b) return;

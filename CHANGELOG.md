@@ -17,6 +17,10 @@ pull request, newest first.
   takes a prefix). The driver already read it right: the network wasn't
   stored on the board because of the bring-up's own thread (fixed in
   STM32_L475_Examples).
+- `SimIsm43362::pageJoinFails()` and a test of the board's run with a wrong
+  passphrase picked on A0's page (2026-12-09): A0 answers ERROR, the driver
+  starts the access point and A0 again after `rejoinMs`, the next pick joins
+  and is provisioned once. The driver needed no change.
 
 ### 2026-12-08
 

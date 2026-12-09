@@ -323,6 +323,21 @@ public:
 		char b[16];
 		_msgs.push_back("[AP DHCP] Assigned " + mac + " to " + ip.format(b));
 	}
+	// A network picked on A0's page that can't be joined (a wrong
+	// passphrase): A0 answers ERROR with an "[AP     ]" line (the board's,
+	// C3.5.2.7, 2026-12-09; the rest of the line not seen). A0 has ended, so
+	// its access point too (the board took the next A0 and started its page
+	// again: "[WEB SVR] Server started"; whether the access point stayed up
+	// between them isn't known).
+	bool pageJoinFails() {
+		if (!_silent) return false;
+		_silent = false;
+		_ap = false;
+		_linked = false;
+		errors.push_back("A0 page join");
+		answerIn(joinMs, "[AP     ] SSID: " + _apSsid + "  MAC: C4:7F:51:90:E6:C2  ,6,192.168.10.1", false);
+		return true;
+	}
 	// A phone picks a network on A0's own setup page (a0Silent): the module
 	// joins it as a station, shuts the access point and answers A0 with C0's
 	// form (the board's, C3.5.2.7) or, with manualForm, Inventek's manual's

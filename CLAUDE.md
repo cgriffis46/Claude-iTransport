@@ -1760,7 +1760,11 @@ then a bring-up firmware (written, not run on the board yet: below).
   (2026-12-08) the page listed networks (Join, Other, Direct Connect, WPS);
   picking one joined it and A0 answered in C0's form: the driver is then a
   station, reads C? (the passphrase between the [JOIN] SSID and the security
-  field) and calls `Param::provisioned` (`stats().provisioned`). Not verified: none of it on a module;
+  field) and calls `Param::provisioned` (`stats().provisioned`). A wrong
+  passphrase picked there (2026-12-09) ended A0 with ERROR after about 100 s
+  (an "[AP     ] SSID: ..." line); the driver, still wanting the access point,
+  started it again after `rejoinMs` (the next A0 answered "[WEB SVR] Server
+  started"), and the next pick joined and was stored (`testPageJoin`). Not verified: none of it on a module;
   whether the module keeps ST's space in "AS=0, " (the simulator drops it),
   the AP's address and subnet, A0's answer beyond ST's parse, whether R0
   hands one datagram at a time, which P? field is the sender's, whether

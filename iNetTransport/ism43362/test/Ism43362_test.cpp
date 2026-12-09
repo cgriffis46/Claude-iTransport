@@ -329,6 +329,39 @@ static void testPageJoin() {
 		check(r.clean(), "no misuse, no spinning");
 	}
 	{
+		// A wrong passphrase on the page (the board, 2026-12-09): A0 answers
+		// ERROR; the driver starts the access point again after rejoinMs, A0
+		// included, and the next pick on the page joins.
+		Provisioned got;
+		Param p;
+		p.apStart = Param::ApStart::A0;
+		p.apStartTimeoutMs = 600000;
+		p.rejoinMs = 10000;
+		p.provisioned = [](void* ctx, const char* ssid, const char*, uint8_t) {
+			auto* g = static_cast<Provisioned*>(ctx);
+			++g->calls;
+			g->ssid = ssid;
+		};
+		p.provisionedCtx = &got;
+		Rig r(p);
+		r.sim.a0Silent = true;
+		r.sim.aps.push_back({"home", "right-pass", true});
+		check(r.start(), "Ready");
+		r.chip->startAccessPoint("L475-setup", "k7Qm2pXa9z", 6);
+		check(r.runUntil(5000, [&] { return r.sim.a0Silences == 1; }), "A0 waiting for its page");
+		r.run(30000);
+		check(r.sim.pageJoinFails(), "a wrong passphrase on the page");
+		check(r.runUntil(5000, [&] { return r.host.hasDev(DeviceEvent::JoinFailed); }) && !r.chip->linkUp(),
+		      "A0's ERROR: JoinFailed, no link");
+		r.runUntil(20000, [&] { return r.sim.a0Silences == 2; });
+		check(r.sim.a0Silences == 2 && r.sim.count("AS=0,L475-setup") == 2,
+		      "the access point started again, A0 waiting again");
+		check(r.sim.pageJoin("home", "right-pass"), "the right passphrase on the page");
+		check(r.runUntil(5000, [&] { return r.chip->linkUp(); }) && !r.chip->accessPoint() && got.calls == 1 &&
+		      got.ssid == "home", "joined, a station, provisioned once");
+		check(r.clean(), "no misuse, no spinning");
+	}
+	{
 		// ST's assumption: A0 answers at once with the access point's own
 		// [JOIN] line. That is still the access point, not a page join.
 		Provisioned got;

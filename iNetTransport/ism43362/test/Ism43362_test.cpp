@@ -282,7 +282,7 @@ struct Provisioned {
 
 static void testPageJoin() {
 	std::printf("A0's setup page\n");
-	for (int form = 0; form < 2; ++form) {
+	for (int form = 0; form < 3; ++form) {
 		Provisioned got;
 		Param p;
 		p.apStart = Param::ApStart::A0;
@@ -304,7 +304,9 @@ static void testPageJoin() {
 		check(r.runUntil(5000, [&] { return r.sim.a0Silences == 1; }), "A0 sent, waiting for its page");
 		r.run(60000);
 		check(!r.host.hasDev(DeviceEvent::LinkUp) && !r.host.hasDev(DeviceEvent::Failed), "a minute on: still waiting");
-		check(r.sim.pageJoin("my,home", "pa,ss word,1", form == 1), "a network picked on the page");
+		check(r.sim.pageJoin("my,home", "pa,ss word,1", form == 1,
+		                     form == 2 ? "[SOMA][AP DHCP] Assigned 26:F8:3A:C1:4D:1A has 192.168.10.100[EOMA]\r\n" : ""),
+		      "a network picked on the page");
 		check(r.runUntil(5000, [&] { return r.host.hasDev(DeviceEvent::LinkUp); }),
 		      form ? "the manual's answer: LinkUp" : "the board's answer: LinkUp");
 		check(!r.chip->accessPoint() && r.chip->linkUp(), "a station, not the access point");

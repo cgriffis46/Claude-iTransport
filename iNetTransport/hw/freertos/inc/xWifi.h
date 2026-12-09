@@ -40,8 +40,24 @@ public:
     static constexpr size_t kMaxScan = 16;
     int scan(WifiNetwork* out, size_t max, uint32_t timeoutMs);
 
+    // Starts the device's own access point (iWifiDevice::startAccessPoint:
+    // ssid 1..32, a WPA2 passphrase 8..63 or empty for open, channel
+    // 1..13), sleeping until it is up (the link, with the device's address
+    // on it), refused, or the timeout. A joined network is left first.
+    // false also for bad arguments or a driver without an access point.
+    // join() or leave() ends it. Call from the thread that calls join().
+    bool startAccessPoint(const char* ssid, const char* passphrase, uint8_t channel, uint32_t timeoutMs);
+
+    // The link (or the one being set up) is the device's access point:
+    // set when the driver takes startAccessPoint(), cleared by join() and
+    // leave(), and at each LinkUp set to what the device says (a device
+    // asked for its access point can come up as a station instead: the
+    // ISM43362's own setup page, A0, joins the network picked there).
+    bool accessPoint() const { return ap_; }
+
 protected:
     void handleOther(const Msg& m) override;
+    void deviceEvent(DeviceEvent ev) override;   // driver thread
 
 private:
     static constexpr EventBits_t kIfScanned = 1u << 8;   // a scan() answer is in
@@ -58,6 +74,7 @@ private:
     uint32_t    scanId_ = 0;           // the answer, in a critical section
     int         scanCount_ = -1;
     WifiNetwork scan_[kMaxScan];
+    volatile bool ap_ = false;          // written by the driver thread
     char ssid_[kMaxSsid + 1] = {0};
     char pass_[kMaxPassphrase + 1] = {0};
 };

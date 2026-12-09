@@ -491,6 +491,18 @@ struct FakeWifi : iWifiSetup {
         return true;
     }
     void status(xWifiStatus& out) override { out = st; }
+    bool refuseAp = false;
+    int aps = 0;
+    bool startAccessPoint(char* s, char* p) override {
+        ++aps;
+        if (refuseAp) return false;
+        strcpy(s, "L475-a1b2c3");
+        strcpy(p, "x7Kp9mQr2wZt");
+        st = xWifiStatus();
+        st.accessPoint = true;
+        strcpy(st.ssid, s);
+        return true;
+    }
     void add(const char* name, int8_t rssi, uint8_t ch, uint8_t sec) {
         xWifiNetwork w = {};
         strncpy(w.ssid, name, 32);
@@ -616,6 +628,19 @@ static void wifi() {
     w.refuseForget = false;
     check(has(r.cmd("wifi bogus"), "wifi: status, scan"), "an unknown subcommand: the list");
 
+    // the access point
+    check(has(r.cmd("help"), "wifi ap "), "wifi ap in help");
+    check(has(r.cmd("wifi ap"), "access point starting: L475-a1b2c3, password x7Kp9mQr2wZt\r\n"),
+          "wifi ap: name and password shown");
+    check(has(r.cmd("wifi"), "access point starting: L475-a1b2c3\r\n"), "status: starting");
+    w.st.joined = true;
+    strcpy(w.st.address, "192.168.10.1");
+    check(has(r.cmd("wifi"), "access point L475-a1b2c3  192.168.10.1\r\n"), "status: up, with the address");
+    w.refuseAp = true;
+    check(has(r.cmd("wifi ap"), "no access point"), "refused: said so");
+    w.refuseAp = false;
+    w.st = xWifiStatus();
+
     // roles
     r.cmd("logout");
     login(r, "op", "oppass123");
@@ -623,6 +648,7 @@ static void wifi() {
     r.cmd("logout");
     login(r, "view", "viewpass1");
     check(has(r.cmd("wifi forget"), "needs admin") && w.forgets == 2, "viewer: refused");
+    check(has(r.cmd("wifi ap"), "needs admin") && w.aps == 2, "viewer: no access point");
     r.cmd("logout");
     login(r, "root", "rootpass1");
 

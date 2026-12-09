@@ -24,7 +24,14 @@
  *  - whether R1, R2 and S2 are kept per socket (perSocketSettings) or once;
  *  - the error text ("\r\nERROR" is what ST looks for);
  *  - P5=11 (ST) is taken as P5=1 (Zephyr), P5=10 (ST) ends the client's
- *    connection and listens again; P9 and PK are only answered OK.
+ *    connection and listens again; P9 and PK are only answered OK;
+ *  - the access point (ST's ES_WIFI_ActivateAP): AS=0,SSID, A1, A2, AC, AT,
+ *    then A0 answers "[JOIN   ] SSID,apIp,0,0"; AE (Zephyr's) stops it;
+ *    apIp 192.168.10.1 is made up. A phone given an address is the message
+ *    "[AP DHCP] Assigned <MAC> to <ip>" (worded to fit ST's token count);
+ *  - a UDP server (P1=1, P5=1): each R0 answers one datagram whole (cut at
+ *    R1, the rest lost), P? then shows its sender as a TCP peer is shown, and
+ *    S3 sends a datagram to P3:P4 if they were set, else to that sender.
  *
  * Transfers end at the next tick(): one ms of simulated time.
  */
@@ -66,6 +73,7 @@ public:
 	IpAddress leaseIp{192, 168, 1, 50}, leaseMask{255, 255, 255, 0},
 		leaseGw{192, 168, 1, 1}, leaseDns{192, 168, 1, 1};
 	int8_t rssiDbm = -47;
+	IpAddress apIp{192, 168, 10, 1};
 
 	// --- behaviour -------------------------------------------------------------
 	uint32_t bootMs = 300;               // after RSTN rises, READY with the prompt
@@ -118,6 +126,19 @@ public:
 	// --- faults -------------------------------------------------------------------
 	bool absent = false;                 // READY never rises
 	bool hang = false;                   // takes commands, never answers
+	// A0 starts the access point but never answers (the board's module,
+	// C3.5.2.7, 2026-12-08: a laptop joined, READY stayed low).
+	bool a0Silent = false;
+	// AD's answer: OK alone (Zephyr checks only that) or with a [JOIN] line
+	// as A0's (made up: what AD answers isn't known).
+	bool adJoinLine = false;
+	int a0Silences = 0;                  // A0s left unanswered (a0Silent)
+	// The board (C3.5.2.7, 2026-12-08): once a socket has been used on a
+	// joined network, an access point started after CD without a reset
+	// refuses every P5=1/P5=11 with "[TCP  RC] Already Connected" (P5=0
+	// doesn't help). Counted in apStaleRefusals.
+	bool apStaleSockets = true;
+	int apStaleRefusals = 0;
 	std::string hangOn;                  // hang from the first command starting with this
 	// As the board's module (C3.5.2.7, 2026-12-08) with a second browser's
 	// connection waiting: a command taken within this many ms of P5=10's
@@ -141,6 +162,11 @@ public:
 	int mrRead = 0;                      // MR answers carrying a message
 	int scans = 0;                       // F0 and F0=2 taken
 	int scanMisuse = 0;                  // anything but MR during an F0=2 scan
+	struct UdpOut { IpAddress to; uint16_t port; std::vector<uint8_t> data; };
+	std::vector<UdpOut> udpSent;         // datagrams the module sent
+	int udpLost = 0;                     // datagrams that came to no UDP server
+	int apSsidSpaced = 0;                // AS with spaces after "0," (ST's way)
+	std::vector<std::string> errors;     // why each ERROR was answered
 
 	SimIsm43362() { for (auto& s : _s) s = MSock(); }
 
@@ -281,6 +307,65 @@ public:
 	// The access point goes (or the module loses it): not joined, every
 	// connection gone.
 	void dropLink() { _linked = false; dropSocketsKeepServers(); }
+	// A datagram for the module's UDP server on port: false if none listens.
+	bool udpSend(uint16_t port, const IpAddress& from, uint16_t fromPort, const std::vector<uint8_t>& d) {
+		if (!_linked) { ++udpLost; return false; }
+		for (auto& s : _s)
+			if (s.st == MSock::UdpServer && s.lport == port) {
+				s.dgrams.push_back({from, fromPort, d});
+				return true;
+			}
+		++udpLost;
+		return false;
+	}
+	// A phone joins the access point and the module's DHCP gives it ip.
+	void apClientJoin(const std::string& mac, const IpAddress& ip) {
+		char b[16];
+		_msgs.push_back("[AP DHCP] Assigned " + mac + " to " + ip.format(b));
+	}
+	// A network picked on A0's page that can't be joined (a wrong
+	// passphrase): A0 answers ERROR with an "[AP     ]" line (the board's,
+	// C3.5.2.7, 2026-12-09; the rest of the line not seen). A0 has ended, so
+	// its access point too (the board took the next A0 and started its page
+	// again: "[WEB SVR] Server started"; whether the access point stayed up
+	// between them isn't known).
+	bool pageJoinFails() {
+		if (!_silent) return false;
+		_silent = false;
+		_ap = false;
+		_linked = false;
+		errors.push_back("A0 page join");
+		answerIn(joinMs, "[AP     ] SSID: " + _apSsid + "  MAC: C4:7F:51:90:E6:C2  ,6,192.168.10.1", false);
+		return true;
+	}
+	// A phone picks a network on A0's own setup page (a0Silent): the module
+	// joins it as a station, shuts the access point and answers A0 with C0's
+	// form (the board's, C3.5.2.7) or, with manualForm, Inventek's manual's
+	// "[JOIN ] SSID" and "[DHCP ] ip" lines.
+	// prefix: text ahead of the [JOIN] line (on the board, 2026-12-08: a
+	// phone's "[SOMA][AP DHCP] Assigned ...[EOMA]\r\n").
+	bool pageJoin(const std::string& ssid, const std::string& pass, bool manualForm = false,
+	              const std::string& prefix = std::string()) {
+		if (!_silent) return false;
+		_silent = false;
+		_ap = false;
+		_ssid = ssid;
+		_pass = pass;
+		_sec = pass.empty() ? 0 : 4;
+		_dhcp = 1;
+		_linked = true;
+		char b[16], line[160];
+		if (manualForm) std::snprintf(line, sizeof line, "[JOIN ] %s\r\n[DHCP ] %s", ssid.c_str(), leaseIp.format(b));
+		else std::snprintf(line, sizeof line, "[JOIN   ] %s,%s,0,0", ssid.c_str(), leaseIp.format(b));
+		answerIn(joinMs, prefix + line);
+		return true;
+	}
+	bool apUp() const { return _ap; }
+	std::string apSsid() const { return _apSsid; }
+	std::string apPass() const { return _apPass; }
+	int apSecurity() const { return _apSec; }
+	int apChannel() const { return _apCh; }
+	bool udpServer(int s) const { return s >= 0 && s < 4 && _s[s].st == MSock::UdpServer; }
 	// A server the driver doesn't know of on socket s (one it lost track of):
 	// it takes nothing, and P5=11 on s is refused until P5=0.
 	void plantServer(int s, uint16_t port) { _s[s] = MSock(); _s[s].st = MSock::Server; _s[s].lport = port; _s[s].dead = true; }
@@ -302,7 +387,9 @@ public:
 private:
 	enum class Xfer : uint8_t { None, Write, Read };
 	struct MSock {
-		enum St : uint8_t { Idle, Client, Server, ServerConn } st = Idle;
+		enum St : uint8_t { Idle, Client, Server, ServerConn, UdpServer } st = Idle;
+		struct Dgram { IpAddress from; uint16_t port; std::vector<uint8_t> data; };
+		std::deque<Dgram> dgrams;
 		int type = 0;
 		uint16_t lport = 0, rport = 0;
 		IpAddress rip;
@@ -337,6 +424,9 @@ private:
 		_linked = false;
 		_sel = 0;
 		_ssid.clear(); _pass.clear(); _sec = 0; _dhcp = 1; _scanning = false;
+		_ap = false; _apSsid.clear(); _apPass.clear(); _apSec = 0; _apCh = 0;
+		_silent = false;
+		_sockUsed = false; _staleForAp = false;
 		_g = MSock();
 		_msgs.clear();
 		clearSockets();
@@ -373,12 +463,12 @@ private:
 		later(ms);
 	}
 	void later(uint32_t ms) {
-		if (hang) return;
+		if (hang || _silent) return;
 		_pendingDue = true;
 		_pendingRead = false;
 		_pendingAt = _now + (ms ? ms : 1);
 	}
-	void error(const char* why) { (void)why; answerIn(procMs, "", false); }
+	void error(const std::string& why) { errors.push_back(why); answerIn(procMs, "", false); }
 	void answerRaw(uint32_t ms, const std::string& a) {
 		_answer.assign(a.begin(), a.end());
 		later(ms);
@@ -406,12 +496,29 @@ public:
 	}
 private:
 
-	bool hasData(int s) const { return !_s[s].rx.empty() || (_s[s].peerClosed && connected(s)); }
+	bool hasData(int s) const {
+		if (_s[s].st == MSock::UdpServer) return !_s[s].dgrams.empty();
+		return !_s[s].rx.empty() || (_s[s].peerClosed && connected(s));
+	}
 	MSock& cfg(int s) { return perSocketSettings ? _s[s] : _g; }
 
 	std::vector<uint8_t> readAnswer(int si) {
 		MSock& s = _s[si];
 		std::vector<uint8_t> a = {'\r', '\n'};
+		if (s.st == MSock::UdpServer) {   // one datagram, cut at R1
+			if (s.dgrams.empty() && shortEmpty) a.clear();
+			if (!s.dgrams.empty()) {
+				MSock::Dgram d = s.dgrams.front();
+				s.dgrams.pop_front();
+				s.peer = d.from;
+				s.peerPort = d.port;
+				const size_t n = std::min<size_t>(d.data.size(), cfg(si).r1);
+				a.insert(a.end(), d.data.begin(), d.data.begin() + static_cast<long>(n));
+			}
+			const char* ok = "\r\nOK\r\n> ";
+			a.insert(a.end(), ok, ok + 8);
+			return a;
+		}
 		if (s.rx.empty() && s.peerClosed && connected(si)) {
 			return std::vector<uint8_t>(closedAnswer.begin(), closedAnswer.end());   // till P6=0 / P5=0 / P5=10
 		}
@@ -499,6 +606,35 @@ private:
 				return;
 			}
 			answerRaw(procMs, lead + framed(_scanList[_scanPos++]) + "\r\n> ");
+		} else if (k == "AS") {           // "0,SSID" (0: no MAC appended, Zephyr's comment)
+			if (v.size() < 3 || v.compare(0, 2, "0,") != 0) return error("AS");
+			// ST sends "AS=0, SSID", Zephyr "AS=0,SSID". Whether the module
+			// keeps that space isn't known: dropped here (a guess), counted.
+			size_t at = 2;
+			while (at < v.size() && v[at] == ' ') ++at;
+			if (at != 2) ++apSsidSpaced;
+			if (at == v.size()) return error("AS");
+			_apSsid = v.substr(at);
+			answerIn(procMs, "");
+		} else if (k == "A1") { if (!num(v, n) || n > 4) return error("sec"); _apSec = static_cast<int>(n); answerIn(procMs, "");
+		} else if (k == "A2") { _apPass = v; answerIn(procMs, "");
+		} else if (k == "AC") { if (!num(v, n) || n < 1 || n > 13) return error("ch"); _apCh = static_cast<int>(n); answerIn(procMs, "");
+		} else if (k == "AT") { if (!num(v, n) || n < 1) return error("max"); answerIn(procMs, "");
+		} else if (k == "Z6") {           // the access point's address (Zephyr's)
+			IpAddress ip;
+			if (!IpAddress::parse(v.c_str(), ip)) return error("ip");
+			apIp = ip;
+			answerIn(procMs, "");
+		} else if (k == "A0" || k == "AD") {
+			if (_linked || _apSsid.empty() || (_apSec != 0 && (_apPass.size() < 8 || _apPass.size() > 63)))
+				return answerIn(procMs, "", false);
+			_ap = true;
+			_linked = true;
+			if (k == "A0" && a0Silent) { _silent = true; ++a0Silences; return; }
+			std::snprintf(line, sizeof line, "[JOIN   ] %s,%s,0,0", _apSsid.c_str(), apIp.format(b));
+			answerIn(joinMs, (k == "A0" || adJoinLine) ? std::string(line) : std::string());
+		} else if (k == "AE") {
+			_ap = false; _linked = false; dropSocketsKeepServers(); answerIn(procMs, "");
 		} else if (k == "Z5") {
 			answerIn(procMs, "C4:7F:51:0A:B3:5E");
 		} else if (k == "C1") {
@@ -535,7 +671,7 @@ private:
 			if (csZero > 0) { --csZero; answerIn(procMs, "0"); return; }   // says not joined, though it is
 			answerIn(procMs, _linked ? "1" : "0");
 		} else if (k == "CR") { std::snprintf(line, sizeof line, "%d", rssiDbm); answerIn(procMs, line);
-		} else if (k == "CD") { _linked = false; dropSocketsKeepServers(); answerIn(procMs, "");
+		} else if (k == "CD") { _linked = false; if (_sockUsed) _staleForAp = true; dropSocketsKeepServers(); answerIn(procMs, "");
 		} else if (k == "D0") {
 			if (!_linked) return error("not joined");
 			auto it = dnsTable.find(v);
@@ -550,19 +686,27 @@ private:
 			if (!num(v, n) || n > 3) return error("socket");
 			_sel = static_cast<int>(n);
 			answerIn(procMs, "");
-		} else if (k == "P1") { if (!num(v, n) || n != 0) return error("type"); s.type = 0; answerIn(procMs, "");
+		} else if (k == "P1") { if (!num(v, n) || n > 1) return error("type"); s.type = static_cast<int>(n); answerIn(procMs, "");
 		} else if (k == "P2") { if (!num(v, n) || n > 65535) return error("port"); s.lport = static_cast<uint16_t>(n); answerIn(procMs, "");
 		} else if (k == "P3") { if (!IpAddress::parse(v.c_str(), s.rip)) return error("ip"); answerIn(procMs, "");
 		} else if (k == "P4") { if (!num(v, n) || n == 0 || n > 65535) return error("port"); s.rport = static_cast<uint16_t>(n); answerIn(procMs, "");
 		} else if (k == "P8") { if (!num(v, n)) return error("backlog"); answerIn(procMs, "");
 		} else if (k == "P9" || k == "PK") { answerIn(procMs, "");   // ST sends them (P9=2, PK=1,3000); meaning not modelled
 		} else if (k == "P5") {
+			if (!_ap) _sockUsed = true;
+			if (_ap && _staleForAp && apStaleSockets && v != "0" && v != "10") {
+				++apStaleRefusals;
+				return answerIn(procMs, "[TCP  RC] Already Connected\r\nERROR: Unknown Error\r\nUsage: P5 ", false);
+			}
 			if (v == "0" && stopsLikeBoard) {
 				for (int i = 0; i < 4; ++i)
-					if (_s[i].st == MSock::Server || _s[i].st == MSock::ServerConn) {
-						_s[i].st = MSock::Idle; _s[i].rx.clear(); _s[i].peerClosed = false;
+					if (_s[i].st == MSock::Server || _s[i].st == MSock::ServerConn || _s[i].st == MSock::UdpServer) {
+						_s[i].st = MSock::Idle; _s[i].rx.clear(); _s[i].peerClosed = false; _s[i].dgrams.clear();
 					}
 				answerIn(procMs, "[TCP TSK] Killed");
+			} else if (v == "0" && s.st == MSock::UdpServer) {
+				s.st = MSock::Idle; s.dgrams.clear();
+				answerIn(procMs, "");
 			} else if (v == "0") {
 				if (s.st != MSock::Server && s.st != MSock::ServerConn) return error("no server");
 				s.st = MSock::Idle; s.rx.clear(); s.peerClosed = false;
@@ -575,9 +719,22 @@ private:
 				_releasedAt = _now + procMs;   // when the answer is ready
 				answerIn(procMs, "");
 			} else if (v == "1" || v == "11") {   // Zephyr's 1, ST's 11 ("multi accept"): the same here
-				if (!_linked || s.st != MSock::Idle || s.lport == 0) return error("can't");
+				if (!_linked) return error("not linked");
+				if (s.st != MSock::Idle) return error("socket busy");
+				if (s.lport == 0) return error("no local port");
+				const MSock::St want = s.type == 1 ? MSock::UdpServer : MSock::Server;
 				for (int i = 0; i < 4; ++i)
-					if (&_s[i] != &s && _s[i].st == MSock::Server && _s[i].lport == s.lport) return error("port in use");
+					if (&_s[i] != &s && _s[i].st == want && _s[i].lport == s.lport) return error("port in use");
+				if (want == MSock::UdpServer) {
+					s.st = MSock::UdpServer;
+					s.dgrams.clear();
+					s.rip = IpAddress();
+					s.rport = 0;
+					s.peer = IpAddress();
+					s.peerPort = 0;
+					answerIn(procMs, "");
+					return;
+				}
 				s.st = MSock::Server;
 				++serverStartsSeen;
 				s.dead = serverStarts > 0 && serverStartsSeen > serverStarts;
@@ -600,10 +757,11 @@ private:
 				answerIn(connectMs, "");
 			} else return error("P6");
 		} else if (k == "P?") {
-			const bool c = s.st == MSock::ServerConn || s.st == MSock::Client;
+			const bool c = s.st == MSock::ServerConn || s.st == MSock::Client || (s.st == MSock::UdpServer && s.peerPort);
 			char pb[16];
 			std::snprintf(line, sizeof line, "0,%s,%u,%s,%u,%d,0,1,0,0", c ? s.peer.format(pb) : "0.0.0.0", s.lport,
-			              _linked ? leaseIp.format(b) : "0.0.0.0", c ? s.peerPort : 0, s.st == MSock::Server || s.st == MSock::ServerConn);
+			              _linked ? (_ap ? apIp : leaseIp).format(b) : "0.0.0.0", c ? s.peerPort : 0,
+			              s.st == MSock::Server || s.st == MSock::ServerConn);
 			answerIn(procMs, line);
 		} else if (k == "R1") { if (!num(v, n) || n == 0 || n > 1460) return error("len"); cfg(_sel).r1 = n; answerIn(procMs, "");
 		} else if (k == "R2") { if (!num(v, n)) return error("wait"); cfg(_sel).r2 = n; answerIn(procMs, "");
@@ -619,6 +777,15 @@ private:
 			if (v.size() != 4 || !num(v, n)) { bad("S3 not %04u"); return error("S3"); }
 			if (rest.size() != n && !(rest.size() == n + 1 && rest.back() == 0x0A)) bad("S3 length");
 			if (cfg(_sel).s2 == 0) bad("S3 before S2");
+			if (s.st == MSock::UdpServer) {
+				rest.resize(std::min<size_t>(rest.size(), n));
+				const bool set = s.rport != 0 && !s.rip.isZero();
+				if (!set && !s.peerPort) { answerIn(procMs, "-1"); return; }
+				udpSent.push_back({set ? s.rip : s.peer, set ? s.rport : s.peerPort, rest});
+				std::snprintf(line, sizeof line, "%u", n);
+				answerIn(procMs, line);
+				return;
+			}
 			if (!connected(_sel)) { answerIn(procMs, "-1"); return; }
 			rest.resize(std::min<size_t>(rest.size(), n));
 			s.toPeer.insert(s.toPeer.end(), rest.begin(), rest.end());
@@ -660,6 +827,12 @@ private:
 	int _sel = 0;
 	std::string _ssid, _pass;
 	int _sec = 0, _dhcp = 1;
+	bool _ap = false;
+	bool _silent = false;
+	bool _sockUsed = false;             // a P5 on a joined network since power-up
+	bool _staleForAp = false;           // and CD since: an access point now refuses P5 (apStaleSockets)               // a0Silent: the A0 left unanswered until a reset
+	std::string _apSsid, _apPass;
+	int _apSec = 0, _apCh = 0;
 	MSock _s[4];
 	MSock _g;                            // R1/R2/S2 when not per socket
 	bool _scanGap = false;

@@ -7,9 +7,108 @@ pull request, newest first.
 
 ## Unreleased
 
+### 2026-12-09
+
+#### Added
+
+- `Ism43362_test` ([#104](https://github.com/cgriffis46/Claude-iTransport/pull/104)) checks A0's answer exactly as the board gave it after its
+  setup page joined a network (2026-12-08): a phone's `[SOMA][AP DHCP]
+  Assigned ...[EOMA]` ahead of the `[JOIN   ]` line (`SimIsm43362::pageJoin()`
+  takes a prefix). The driver already read it right: the network wasn't
+  stored on the board because of the bring-up's own thread (fixed in
+  STM32_L475_Examples).
+- `SimIsm43362::pageJoinFails()` ([#104](https://github.com/cgriffis46/Claude-iTransport/pull/104)) and a test of the board's run with a wrong
+  passphrase picked on A0's page (2026-12-09): A0 answers ERROR, the driver
+  starts the access point and A0 again after `rejoinMs`, the next pick joins
+  and is provisioned once. The driver needed no change.
+
 ### 2026-12-08
 
 #### Added
+
+- The ISM43362 takes a network picked on the module's own setup page ([#104](https://github.com/cgriffis46/Claude-iTransport/pull/104)): when
+  `A0` answers with a "[JOIN   ]" line for an SSID other than the access
+  point's (on the board, 2026-12-08, the module joined the network picked on
+  its page and answered in C0's form; Inventek's manual shows "[JOIN ] SSID"
+  and "[DHCP ] ip": both are read), the driver is a station on that network,
+  reads `C?` and hands the SSID, passphrase and security to
+  `Param::provisioned`, then polls and rejoins that network as after any
+  join (C1/C2/C0, never the access point again). Before, it took the answer
+  for the access point coming up: no link checks, nothing to store.
+  `stats().provisioned`. `SimIsm43362::pageJoin()`. Checked: `Ism43362_test`
+  605 (both answer forms, commas in the SSID and passphrase, a minute of
+  waiting, the link lost and rejoined; ST's assumption, A0 answering at once
+  with the access point's own line, still the access point); 5 deliberate
+  breaks caught; 46 tests. Not run on the board.
+
+- `eswifi::Param::apStartTimeoutMs` (20 s, as before) ([#104](https://github.com/cgriffis46/Claude-iTransport/pull/104)): how long the
+  ISM43362's `AD` or `A0` may go unanswered before the module is reset.
+  Inventek's AT command manual (DOC-UM-20035-4.3, v4.4, the owner's copy)
+  says `A0` blocks: the module runs its own setup page (access point, DHCP,
+  DNS and a web server) and answers only once a network is picked there
+  ("[JOIN ] SSID", "[DHCP ] address", OK) or a ctrl-q (0x11) ends it. That is
+  why it never answered on the board in 20 s; with minutes allowed, the page
+  can be tried. The manual also says `AD` runs a "CSO" web server of the
+  module's own, which on the board answered port 80 with a 404 while our
+  server listened there. Checked: `Ism43362_test` (574; with 120 s no reset
+  at 100 s, a reset by 130 s; the timeout put back to `joinTimeoutMs` is
+  caught), 46 tests. Not run on the board.
+
+#### Fixed
+
+- `xWifi::accessPoint()` follows the device at each LinkUp ([#104](https://github.com/cgriffis46/Claude-iTransport/pull/104)): it stayed true
+  after the ISM43362's own setup page (`A0`) joined a network, so the
+  B-L475E-IOT01A bring-up said "access point up" at the station's address
+  (the owner's log, 2026-12-08). `xNet_test` checks a device that comes up
+  as a station when asked for its access point (the check fails without the
+  fix). Not run on the board.
+
+- ISM43362 access point ([#104](https://github.com/cgriffis46/Claude-iTransport/pull/104)): started on a freshly reset module when the module
+  has joined a network or run a socket since its last reset (before: `CD`,
+  then the access point). On the B-L475E-IOT01A, after `CD` from a network
+  where the web server and UDP echo had run, the access point came up but
+  every `P5=1`/`P5=11` on it answered "[TCP  RC] Already Connected" and
+  `P5=0` didn't clear it, so nothing listened. `SimIsm43362` refuses the
+  same way (`apStaleSockets`, on by default; off in `Ism43362Ref_test`,
+  whose ST flow has no reset there). `Ism43362_test` 572 checks; with the
+  reset taken out, 6 of them fail as the board did. Not run on the board.
+
+- ISM43362 access point ([#104](https://github.com/cgriffis46/Claude-iTransport/pull/104)): started with Zephyr's `Z6=<address>` and `AD`
+  (`Param::apStart`, default `AD`; `apAddress` 192.168.10.1) instead of
+  ST's `A0`. On the B-L475E-IOT01A (firmware C3.5.2.7) `A0` brought the
+  access point up, and a laptop joined it, but never answered: READY stayed
+  low for 20 s, the driver reset the module, started it again, and so on (8
+  resets in 5 minutes). ST's `A0` is still there (`ApStart::A0`).
+  `SimIsm43362` takes `Z6`/`AD` and can leave `A0` unanswered as the board
+  did (`a0Silent`); `Ism43362_test` 560 checks (545 before). Whether `AD`
+  answers on the module is not known yet.
+
+#### Added
+
+- `xWifi::startAccessPoint()` and `accessPoint()` ([#104](https://github.com/cgriffis46/Claude-iTransport/pull/104)): the device's access point
+  through the interface's thread, waiting for the link (or a refusal, at
+  once); `join()`/`leave()` end it. xWifi's copy of a passphrase is wiped
+  once the device has taken it. iDisplay's `iWifiSetup::startAccessPoint()`
+  (default none), `xWifiStatus::accessPoint`, and the shell's `wifi ap`
+  (admin: the access point's name and password shown) with the status line
+  for it. `xNet_test` and `shell_auth_test` (145 checks, 139 before) cover
+  them. For the B-L475E-IOT01A bring-up's access point test (in
+  STM32_L475_Examples); not run on a board.
+
+- ISM43362 access point and UDP responder ([#104](https://github.com/cgriffis46/Claude-iTransport/pull/104)) (for the captive portal):
+  `iWifiDevice::startAccessPoint()`/`accessPoint()`, and in
+  `eswifi::Ism43362` ST's `ES_WIFI_ActivateAP` sequence (AS, A1, A2, AC,
+  AT, A0; the address from A0's "[JOIN   ]" line; no CS/CR on the AP;
+  phones' "[AP DHCP]" messages counted; A2's passphrase kept out of every
+  tap) and `Param::responder`, an `iUdpResponder` (for `CaptiveDns`) on
+  socket 3 as a module UDP server (P1=1, P2, P5=1; R1/R2/R0, MR, P? for the
+  sender, P4/P3/S2/S3 for the reply), restarted after errors and lost links
+  with P5=0 first. `SimIsm43362` models the AP, phones joining and UDP
+  servers. `Ism43362_test` 545 checks (446 before), `Ism43362Ref_test` 59
+  (ST's ActivateAP, WaitAPStateChange, ReceiveDataFrom and SendDataTo on the
+  same simulator), 10 deliberate breaks caught. Not run on a module: the
+  answers, the P? field holding the sender and whether P3/P4 redirect a UDP
+  server's S3 are from ST's and Zephyr's code, not Inventek's reference.
 
 - `iNetTransport/examples/b_l475e_iot01a_st_trace` ([#100](https://github.com/cgriffis46/Claude-iTransport/pull/100)): ST's own WiFi_HTTP_Server
   for the B-L475E-IOT01A, built from the STM32CubeL4 package unchanged, with

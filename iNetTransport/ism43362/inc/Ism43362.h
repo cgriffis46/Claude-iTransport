@@ -39,7 +39,24 @@
  *     (ST's strtok isn't); F0's answer cut short at the buffer keeps the
  *     whole lines that came;
  *   - DNS: D0. No time from the module: requestTime() says false (no
- *     SNTP command was found in ST's or Zephyr's code).
+ *     SNTP command was found in ST's or Zephyr's code);
+ *   - access point (startAccessPoint()): AS=0,SSID, A1 security, A2
+ *     passphrase, AC channel, AT clients (ST's ES_WIFI_ActivateAP), then
+ *     Zephyr's Z6=address and AD (Param::apStart; ST's A0, whose answer
+ *     holds "[JOIN   ] SSID,ip,...", never answered on the board); the
+ *     module runs its own DHCP ("[AP DHCP]" messages, counted). ST writes "AS=0, SSID" with a
+ *     space: left out here (Zephyr has none), since the module may keep it.
+ *     Leaving the access point resets the module: the only stop command
+ *     known is Zephyr's AE, unseen here, and a reset is known to work;
+ *   - a UDP responder (Param::responder, an iUdpResponder such as a captive
+ *     portal's DNS) on the module's socket 3, which the interface then
+ *     doesn't get (socketCount() 3): P1=1, P2 port, P5=1 (Zephyr's UDP
+ *     server; ST's P5=11 is for TCP's many accepts), while the link is up.
+ *     A datagram is R0's answer; P? gives its sender (ST's
+ *     ES_WIFI_ReceiveDataFrom); the reply goes with P4 port, P3 address and
+ *     S3 (ST's ES_WIFI_SendDataTo, which doubts it: "Are we sure that the
+ *     Firmware can change the packet destination without stopping the
+ *     socket?"). Whether R0 keeps a datagram whole is not known.
  *  R1, R2 and S2 are sent again only when the value or the socket
  *  changed: whether the module keeps them per socket isn't known here, so
  *  the driver assumes neither.
@@ -58,6 +75,7 @@
 #include <atomic>
 #include "iEsWifiBus.h"
 #include "iNetDevice.h"
+#include "iUdpResponder.h"
 
 namespace eswifi {
 
@@ -66,6 +84,8 @@ const uint16_t kRxChunk = 1460;      // most bytes an R0 asks for (Zephyr's)
 const uint16_t kTxChunk = 1200;      // most bytes an S3 sends (ST's ES_WIFI_PAYLOAD_SIZE)
 const uint16_t kRxBuf   = 1536;      // an answer: R0's data and its framing fit
 const uint16_t kTxBuf   = 1216;      // "S3=nnnn\r" + kTxChunk, padded
+const uint8_t  kUdpSock = 3;         // the module's socket the UDP responder takes
+const uint16_t kUdpBuf  = 512;       // a datagram in, its reply out (a DNS message)
 
 // One answer from the module, for a debug log (Param::answerTap): the command
 // as sent up to its '\r' (S3's data left out; C2's passphrase too, and its answer's body), the answer's body (between the
@@ -129,6 +149,41 @@ struct Param {
 	// connection waiting, was never answered (READY held low): the module
 	// seems to take the waiting connection then. 300 is a guess; 0: none.
 	uint32_t releaseSettleMs = 300;
+	// The access point (startAccessPoint()): A1 with a passphrase (ST's
+	// ES_WIFI_SecurityType_t: 3 WPA2) and AT, the most phones at once (the
+	// module's limit isn't known here).
+	uint8_t  apSecurity = 3;
+	uint8_t  apMaxClients = 2;
+	// How the access point is started, after AS, A1, A2, AC and AT:
+	// - AD: Zephyr's (eswifi_core.c): Z6=apAddress, then AD; its answer only
+	//   needs OK. The address is apAddress unless the answer has a
+	//   "[JOIN   ]" line. The default: on the board (C3.5.2.7, 2026-12-08)
+	//   ST's A0 brought the access point up (a laptop joined) but never
+	//   answered, READY low for 20 s, so the module was reset each time.
+	// - A0: ST's (ES_WIFI_ActivateAP), the address from its "[JOIN   ]".
+	enum class ApStart : uint8_t { AD, A0 };
+	ApStart  apStart = ApStart::AD;
+	// How long AD or A0 may take to answer before the module is reset. A0
+	// seems to answer only once its own setup page (the module's web server)
+	// has been submitted (a guess from the board, where it never answered in
+	// 20 s; Inventek's manual not read): give it minutes to try that page.
+	uint32_t apStartTimeoutMs = 20000;
+	IpAddress apAddress{192, 168, 10, 1};   // Z6 (AD only); a guess at a private subnet
+	// A UDP responder on socket 3 (the interface gets 0..2), answering on
+	// responderPort while the link is up. nullptr: none, four sockets.
+	iUdpResponder* responder = nullptr;
+	uint16_t responderPort = 53;
+	uint32_t responderRetryMs = 1000; // its set-up failed: tried again after this
+	// A0's own setup page (Inventek's manual DOC-UM-20035-4.3): once a network
+	// is picked there the module joins it as a station and A0 answers with
+	// its "[JOIN   ]" line (an SSID other than the access point's). The
+	// driver then reads C? and calls this from poll() with the network's
+	// SSID, passphrase (empty: open) and C?'s security field, so the
+	// application can store them; it rejoins that network itself from then
+	// on. Must not call the driver; the strings are valid only during the
+	// call. nullptr: none.
+	void   (*provisioned)(void* ctx, const char* ssid, const char* pass, uint8_t security) = nullptr;
+	void*    provisionedCtx = nullptr;
 	// Called from poll() with every answer, before the driver acts on it; must
 	// not call the driver. nullptr: none.
 	void   (*answerTap)(void* ctx, const Answer& a) = nullptr;
@@ -143,6 +198,10 @@ struct Stats {
 	uint32_t commands, errors, timeouts, restarts, joins, linkLosses, rxBytes, txBytes;
 	uint32_t relistens;   // a listen started again: the module took a connection that was gone before P? saw it
 	uint32_t cleanups;    // P5=0 sent ahead of a set-up for a server the module may have kept
+	uint32_t apAssigned;  // "[AP DHCP]" messages: the module's DHCP gave a phone an address
+	uint32_t udpIn, udpOut, udpDropped;   // responder datagrams read, replies sent, given up
+	uint32_t udpStarts;   // its UDP server started
+	uint32_t provisioned; // networks joined from A0's setup page, passphrase read (Param::provisioned)
 };
 
 enum class State : uint8_t {
@@ -156,7 +215,7 @@ public:
 
 	// iNetDevice
 	void attach(iNetDeviceHost& host) override;
-	uint8_t socketCount() const override { return kSockets; }
+	uint8_t socketCount() const override { return _p.responder ? kUdpSock : kSockets; }
 	void configure(const NetConfig& cfg) override;
 	uint32_t poll(uint32_t nowMs) override;
 	bool connect(uint8_t s, const IpAddress& ip, uint16_t port, uint16_t localPort) override;
@@ -170,7 +229,11 @@ public:
 	bool scan(WifiNetwork* out, uint8_t max) override;
 	void join(const char* ssid, const char* passphrase) override;
 	void leave() override;
-	int8_t rssi() const override { return _linkUp ? _rssi : 0; }
+	int8_t rssi() const override { return _linkUp && !_apUp ? _rssi : 0; }
+	bool startAccessPoint(const char* ssid, const char* passphrase, uint8_t channel) override;
+	bool accessPoint() const override { return _linkUp && _apUp; }
+	// The UDP responder's server runs on the module.
+	bool responderRunning() const { return _udp.st == Udp::Running; }
 
 	State state() const { return _state; }
 	bool ready() const { return _ready; }
@@ -187,7 +250,10 @@ private:
 		None, Prompt, Info, Mac, SetSsid, SetPass, SetSec, SetDhcp, Join, Settings, Leave,
 		LinkState, Rssi, Messages, Select, Stop, SetType, SetLocalPort, SetRemoteIp,
 		SetRemotePort, SetBacklog, Start, Release, Peer, SetReadLen, SetReadWait, Read, SetSendWait,
-		Send, Dns, ScanAll, ScanFirst, ScanNext
+		Send, Dns, ScanAll, ScanFirst, ScanNext,
+		ApStart,                 // A0 or AD
+		ApAddress,               // Z6
+		UdpSetup, UdpRead, UdpPeer, UdpSetPort, UdpSetIp, UdpSend
 	};
 	enum class Res : uint8_t { Ok, Error, Other };
 	enum class Phase : uint8_t { WaitReady, Writing, WaitAnswer, Reading };
@@ -239,6 +305,13 @@ private:
 	bool nextRead(uint8_t s, uint32_t nowMs);
 	bool nextPeer(uint8_t s, uint32_t nowMs);
 	bool select(uint8_t s, uint32_t nowMs);
+	bool nextUdpSetup(uint32_t nowMs);
+	bool nextUdp(uint32_t nowMs);
+	void finishUdp(Op op, Res r, uint32_t nowMs);
+	void udpOff(bool stopFirst, uint32_t retryAt);
+	void udpNext(uint32_t nowMs) { _udp.phase = 0; _udp.nextRx = nowMs; }
+	bool secretCmd() const;
+	void pageSettings(int k);
 
 	void startReset(uint32_t nowMs);
 	void loseLink(bool lost);
@@ -286,6 +359,9 @@ private:
 	bool     _reportJoinFail = false;    // join(): JoinFailed for this attempt
 	char     _ssid[33] = {0};
 	char     _pass[65] = {0};
+	bool     _apMode = false;            // what's wanted is the access point (startAccessPoint())
+	bool     _apUp = false;              // the link up is the access point
+	uint8_t  _apChannel = 1;
 	int8_t   _rssi = 0;
 	uint32_t _nextLink = 0;
 	uint8_t  _linkStep = 0;
@@ -305,6 +381,21 @@ private:
 	bool     _dnsReq = false;
 	bool     _dnsBusy = false;
 	char     _dnsName[128] = {0};
+
+	// The UDP responder (socket kUdpSock; its R1/R2/S2 cache is _s[kUdpSock]'s).
+	struct Udp {
+		enum St : uint8_t { Off, Setup, Running } st = Off;
+		uint8_t   step = 0;              // in the set-up
+		bool      stopFirst = false;     // P5=0 before the set-up (a server may run there)
+		uint32_t  retryAt = 0;
+		uint32_t  nextRx = 0;
+		uint8_t   phase = 0;             // 0 read, 1 sender (P?), 2 P4, 3 P3, 4 S2/S3
+		uint16_t  len = 0;               // the datagram, then the reply, in _udpBuf
+		IpAddress from;
+		uint16_t  fromPort = 0;
+	};
+	Udp      _udp;
+	uint8_t  _udpBuf[kUdpBuf];
 
 	// Sockets.
 	Sock     _s[kSockets];
@@ -332,6 +423,15 @@ private:
 	uint16_t _bodyLen = 0;
 	const char* _msg = nullptr;   // "[SOMA]...[EOMA]" messages the module put ahead of an answer (not MR's or a scan's)
 	uint16_t _msgLen = 0;
+	// The module has joined or run a socket since its last reset. The
+	// access point starts on a module reset first then: on the board
+	// (C3.5.2.7, 2026-12-08), after CD from a network whose web server and
+	// UDP server were running, every P5=1/P5=11 on the access point answered
+	// "[TCP  RC] Already Connected" and P5=0 didn't clear it.
+	bool _usedSinceReset = false;
+	// A0's page joined a network: C? next gives its passphrase for
+	// Param::provisioned.
+	bool _fromPage = false;
 	bool _staleJoin = false;      // C0 said "Already connected!": leave (CD) first, then join
 	// The module may still run a server the driver no longer knows of (the
 	// link was lost without a reset, or a server start was refused): the next
@@ -342,7 +442,8 @@ private:
 	void stripMessages();
 
 	std::atomic<uint32_t> _stCommands{0}, _stErrors{0}, _stTimeouts{0}, _stRestarts{0},
-		_stJoins{0}, _stLinkLosses{0}, _stRx{0}, _stTx{0}, _stRelistens{0}, _stCleanups{0};
+		_stJoins{0}, _stLinkLosses{0}, _stRx{0}, _stTx{0}, _stRelistens{0}, _stCleanups{0},
+		_stApAssigned{0}, _stUdpIn{0}, _stUdpOut{0}, _stUdpDropped{0}, _stUdpStarts{0}, _stProvisioned{0};
 };
 
 } // namespace eswifi

@@ -1,6 +1,7 @@
 // Ism43362.cpp: the eS-WiFi driver's state machine. See Ism43362.h.
 #include "Ism43362.h"
 #include <string.h>
+#include <initializer_list>
 
 namespace eswifi {
 
@@ -50,6 +51,106 @@ bool fieldFromEnd(const char* s, int n, char* out, size_t cap) {
 	}
 }
 
+// The "[JOIN   ] SSID,ip,0,0" line of C0's or A0's answer (Zephyr's
+// comment; ST's ActivateAP reads A0's so): the address third from the end,
+// since the SSID may hold commas. Without such a line, the whole body (C0's
+// has nothing else in it).
+bool joinAddress(const char* body, size_t n, IpAddress& ip) {
+	const char* j = static_cast<const char*>(findBytes(body, n, "[JOIN"));
+	const char* b = j ? j : body;
+	size_t len = 0;
+	while (b + len < body + n && b[len] != '\r' && b[len] != '\n') ++len;
+	if (!j) len = n;
+	char line[128];
+	if (len >= sizeof line) return false;
+	memcpy(line, b, len);
+	line[len] = 0;
+	char f[16];
+	return fieldFromEnd(line, 3, f, sizeof(f)) && IpAddress::parse(f, ip) && !ip.isZero();
+}
+
+// Where field n counted from the end (1 = the last) starts; nullptr if
+// there are fewer fields.
+const char* fieldFromEndAt(const char* s, int n) {
+	const char* e = s + strlen(s);
+	for (int k = 1;; ++k) {
+		const char* b = e;
+		while (b > s && b[-1] != ',') --b;
+		if (k == n) return b;
+		if (b == s) return nullptr;
+		e = b - 1;
+	}
+}
+
+// A0's answer once its setup page joined a network: the "[JOIN   ]" line's
+// SSID and address. The board's module (C3.5.2.7) gave C0's form,
+// "[JOIN   ] SSID,ip,0,0"; Inventek's manual shows "[JOIN ] SSID" and
+// "[DHCP ] ip" on two lines: both are read.
+bool pageJoin(const char* body, size_t n, char* ssid, size_t cap, IpAddress& ip) {
+	const char* end = body + n;
+	const char* j = static_cast<const char*>(findBytes(body, n, "[JOIN"));
+	if (j == nullptr) return false;
+	const char* b = j;
+	while (b < end && *b != ']') ++b;
+	if (b == end) return false;
+	++b;
+	while (b < end && *b == ' ') ++b;
+	size_t len = 0;
+	while (b + len < end && b[len] != '\r' && b[len] != '\n') ++len;
+	char line[128];
+	if (len == 0 || len >= sizeof line) return false;
+	memcpy(line, b, len);
+	line[len] = 0;
+	char f[16];
+	if (fieldFromEnd(line, 3, f, sizeof(f)) && IpAddress::parse(f, ip) && !ip.isZero()) {
+		const char* ipAt = fieldFromEndAt(line, 3);
+		len = static_cast<size_t>(ipAt - 1 - line);
+	} else {
+		const char* d = static_cast<const char*>(findBytes(body, n, "[DHCP"));
+		if (d == nullptr) return false;
+		while (d < end && *d != ']') ++d;
+		if (d == end) return false;
+		++d;
+		while (d < end && *d == ' ') ++d;
+		size_t k = 0;
+		while (d + k < end && k < sizeof(f) - 1 && ((d[k] >= '0' && d[k] <= '9') || d[k] == '.')) { f[k] = d[k]; ++k; }
+		f[k] = 0;
+		if (!IpAddress::parse(f, ip) || ip.isZero()) return false;
+	}
+	if (len == 0 || len >= cap) return false;
+	memcpy(ssid, line, len);
+	ssid[len] = 0;
+	return true;
+}
+
+// Field i (0-based) of a comma-separated line, copied to out; false if none.
+bool fieldAt(const char* s, int i, char* out, size_t cap) {
+	for (int k = 0; k < i; ++k) {
+		s = strchr(s, ',');
+		if (s == nullptr) return false;
+		++s;
+	}
+	size_t len = strcspn(s, ",\r\n");
+	if (len >= cap) return false;
+	memcpy(out, s, len);
+	out[len] = 0;
+	return true;
+}
+
+// "[AP DHCP]" messages in a text: the module's DHCP gave a phone an address
+// (ST's ES_WIFI_WaitAPStateChange).
+uint32_t countApDhcp(const char* t, size_t n) {
+	uint32_t c = 0;
+	const char* end = t + n;
+	while (t < end) {
+		const char* a = static_cast<const char*>(findBytes(t, static_cast<size_t>(end - t), "[AP DHCP]"));
+		if (a == nullptr) break;
+		++c;
+		t = a + 9;
+	}
+	return c;
+}
+
 } // namespace
 
 void Ism43362::wakeThunk(void* ctx) {
@@ -74,6 +175,12 @@ Stats Ism43362::stats() const {
 	s.txBytes = _stTx.load(std::memory_order_relaxed);
 	s.relistens = _stRelistens.load(std::memory_order_relaxed);
 	s.cleanups = _stCleanups.load(std::memory_order_relaxed);
+	s.apAssigned = _stApAssigned.load(std::memory_order_relaxed);
+	s.udpIn = _stUdpIn.load(std::memory_order_relaxed);
+	s.udpOut = _stUdpOut.load(std::memory_order_relaxed);
+	s.udpDropped = _stUdpDropped.load(std::memory_order_relaxed);
+	s.udpStarts = _stUdpStarts.load(std::memory_order_relaxed);
+	s.provisioned = _stProvisioned.load(std::memory_order_relaxed);
 	return s;
 }
 
@@ -98,14 +205,65 @@ void Ism43362::join(const char* ssid, const char* passphrase) {
 	_ssid[sizeof(_ssid) - 1] = 0;
 	strncpy(_pass, passphrase ? passphrase : "", sizeof(_pass) - 1);
 	_pass[sizeof(_pass) - 1] = 0;
+	_apMode = false;
 	_wantJoin = true;
 	_reportJoinFail = true;
 	if (_linkUp || _joining) {
-		_leaveReq = true;   // leave the network first, then join this one
+		_leaveReq = true;   // leave the network (or the access point) first, then join this one
 	} else {
 		_joinNow = true;
 		_joinAsap = true;
 	}
+}
+
+bool Ism43362::startAccessPoint(const char* ssid, const char* passphrase, uint8_t channel) {
+	if (ssid == nullptr || passphrase == nullptr) return false;
+	const size_t n = strlen(ssid), m = strlen(passphrase);
+	if (n == 0 || n > 32 || (m != 0 && (m < 8 || m > 63)) || channel < 1 || channel > 13) return false;
+	for (size_t i = 0; i < n; ++i)
+		if (ssid[i] < 0x20 || ssid[i] == 0x7F) return false;   // the command ends at '\r'
+	for (size_t i = 0; i < m; ++i)
+		if (passphrase[i] < 0x20 || passphrase[i] > 0x7E) return false;   // WPA2: printable ASCII
+	memcpy(_ssid, ssid, n + 1);
+	memcpy(_pass, passphrase, m + 1);
+	_apMode = true;
+	_apChannel = channel;
+	_wantJoin = true;
+	_reportJoinFail = true;
+	if (_linkUp || _joining || _usedSinceReset) {
+		_leaveReq = true;   // out of what runs now by a module reset (nextStep)
+	} else {
+		_joinNow = true;
+		_joinAsap = true;
+	}
+	return true;
+}
+
+// C2's and A2's text is a passphrase: never shown to a tap.
+bool Ism43362::secretCmd() const {
+	return _txLen >= 3 && (memcmp(_tx, "C2=", 3) == 0 || memcmp(_tx, "A2=", 3) == 0);
+}
+
+// C?'s answer after A0's page joined a network, the address field k from
+// the end: SSID, passphrase, security, DHCP, IP version, address, ... The
+// SSID is the [JOIN] line's, so the passphrase is what lies between it and
+// the security field (either may hold commas). Kept for rejoins and handed
+// to Param::provisioned; nothing if the line doesn't start with the SSID.
+void Ism43362::pageSettings(int k) {
+	const char* b = _body;
+	while (*b == '\r' || *b == '\n' || *b == ' ') ++b;
+	const char* secAt = fieldFromEndAt(b, k + 3);
+	const size_t ns = strlen(_ssid);
+	if (secAt == nullptr || secAt - b < static_cast<ptrdiff_t>(ns + 2) || memcmp(b, _ssid, ns) != 0 || b[ns] != ',') return;
+	const size_t np = static_cast<size_t>(secAt - 1 - (b + ns + 1));
+	if (np >= sizeof(_pass)) return;
+	memcpy(_pass, b + ns + 1, np);
+	_pass[np] = 0;
+	char f[8];
+	uint32_t sec = 0;
+	if (!fieldFromEnd(b, k + 3, f, sizeof(f)) || !parseU(f, sec) || sec > 255) sec = _pass[0] ? 4 : 0;
+	++_stProvisioned;
+	if (_p.provisioned) _p.provisioned(_p.provisionedCtx, _ssid, _pass, static_cast<uint8_t>(sec));
 }
 
 void Ism43362::leave() {
@@ -330,6 +488,8 @@ void Ism43362::startReset(uint32_t nowMs) {
 		_s[i].r2 = _s[i].s2 = 0xFFFF;
 	}
 	_op = Op::None;
+	_udp = Udp();   // nothing runs on a module just reset
+	_usedSinceReset = false;
 }
 
 // --- the command engine ---------------------------------------------------------
@@ -353,6 +513,7 @@ void Ism43362::putIp(const IpAddress& ip) {
 bool Ism43362::command(Op op, uint32_t timeoutMs, uint32_t nowMs) {
 	if (_txLen & 1) _tx[_txLen++] = 0x0A;   // even, padded with line feed (ST, Zephyr)
 	if (op != Op::Messages && op != Op::Select) _msgFresh = false;   // the next P? needs its own MR
+	if (op == Op::Join || (_txLen >= 2 && _tx[0] == 'P')) _usedSinceReset = true;
 	_op = op;
 	_phase = Phase::WaitReady;
 	_cmdStart = nowMs;
@@ -418,7 +579,7 @@ uint32_t Ism43362::runCommand(uint32_t nowMs) {
 			if (_p.slowAnswerMs && _p.faultTap && nowMs - _cmdStart > _p.slowAnswerMs) {
 				uint16_t n = 0;
 				while (n < _txLen && _tx[n] != '\r') ++n;
-				if (n > 3 && memcmp(_tx, "C2=", 3) == 0) n = 3;   // never the passphrase
+				if (n > 3 && secretCmd()) n = 3;   // never the passphrase
 				Fault f;
 				f.cmd = reinterpret_cast<const char*>(_tx);
 				f.cmdLen = n;
@@ -450,9 +611,10 @@ uint32_t Ism43362::runCommand(uint32_t nowMs) {
 		if (_p.answerTap) {
 			uint16_t n = 0;
 			while (n < _txLen && _tx[n] != '\r') ++n;
-			// The passphrase never goes to the tap: C2's command is cut after
-			// "C2=", and its answer's body left out (the module might repeat it).
-			const bool secret = _op == Op::SetPass;
+			// The passphrase never goes to the tap: C2's and A2's command is cut
+			// after "C2="/"A2=", and its answer's body left out (the module
+			// might repeat it).
+			const bool secret = _op == Op::SetPass || secretCmd();
 			Answer a;
 			a.cmd = reinterpret_cast<const char*>(_tx);
 			a.cmdLen = secret && n > 3 ? 3 : n;
@@ -532,7 +694,7 @@ uint32_t Ism43362::fault(uint32_t nowMs, bool timeout) {
 	if (_p.faultTap) {
 		uint16_t n = 0;
 		while (n < _txLen && _tx[n] != '\r') ++n;   // the prompt has none (_txLen 0)
-		if (n > 3 && memcmp(_tx, "C2=", 3) == 0) n = 3;   // never the passphrase
+		if (n > 3 && secretCmd()) n = 3;   // never the passphrase
 		Fault f;
 		f.cmd = reinterpret_cast<const char*>(_tx);
 		f.cmdLen = n;
@@ -554,6 +716,8 @@ uint32_t Ism43362::fault(uint32_t nowMs, bool timeout) {
 	loseLink(false);
 	dropSockets(SocketEvent::Failed);
 	clearLeftovers();   // the reset clears the module
+	udpOff(false, nowMs);
+	_udp.stopFirst = false;   // the reset clears it
 	if (_dnsBusy) {
 		_dnsBusy = false;
 		if (_host) _host->resolved(false, IpAddress());
@@ -579,10 +743,21 @@ void Ism43362::finish(Res r, uint32_t nowMs) {
 	_opSock = -1;
 	Sock* k = si >= 0 ? &_s[si] : nullptr;
 	const bool sameReq = k && k->gen == _opGen;
-	if (_msg != nullptr) markAccepted(_msg, _msgLen, nowMs);
+	if (_msg != nullptr) {
+		markAccepted(_msg, _msgLen, nowMs);
+		_stApAssigned += countApDhcp(_msg, _msgLen);
+	}
+	if (_p.responder && si == static_cast<int8_t>(kUdpSock)) {   // the responder's socket: never the host's
+		finishUdp(op, r, nowMs);
+		return;
+	}
 
 	switch (op) {
 	case Op::None:
+		break;
+
+	case Op::UdpSetup: case Op::UdpRead: case Op::UdpPeer:   // the responder's socket's: finishUdp() above
+	case Op::UdpSetPort: case Op::UdpSetIp: case Op::UdpSend:
 		break;
 
 	case Op::Prompt:
@@ -613,7 +788,7 @@ void Ism43362::finish(Res r, uint32_t nowMs) {
 		if (_wantJoin) { _joinNow = true; _nextJoin = nowMs; }
 		break;
 
-	case Op::SetSsid: case Op::SetPass: case Op::SetSec: case Op::SetDhcp:
+	case Op::SetSsid: case Op::SetPass: case Op::SetSec: case Op::SetDhcp: case Op::ApAddress:
 		if (r != Res::Ok) { joinFailed(nowMs); return; }
 		++_joinStep;
 		break;
@@ -627,11 +802,8 @@ void Ism43362::finish(Res r, uint32_t nowMs) {
 			return;
 		}
 		if (r != Res::Ok) { joinFailed(nowMs); return; }
-		// "[JOIN   ] SSID,192.168.2.18,0,0" (Zephyr's comment): the address
-		// third from the end, since the SSID may hold commas.
-		char f[16];
 		IpAddress ip;
-		if (!fieldFromEnd(_body, 3, f, sizeof(f)) || !IpAddress::parse(f, ip) || ip.isZero()) {
+		if (!joinAddress(_body, _bodyLen, ip)) {
 			joinFailed(nowMs);
 			return;
 		}
@@ -661,9 +833,11 @@ void Ism43362::finish(Res r, uint32_t nowMs) {
 				if (fieldFromEnd(_body, k - 1, f, sizeof(f)) && IpAddress::parse(f, a)) _net.subnet = a;
 				if (fieldFromEnd(_body, k - 2, f, sizeof(f)) && IpAddress::parse(f, a)) _net.gateway = a;
 				if (fieldFromEnd(_body, k - 3, f, sizeof(f)) && IpAddress::parse(f, a)) _net.dns = a;
+				if (_fromPage) pageSettings(k);
 				break;
 			}
 		}
+		_fromPage = false;
 		_joining = false;
 		_joinNow = false;
 		_reportJoinFail = false;
@@ -671,6 +845,55 @@ void Ism43362::finish(Res r, uint32_t nowMs) {
 		++_stJoins;
 		_linkStep = 0;
 		_nextLink = nowMs + _p.linkPollMs;
+		if (_host) _host->addressChanged(_net);
+		emitDev(DeviceEvent::LinkUp);
+		break;
+	}
+
+	case Op::ApStart: {
+		// A0: "[JOIN   ] SSID,ip,0,0" (ST's ActivateAP fails without it). AD:
+		// OK (Zephyr's), the address Z6's unless a [JOIN] line says
+		// otherwise. The mask isn't given: a /24 is assumed; the module is
+		// the phones' gateway and DNS (its DHCP's; general knowledge, not
+		// checked).
+		IpAddress ip;
+		if (r != Res::Ok) { joinFailed(nowMs); return; }
+		if (_p.apStart == Param::ApStart::A0) {
+			// The module's page joined a network (Inventek's manual: A0
+			// answers only then, the access point shut): a station now. C?
+			// next, for the mask, gateway, DNS and the passphrase.
+			char ssid[33];
+			if (pageJoin(_body, _bodyLen, ssid, sizeof(ssid), ip) && strcmp(ssid, _ssid) != 0) {
+				memcpy(_ssid, ssid, strlen(ssid) + 1);
+				memset(_pass, 0, sizeof(_pass));
+				_apMode = false;
+				_fromPage = true;
+				_usedSinceReset = true;
+				_net = NetConfig();
+				_net.dhcp = true;
+				_net.mac = _mac;
+				_net.ip = ip;
+				_joinStep = 5;   // nextJoin(): C?
+				break;
+			}
+		}
+		if (!joinAddress(_body, _bodyLen, ip)) {
+			if (_p.apStart == Param::ApStart::A0) { joinFailed(nowMs); return; }
+			ip = _p.apAddress;
+		}
+		_net = NetConfig();
+		_net.dhcp = true;
+		_net.mac = _mac;
+		_net.ip = ip;
+		_net.subnet = IpAddress(255, 255, 255, 0);
+		_net.gateway = ip;
+		_net.dns = ip;
+		_joining = false;
+		_joinNow = false;
+		_reportJoinFail = false;
+		_linkUp = true;
+		_apUp = true;
+		++_stJoins;
 		if (_host) _host->addressChanged(_net);
 		emitDev(DeviceEvent::LinkUp);
 		break;
@@ -715,7 +938,10 @@ void Ism43362::finish(Res r, uint32_t nowMs) {
 		// ip:port") makes every listening socket look at once.
 		_nextMsg = nowMs + _p.msgPollMs;
 		_msgFresh = true;   // answered (ERROR too): the P? may follow
-		if (r == Res::Ok) markAccepted(_body, _bodyLen, nowMs);
+		if (r == Res::Ok) {
+			markAccepted(_body, _bodyLen, nowMs);
+			_stApAssigned += countApDhcp(_body, _bodyLen);
+		}
 		break;
 
 	case Op::Select:
@@ -924,7 +1150,11 @@ void Ism43362::loseLink(bool lost) {
 	(void)lost;
 	if (!_linkUp) return;
 	_linkUp = false;
+	_apUp = false;
 	_rssi = 0;
+	// The responder's server may still run on the module (no reset): stopped
+	// before it starts again.
+	if (_udp.st != Udp::Off || _udp.phase) udpOff(_ready, 0);
 	if (_ready) {
 		// No reset: what the module was running may still run (whether a lost
 		// link or CD ends it isn't known). The next set-up stops it first.
@@ -979,6 +1209,7 @@ void Ism43362::markAccepted(const char* text, size_t n, uint32_t nowMs) {
 void Ism43362::cleanedUp(uint8_t s) {
 	_leftoverServer = false;
 	_cleanupSock = -1;
+	if (_p.responder && s != kUdpSock && _udp.st != Udp::Off) udpOff(false, 0);
 	for (uint8_t i = 0; i < kSockets; ++i) {
 		if (i == s) continue;
 		Sock& k = _s[i];
@@ -1220,6 +1451,36 @@ bool Ism43362::nextPeer(uint8_t s, uint32_t nowMs) {
 
 bool Ism43362::nextJoin(uint32_t nowMs) {
 	_txLen = 0;
+	if (_apMode) {   // ST's ES_WIFI_ActivateAP: AS, A1, A2, AC, AT; then Z6, AD (Zephyr's) or A0 (ST's)
+		switch (_joinStep) {
+		case 0:
+			put("AS=0,"); put(_ssid); put("\r");
+			return command(Op::SetSsid, _p.cmdTimeoutMs, nowMs);
+		case 1:
+			put("A1="); putU(_pass[0] ? _p.apSecurity : 0); put("\r");
+			return command(Op::SetSec, _p.cmdTimeoutMs, nowMs);
+		case 2:
+			if (_pass[0] == 0) { ++_joinStep; return nextJoin(nowMs); }   // open: none (Zephyr)
+			put("A2="); put(_pass); put("\r");
+			return command(Op::SetPass, _p.cmdTimeoutMs, nowMs);
+		case 3:
+			put("AC="); putU(_apChannel); put("\r");
+			return command(Op::SetDhcp, _p.cmdTimeoutMs, nowMs);
+		case 4:
+			put("AT="); putU(_p.apMaxClients); put("\r");
+			return command(Op::SetDhcp, _p.cmdTimeoutMs, nowMs);
+		case 5:
+			if (_p.apStart == Param::ApStart::A0) { ++_joinStep; return nextJoin(nowMs); }
+			{
+				char ip[16];
+				put("Z6="); put(_p.apAddress.format(ip)); put("\r");
+			}
+			return command(Op::ApAddress, _p.cmdTimeoutMs, nowMs);
+		default:
+			put(_p.apStart == Param::ApStart::A0 ? "A0\r" : "AD\r");
+			return command(Op::ApStart, _p.apStartTimeoutMs, nowMs);
+		}
+	}
 	switch (_joinStep) {
 	case 0:
 		put("C1="); put(_ssid); put("\r");
@@ -1267,6 +1528,20 @@ uint32_t Ism43362::idle(uint32_t nowMs) {
 	if (_leaveReq) {
 		_joining = false;
 		_joinStep = 0;
+		if (_apUp || (_apMode && _wantJoin && _usedSinceReset)) {
+			// Out of the access point: a module reset (the only stop command
+			// known is Zephyr's AE, unseen here). Ready again after it, then
+			// the join wanted, if any. Into the access point from a module
+			// that has joined or run sockets: a reset too (see
+			// _usedSinceReset).
+			_leaveReq = false;
+			_staleJoin = false;
+			loseLink(false);
+			clearLeftovers();
+			udpOff(false, nowMs);
+			startReset(nowMs);
+			return 0;
+		}
 		if (_linkUp || _staleJoin) {
 			_staleJoin = false;
 			text(Op::Leave, _p.cmdTimeoutMs, nowMs, "CD\r");
@@ -1296,6 +1571,12 @@ uint32_t Ism43362::idle(uint32_t nowMs) {
 		const uint8_t s = static_cast<uint8_t>((_rr + i) % kSockets);
 		if (_s[s].req && nextSockReq(s, nowMs)) return 0;
 	}
+	// The responder: its server set up, and a datagram's reply finished before
+	// anything else (P4, P3 and S3 belong together).
+	if (_p.responder && _linkUp) {
+		if (_udp.phase && nextUdp(nowMs)) return 0;
+		if (_udp.st != Udp::Running && due(nowMs, _udp.retryAt) && nextUdpSetup(nowMs)) return 0;
+	}
 	if (_dnsReq && _linkUp) {
 		_dnsReq = false;
 		_dnsBusy = true;
@@ -1315,11 +1596,13 @@ uint32_t Ism43362::idle(uint32_t nowMs) {
 			return 0;
 		}
 	}
+	if (_p.responder && _linkUp && _udp.st == Udp::Running && due(nowMs, _udp.nextRx) && nextUdp(nowMs)) return 0;
 	for (uint8_t s = 0; s < kSockets; ++s) {
 		Sock& k = _s[s];
 		if (!k.req && k.mode == Sock::Listening && due(nowMs, k.nextPeer) && nextPeer(s, nowMs)) return 0;
 	}
-	if (_linkUp && (_linkStep == 1 || due(nowMs, _nextLink))) {
+	// CS and CR are a station's; on the access point neither is sent.
+	if (_linkUp && !_apUp && (_linkStep == 1 || due(nowMs, _nextLink))) {
 		text(_linkStep == 1 ? Op::Rssi : Op::LinkState, _p.cmdTimeoutMs, nowMs, _linkStep == 1 ? "CR\r" : "CS\r");
 		return 0;
 	}
@@ -1330,7 +1613,11 @@ uint32_t Ism43362::idle(uint32_t nowMs) {
 
 	// Nothing now: how long until something is due.
 	uint32_t wait = until(nowMs, _nextMsg);
-	if (_linkUp) wait = wait < until(nowMs, _nextLink) ? wait : until(nowMs, _nextLink);
+	if (_linkUp && !_apUp) wait = wait < until(nowMs, _nextLink) ? wait : until(nowMs, _nextLink);
+	if (_p.responder && _linkUp) {
+		const uint32_t w = _udp.st == Udp::Running ? until(nowMs, _udp.nextRx) : until(nowMs, _udp.retryAt);
+		if (w < wait) wait = w;
+	}
 	if (!_linkUp && _wantJoin && _joinNow) {
 		const uint32_t w = until(nowMs, _nextJoin);
 		if (w < wait) wait = w;
@@ -1344,6 +1631,189 @@ uint32_t Ism43362::idle(uint32_t nowMs) {
 	}
 	if (wait == 0) wait = 1;   // due but held back (no room yet): not a spin
 	return wait;
+}
+
+// --- the UDP responder (socket kUdpSock) ------------------------------------------
+
+void Ism43362::udpOff(bool stopFirst, uint32_t retryAt) {
+	if (_udp.phase) ++_stUdpDropped;   // a datagram half answered
+	_udp.st = Udp::Off;
+	_udp.step = 0;
+	_udp.phase = 0;
+	_udp.stopFirst = _udp.stopFirst || stopFirst;
+	_udp.retryAt = retryAt;
+}
+
+// P0, [P5=0], P1=1, P2=port, P5=1: Zephyr's UDP server.
+bool Ism43362::nextUdpSetup(uint32_t nowMs) {
+	if (select(kUdpSock, nowMs)) return true;
+	_udp.st = Udp::Setup;
+	if (_udp.step == 0 && !_udp.stopFirst) _udp.step = 1;
+	_txLen = 0;
+	switch (_udp.step) {
+	case 0: put("P5=0\r"); break;
+	case 1: put("P1=1\r"); break;   // UDP (ST's ES_WIFI_UDP_CONNECTION)
+	case 2: put("P2="); putU(_p.responderPort); put("\r"); break;
+	default: put("P5=1\r"); break;
+	}
+	return sockCmd(kUdpSock, Op::UdpSetup, _p.cmdTimeoutMs, nowMs);
+}
+
+bool Ism43362::nextUdp(uint32_t nowMs) {
+	if (select(kUdpSock, nowMs)) return true;
+	Sock& k = _s[kUdpSock];
+	_txLen = 0;
+	switch (_udp.phase) {
+	case 0: {
+		// R1 as the TCP sockets ask (their value stays, so neither sends it
+		// again); a datagram over kUdpBuf is dropped.
+		const uint16_t n = kRxChunk;
+		if (k.r1 != n || _r1 != n) {
+			put("R1="); putU(n); put("\r");
+			_pending = n;
+			return sockCmd(kUdpSock, Op::SetReadLen, _p.cmdTimeoutMs, nowMs);
+		}
+		const uint16_t wait = static_cast<uint16_t>(_p.readWaitMs > 0xFFFE ? 0xFFFE : _p.readWaitMs);
+		if (k.r2 != wait || _r2 != wait) {
+			put("R2="); putU(wait); put("\r");
+			_pending = wait;
+			return sockCmd(kUdpSock, Op::SetReadWait, _p.cmdTimeoutMs, nowMs);
+		}
+		put("R0\r");
+		return sockCmd(kUdpSock, Op::UdpRead, _p.readWaitMs + _p.cmdTimeoutMs, nowMs);
+	}
+	case 1:
+		if (_p.msgBeforePeer && !_msgFresh) return text(Op::Messages, _p.cmdTimeoutMs, nowMs, "MR\r");
+		put("P?\r");
+		return sockCmd(kUdpSock, Op::UdpPeer, _p.cmdTimeoutMs, nowMs);
+	case 2:
+		put("P4="); putU(_udp.fromPort); put("\r");
+		return sockCmd(kUdpSock, Op::UdpSetPort, _p.cmdTimeoutMs, nowMs);
+	case 3:
+		put("P3="); putIp(_udp.from); put("\r");
+		return sockCmd(kUdpSock, Op::UdpSetIp, _p.cmdTimeoutMs, nowMs);
+	default: {
+		const uint16_t wait = static_cast<uint16_t>(_p.sendTimeoutMs > 0xFFFE ? 0xFFFE : _p.sendTimeoutMs);
+		if (k.s2 != wait || _s2 != wait) {
+			put("S2="); putU(wait); put("\r");
+			_pending = wait;
+			return sockCmd(kUdpSock, Op::SetSendWait, _p.cmdTimeoutMs, nowMs);
+		}
+		const uint16_t n = _udp.len;
+		memcpy(_tx, "S3=", 3);
+		_tx[3] = static_cast<uint8_t>('0' + n / 1000 % 10);
+		_tx[4] = static_cast<uint8_t>('0' + n / 100 % 10);
+		_tx[5] = static_cast<uint8_t>('0' + n / 10 % 10);
+		_tx[6] = static_cast<uint8_t>('0' + n % 10);
+		_tx[7] = '\r';
+		memcpy(_tx + 8, _udpBuf, n);
+		_txLen = static_cast<uint16_t>(8 + n);
+		return sockCmd(kUdpSock, Op::UdpSend, _p.sendTimeoutMs + _p.cmdTimeoutMs, nowMs);
+	}
+	}
+}
+
+void Ism43362::finishUdp(Op op, Res r, uint32_t nowMs) {
+	const uint32_t retry = nowMs + _p.responderRetryMs;
+	Sock& k = _s[kUdpSock];
+	switch (op) {
+	case Op::Select:
+		if (r == Res::Ok) { _sel = static_cast<int8_t>(kUdpSock); break; }
+		if (_udp.st == Udp::Running) {   // a datagram's commands: given up, read again later
+			if (_udp.phase) ++_stUdpDropped;
+			_udp.phase = 0;
+			_udp.nextRx = retry;
+		} else {
+			udpOff(false, retry);
+		}
+		break;
+	case Op::UdpSetup:
+		if (_udp.step == 0) {
+			// P5=0, answered or not. On the board P5=0 stopped every socket's
+			// server: the TCP servers are failed and listen again.
+			_udp.stopFirst = false;
+			cleanedUp(kUdpSock);
+			_udp.step = 1;
+			break;
+		}
+		if (r != Res::Ok) {
+			// P5=1 refused: a server may already run there (a link lost without
+			// a reset): stopped first next time.
+			udpOff(_udp.step == 3, retry);
+			break;
+		}
+		if (++_udp.step > 3) {
+			_udp.st = Udp::Running;
+			_udp.step = 0;
+			udpNext(nowMs);
+			++_stUdpStarts;
+		}
+		break;
+	case Op::SetReadLen:
+	case Op::SetReadWait:
+	case Op::SetSendWait:
+		if (r != Res::Ok) {
+			if (op == Op::SetSendWait) { ++_stUdpDropped; udpNext(nowMs); }
+			else udpOff(true, retry);
+			break;
+		}
+		if (op == Op::SetReadLen) k.r1 = _r1 = _pending;
+		else if (op == Op::SetReadWait) k.r2 = _r2 = _pending;
+		else k.s2 = _s2 = _pending;
+		break;
+	case Op::UdpRead:
+		if (r == Res::Error) { udpOff(true, retry); break; }   // the server is gone: set up again
+		if (r == Res::Ok && _bodyLen > 0) {
+			++_stUdpIn;
+			if (_bodyLen > kUdpBuf) { ++_stUdpDropped; udpNext(nowMs); break; }
+			memcpy(_udpBuf, _body, _bodyLen);
+			_udp.len = _bodyLen;
+			_udp.phase = 1;
+			break;
+		}
+		_udp.nextRx = nowMs + _p.rxPollMs;   // nothing (an answer without OK too)
+		break;
+	case Op::UdpPeer: {
+		// The sender, as ST's ES_WIFI_ReceiveDataFrom reads it: the port from
+		// field 4 (0-based); the address from field 3 there, but field 1 is
+		// what ST's WaitServerConnection takes as a peer's, so whichever of the
+		// two isn't the module's own address (field 3 first).
+		bool ok = false;
+		if (r == Res::Ok) {
+			char f[16];
+			uint32_t port = 0;
+			IpAddress a;
+			if (fieldAt(_body, 4, f, sizeof f) && parseU(f, port) && port > 0 && port <= 65535) {
+				for (int idx : {3, 1}) {
+					if (fieldAt(_body, idx, f, sizeof f) && IpAddress::parse(f, a) && !a.isZero() && !(a == _net.ip)) {
+						_udp.from = a;
+						_udp.fromPort = static_cast<uint16_t>(port);
+						ok = true;
+						break;
+					}
+				}
+			}
+		}
+		if (!ok) { ++_stUdpDropped; udpNext(nowMs); break; }
+		const size_t n = _p.responder->respond(_udp.from, _udp.fromPort, _udpBuf, _udp.len, kUdpBuf, nowMs);
+		if (n == 0 || n > kUdpBuf) { udpNext(nowMs); break; }   // nothing to send
+		_udp.len = static_cast<uint16_t>(n);
+		_udp.phase = 2;
+		break;
+	}
+	case Op::UdpSetPort:
+	case Op::UdpSetIp:
+		if (r != Res::Ok) { ++_stUdpDropped; udpNext(nowMs); break; }
+		++_udp.phase;
+		break;
+	case Op::UdpSend:
+		if (r == Res::Ok && !findBytes(_body, _bodyLen, "-1")) ++_stUdpOut;
+		else ++_stUdpDropped;
+		udpNext(nowMs);
+		break;
+	default:
+		break;
+	}
 }
 
 bool Ism43362::parseMac(const char* s, MacAddress& m) {

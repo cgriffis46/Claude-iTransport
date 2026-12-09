@@ -1698,6 +1698,77 @@ then a bring-up firmware (written, not run on the board yet: below).
   fails, every timing, whether R1/R2/S2 are per socket, what P9 and PK do,
   whether a P5=1 server takes a second client after the first leaves. Not
   run on a module.
+- Access point and a UDP responder (2026-12-08, for the captive portal; the
+  owner's choices: the AP's password random per device, plain HTTP inside
+  its WPA2). `iWifiDevice::startAccessPoint(ssid, passphrase, channel)` and
+  `accessPoint()` (defaults refuse). The ISM43362 as ST's
+  `ES_WIFI_ActivateAP`: `AS=0,<ssid>` (ST writes "AS=0, " with a space;
+  Zephyr none: we follow Zephyr there), `A1=` `Param::apSecurity` (3, ST's
+  WPA2) or 0 when open, `A2=` (left out when open, as Zephyr), `AC=`,
+  `AT=` `apMaxClients` (2), then (`Param::apStart`) Zephyr's `Z6=`
+  `apAddress` (192.168.10.1, a guess) and `AD`, OK enough, the address
+  Z6's unless the answer has a "[JOIN   ]" line (the default since the
+  board, C3.5.2.7, 2026-12-08: ST's `A0` brought the AP up, a laptop
+  joined, but never answered, READY low for 20 s, and the module was reset
+  each time, 8 times in a row), or ST's `A0`, the address from its
+  "[JOIN   ]" line (/24 assumed; gateway and DNS the same address), then
+  addressChanged and LinkUp. On the board (2026-12-08) `AD` answered OK and
+  the AP stayed up at 192.168.10.1 (a phone got 192.168.10.100). After `CD`
+  from a network where sockets had run, every `P5=1`/`P5=11` on the AP was
+  refused "[TCP  RC] Already Connected" (P5=0 didn't clear it): a module
+  that has joined or run a socket since its reset (`_usedSinceReset`) is
+  reset before the AP starts (`SimIsm43362::apStaleSockets` models it). No CS/CR on the AP, RSSI 0. Phones given an address ("[AP DHCP]
+  Assigned <mac> to <ip>", in MR answers or ahead of others) are counted
+  (`stats().apAssigned`). `join()` ends the AP with a module reset (no
+  command to stop it is relied on: Zephyr's `AE` wasn't tried); `leave()`
+  on the AP is a planned reset too, then Ready with no link. A2's
+  passphrase is kept out of every tap, as C2's.
+  `Param::responder` (an `iUdpResponder`, `responderPort` 53): the
+  driver keeps socket 3 for it (`socketCount()` 3), and sets up a UDP
+  server there whenever the link is up: P0=3, [P5=0], P1=1, P2=port, P5=1
+  (Zephyr's; ST's server sends P8 and P5=11). Each datagram: R1 (1460), R2,
+  R0 (one datagram an answer, as ST's ReceiveDataFrom assumes), MR, P?; the
+  sender's port from P?'s field 4 and its address from field 3 or 1,
+  whichever isn't the module's own (ST's two readers of P? disagree on
+  them, see above); `respond()` in place in a 512 byte buffer (bigger
+  datagrams dropped, `udpDropped`), then P4=port, P3=ip, S2 (if changed),
+  S3 (ST's SendDataTo; its own comment doubts the module follows P3/P4
+  without restarting the socket). An R0 ERROR or a refused P5=1 starts it
+  again after `responderRetryMs` (1000) with P5=0 first; so does a lost
+  link without a module reset (the server may live on). While a link is
+  lost but not yet noticed, P5=1 is refused once a retry. Stats:
+  `udpIn`, `udpOut`, `udpDropped`, `udpStarts`. 2.8 KB more code (11.8 KB
+  of `eswifi` linked, M4F gnu++14 -Os), 576 bytes more RAM (4072 an
+  instance). `SimIsm43362`: AS/A1/A2/AC/AT/A0 (the AP at 192.168.10.1),
+  AE, `apClientJoin()`, UDP servers with datagram queues
+  (`udpSend()`/`udpSent`), P? with the peer in field 1 and the module's
+  own address in field 3; `errors` (why each ERROR). `Ism43362_test` 572 (15 for AD/Z6 and the silent A0, 12 for the reset into the AP)
+  checks (46 AP, 50 UDP, 3 more in the fault tap), 10 deliberate breaks caught (two only after
+  checks were added for them: a hang on A2 seen by the fault tap, and a
+  leave/join that restarts the responder); `Ism43362Ref_test` 59: ST's
+  `ES_WIFI_ActivateAP`, `WaitAPStateChange` ([AP DHCP]: the MAC and address
+  as ST reads them), a UDP `StartServerSingleConn`, `ReceiveDataFrom` and
+  `SendDataTo` on the same simulator. Inventek's AT command manual
+  (DOC-UM-20035-4.3, v4.4; the owner's copy, 2026-12-08): `A0` blocks while
+  the module's own setup page runs (AP, DHCP, DNS, web server) and answers
+  "[JOIN ] SSID", "[DHCP ] ip", OK once a network is picked there, joining it
+  and shutting the AP (ctrl-q 0x11 ends it); `AD` runs a minimal "CSO" web
+  server of the module's own (on the board it answered port 80 with a 404
+  while our server listened there: our pages need another port on the AP);
+  `AE` ends either. No command to turn those web servers off is listed.
+  `Param::apStartTimeoutMs` (20 s) lets A0 wait for its page. On the board
+  (2026-12-08) the page listed networks (Join, Other, Direct Connect, WPS);
+  picking one joined it and A0 answered in C0's form: the driver is then a
+  station, reads C? (the passphrase between the [JOIN] SSID and the security
+  field) and calls `Param::provisioned` (`stats().provisioned`). A wrong
+  passphrase picked there (2026-12-09) ended A0 with ERROR after about 100 s
+  (an "[AP     ] SSID: ..." line); the driver, still wanting the access point,
+  started it again after `rejoinMs` (the next A0 answered "[WEB SVR] Server
+  started"), and the next pick joined and was stored (`testPageJoin`). Not verified: none of it on a module;
+  whether the module keeps ST's space in "AS=0, " (the simulator drops it),
+  the AP's address and subnet, A0's answer beyond ST's parse, whether R0
+  hands one datagram at a time, which P? field is the sender's, whether
+  P3/P4 redirect S3 on a UDP server, what a lost link does to a UDP server.
 - `hw/stm32/Stm32EsWifiSpiBus` (iNetTransport's `hw/stm32/{inc,src}`,
   compiled by the application): `iEsWifiBus` on a HAL SPI set to 16-bit
   words, and a `BusTransport` (privately), so itransport's
@@ -2076,7 +2147,10 @@ safeTransport isn't run against it):
 - `iWifiDevice::scan()` (`WifiNetwork`: SSID, BSSID, RSSI, channel,
   `WifiSecurity`), answered through `iNetDeviceHost::scanned()`;
   `xWifi::scan(out, max, timeoutMs)` with a request id, so a late answer
-  isn't taken by the next scan. `eswifi::Ism43362` as ST's
+  isn't taken by the next scan. `xWifi::startAccessPoint(ssid, pass, channel,
+  timeoutMs)` the same way (2026-12-08; waits for the link, a refusal answered
+  at once; `accessPoint()`; xWifi wipes its passphrase copy once the device
+  has it). `eswifi::Ism43362` as ST's
   `ES_WIFI_ListAccessPoints`: `F0=2` then `MR` a network at a time on firmware
   3.5.2.5 and later, `F0` in one answer before; each line's fields after the
   SSID from its end; hidden networks dropped; strongest first. Answer text and
@@ -2090,10 +2164,12 @@ safeTransport isn't run against it):
   printable, 64 hex, or empty for open). The passphrase is stored in the
   clear (the module needs it). `LittleFsBlob_test` (75, power cuts).
 - iDisplay `terminal/inc/iWifiSetup.h` and `xShell::setWifi()`: admin-only
-  `wifi`, `wifi scan`, `wifi join [n]`, `wifi forget`, `wifi setup` (a VT100
+  `wifi`, `wifi scan`, `wifi join [n]`, `wifi forget`, `wifi ap` (the
+  application's `iWifiSetup::startAccessPoint()`, which hands back the name
+  and password shown; the status line says "access point"), `wifi setup` (a VT100
   screen in the shell's own thread: xScreen gets only arrow keys, the screen
   needs typing; a lone Esc after 50 ms, status every 2 s, scan timeout 20 s).
-  `shell_auth_test` 139.
+  `shell_auth_test` 145.
 - The bring-up (STM32_L475_Examples' `b_l475e_iot01a_bringup`, `TERMINAL_SHELL`, on with
   LittleFS and WEB_HMI): `console.cpp` (`xShell` on USART1, interrupt-driven
   now; users from `/etc/users`, the first admin at the terminal; salts from
@@ -2274,7 +2350,11 @@ cmake -S iWeather -B build -DSENSOR_FW_BUILD_TESTS=ON \
       [-DLITTLEFS_DIR=<littlefs v2.9.3>]                          # rain and wind tests (wind uses itransport's headers)
 ```
 
-Last known results: iNetTransport 56 with MBEDTLS_DIR, LITTLEFS_DIR and
+Last known results: iNetTransport 58 with MBEDTLS_DIR, LITTLEFS_DIR,
+STM32L4_HAL_DIR, ISM43362_REF_DIR and L475_EXAMPLES_DIR, at levels 0 and 3
+(2026-12-08: the ISM43362's access point and UDP responder; Tls_test failed
+2 runs in 11 at level 0, in its DeviceCert part, also run alone: not
+chased here). iNetTransport 56 with MBEDTLS_DIR, LITTLEFS_DIR and
 STM32L4_HAL_DIR, 46 with ISM43362_REF_DIR (2026-12-08: LittleFsBlob_test new;
 Tls_test failed once run in parallel with the other socket tests, passed in
 sequence), iDisplay 29 at levels 0 and 3 (shell_auth_test now 139). iNetTransport 55 with MBEDTLS_DIR, LITTLEFS_DIR and
@@ -2837,7 +2917,8 @@ which records the commit in `SOURCE.txt`; fix bugs here, then sync.
 - ISM43362: not run on a module; the bring-up firmware and
   `Stm32EsWifiSpiBus` are written and built, not run (WAKEUP's level and
   how fast READY falls after the last word are unknown); SPI3 not shared
-  with the SPIRIT1 yet; no UDP, TLS (the module's own), AP mode, scanning, static addresses or
-  SNTP. See its section for what's unverified.
+  with the SPIRIT1 yet; no UDP sockets for the host (only the responder),
+  TLS (the module's own), static addresses or SNTP; the AP and the
+  responder not run on a module. See its section for what's unverified.
 - `iTransport/itransport/REMOVED.txt` is left over from the zip import;
   the files it names are already gone.

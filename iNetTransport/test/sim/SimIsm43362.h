@@ -327,7 +327,10 @@ public:
 	// joins it as a station, shuts the access point and answers A0 with C0's
 	// form (the board's, C3.5.2.7) or, with manualForm, Inventek's manual's
 	// "[JOIN ] SSID" and "[DHCP ] ip" lines.
-	bool pageJoin(const std::string& ssid, const std::string& pass, bool manualForm = false) {
+	// prefix: text ahead of the [JOIN] line (on the board, 2026-12-08: a
+	// phone's "[SOMA][AP DHCP] Assigned ...[EOMA]\r\n").
+	bool pageJoin(const std::string& ssid, const std::string& pass, bool manualForm = false,
+	              const std::string& prefix = std::string()) {
 		if (!_silent) return false;
 		_silent = false;
 		_ap = false;
@@ -339,7 +342,7 @@ public:
 		char b[16], line[160];
 		if (manualForm) std::snprintf(line, sizeof line, "[JOIN ] %s\r\n[DHCP ] %s", ssid.c_str(), leaseIp.format(b));
 		else std::snprintf(line, sizeof line, "[JOIN   ] %s,%s,0,0", ssid.c_str(), leaseIp.format(b));
-		answerIn(joinMs, line);
+		answerIn(joinMs, prefix + line);
 		return true;
 	}
 	bool apUp() const { return _ap; }

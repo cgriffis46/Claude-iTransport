@@ -7,6 +7,17 @@ pull request, newest first.
 
 ## Unreleased
 
+### 2026-12-09
+
+#### Added
+
+- `Ism43362_test` checks A0's answer exactly as the board gave it after its
+  setup page joined a network (2026-12-08): a phone's `[SOMA][AP DHCP]
+  Assigned ...[EOMA]` ahead of the `[JOIN   ]` line (`SimIsm43362::pageJoin()`
+  takes a prefix). The driver already read it right: the network wasn't
+  stored on the board because of the bring-up's own thread (fixed in
+  STM32_L475_Examples).
+
 ### 2026-12-08
 
 #### Added

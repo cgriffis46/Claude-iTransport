@@ -11,13 +11,13 @@ pull request, newest first.
 
 #### Added
 
-- `Ism43362_test` checks A0's answer exactly as the board gave it after its
+- `Ism43362_test` ([#104](https://github.com/cgriffis46/Claude-iTransport/pull/104)) checks A0's answer exactly as the board gave it after its
   setup page joined a network (2026-12-08): a phone's `[SOMA][AP DHCP]
   Assigned ...[EOMA]` ahead of the `[JOIN   ]` line (`SimIsm43362::pageJoin()`
   takes a prefix). The driver already read it right: the network wasn't
   stored on the board because of the bring-up's own thread (fixed in
   STM32_L475_Examples).
-- `SimIsm43362::pageJoinFails()` and a test of the board's run with a wrong
+- `SimIsm43362::pageJoinFails()` ([#104](https://github.com/cgriffis46/Claude-iTransport/pull/104)) and a test of the board's run with a wrong
   passphrase picked on A0's page (2026-12-09): A0 answers ERROR, the driver
   starts the access point and A0 again after `rejoinMs`, the next pick joins
   and is provisioned once. The driver needed no change.
@@ -26,7 +26,7 @@ pull request, newest first.
 
 #### Added
 
-- The ISM43362 takes a network picked on the module's own setup page: when
+- The ISM43362 takes a network picked on the module's own setup page ([#104](https://github.com/cgriffis46/Claude-iTransport/pull/104)): when
   `A0` answers with a "[JOIN   ]" line for an SSID other than the access
   point's (on the board, 2026-12-08, the module joined the network picked on
   its page and answered in C0's form; Inventek's manual shows "[JOIN ] SSID"
@@ -41,7 +41,7 @@ pull request, newest first.
   with the access point's own line, still the access point); 5 deliberate
   breaks caught; 46 tests. Not run on the board.
 
-- `eswifi::Param::apStartTimeoutMs` (20 s, as before): how long the
+- `eswifi::Param::apStartTimeoutMs` (20 s, as before) ([#104](https://github.com/cgriffis46/Claude-iTransport/pull/104)): how long the
   ISM43362's `AD` or `A0` may go unanswered before the module is reset.
   Inventek's AT command manual (DOC-UM-20035-4.3, v4.4, the owner's copy)
   says `A0` blocks: the module runs its own setup page (access point, DHCP,
@@ -56,14 +56,14 @@ pull request, newest first.
 
 #### Fixed
 
-- `xWifi::accessPoint()` follows the device at each LinkUp: it stayed true
+- `xWifi::accessPoint()` follows the device at each LinkUp ([#104](https://github.com/cgriffis46/Claude-iTransport/pull/104)): it stayed true
   after the ISM43362's own setup page (`A0`) joined a network, so the
   B-L475E-IOT01A bring-up said "access point up" at the station's address
   (the owner's log, 2026-12-08). `xNet_test` checks a device that comes up
   as a station when asked for its access point (the check fails without the
   fix). Not run on the board.
 
-- ISM43362 access point: started on a freshly reset module when the module
+- ISM43362 access point ([#104](https://github.com/cgriffis46/Claude-iTransport/pull/104)): started on a freshly reset module when the module
   has joined a network or run a socket since its last reset (before: `CD`,
   then the access point). On the B-L475E-IOT01A, after `CD` from a network
   where the web server and UDP echo had run, the access point came up but
@@ -73,7 +73,7 @@ pull request, newest first.
   whose ST flow has no reset there). `Ism43362_test` 572 checks; with the
   reset taken out, 6 of them fail as the board did. Not run on the board.
 
-- ISM43362 access point: started with Zephyr's `Z6=<address>` and `AD`
+- ISM43362 access point ([#104](https://github.com/cgriffis46/Claude-iTransport/pull/104)): started with Zephyr's `Z6=<address>` and `AD`
   (`Param::apStart`, default `AD`; `apAddress` 192.168.10.1) instead of
   ST's `A0`. On the B-L475E-IOT01A (firmware C3.5.2.7) `A0` brought the
   access point up, and a laptop joined it, but never answered: READY stayed
@@ -85,7 +85,7 @@ pull request, newest first.
 
 #### Added
 
-- `xWifi::startAccessPoint()` and `accessPoint()`: the device's access point
+- `xWifi::startAccessPoint()` and `accessPoint()` ([#104](https://github.com/cgriffis46/Claude-iTransport/pull/104)): the device's access point
   through the interface's thread, waiting for the link (or a refusal, at
   once); `join()`/`leave()` end it. xWifi's copy of a passphrase is wiped
   once the device has taken it. iDisplay's `iWifiSetup::startAccessPoint()`
@@ -95,7 +95,7 @@ pull request, newest first.
   them. For the B-L475E-IOT01A bring-up's access point test (in
   STM32_L475_Examples); not run on a board.
 
-- ISM43362 access point and UDP responder (for the captive portal):
+- ISM43362 access point and UDP responder ([#104](https://github.com/cgriffis46/Claude-iTransport/pull/104)) (for the captive portal):
   `iWifiDevice::startAccessPoint()`/`accessPoint()`, and in
   `eswifi::Ism43362` ST's `ES_WIFI_ActivateAP` sequence (AS, A1, A2, AC,
   AT, A0; the address from A0's "[JOIN   ]" line; no CS/CR on the AP;

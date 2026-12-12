@@ -7,6 +7,21 @@ pull request, newest first.
 
 ## Unreleased
 
+### 2026-12-12
+
+#### Added
+
+- `iMicroPython`: MicroPython v1.24.1's embed port as the PLC's interpreter.
+  User programs are precompiled with mpy-cross 1.24.1 and run by `upy::Runner`
+  in the caller's thread on a heap of their own; the `plc` module reaches the
+  tags through `idisplay::iTagSource` (`Tag`, `get`, `set`, `read`, `write`,
+  `cycle`, `sleep_ms`, `ticks_ms`, `ticks_diff`); a stop that Python can't
+  catch; passes over a budget counted and logged; every write audited.
+  MicroPython's `.mpy` loader looped for ever on a cut-short file: programs
+  load through a reader of our own that raises instead. `upy_test` (97
+  checks, ASan/UBSan and TSan clean, 9 deliberate breaks caught); not run on
+  a chip.
+
 ### 2026-12-09
 
 #### Added

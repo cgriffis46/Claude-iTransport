@@ -7,6 +7,14 @@ pull request, newest first.
 
 ## Unreleased
 
+### 2026-12-13
+
+#### Added
+
+- `HARDWARE.md`: the parts on hand that still need a driver, or a run on
+  the part (VS1053B, SCD30, AS7262, Si5351A, MCP4725, BNO085), with
+  their buses and I2C addresses.
+
 ### 2026-12-09
 
 #### Added

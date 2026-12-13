@@ -708,9 +708,11 @@ GNSS receivers on a UART (`iTransport`): `nmea/` holds what they share,
   a lone Esc waits for the next byte), `xLogLines<LINES, WIDTH>` (fed by
   `dbg::setTap`, partial lines joined, optional lock), `xLogScreen`, and
   `xShell` (help, tags, get, set, pin, lock, log: set only on editable
-  fields with xHmi's rules, PINs and audit, its own unlock/lockout; 64
-  byte RX ring from the ISR, 512 byte output ring, listings a line at a
-  time as room frees; 1976 bytes on an M4, 968 before the logins).
+  fields with xHmi's rules, PINs and audit, its own unlock/lockout; an RX
+  ring from the ISR of `XSHELL_RX_BYTES` (64; it changes the class's layout,
+  so set it the same in the library and the application), 512 byte output
+  ring, listings a line at a time as room frees; 2576 bytes on an M4 with
+  the logins, Wi-Fi and programs).
   Logins (`setAuth(xShellAuth)`, `terminal/src/xShellAuth.cpp`, iAuth via
   `IAUTH_DIR`): nothing runs before a login; roles replace PINs (viewer
   reads; operator sets no-level and operator fields; admin also engineer
@@ -724,7 +726,26 @@ GNSS receivers on a UART (`iTransport`): `nmea/` holds what they share,
   half-done dialogue; the table's generation checked at each command
   (removed: logged out; role changes taken). Changes saved at once, the
   table loaded back from the store if it refuses. Optional table lock
-  (`lock`/`unlock`), never held across a poll. `shell_auth_test` (78). `inc/xDisplayMirror.h`: one GUI
+  (`lock`/`unlock`), never held across a poll. `shell_auth_test` (190).
+  Programs (`setPrograms(iPrograms*)`, `terminal/inc/iPrograms.h`,
+  `terminal/src/xShellProg.cpp`, with logins only; iMicroPython's
+  `ProgramConsole` implements it): `prog`/`prog list`/`prog status` any
+  role, `prog run <name>`/`prog stop` operator, `prog put <name> <bytes>
+  <crc32>`/`prog rm` admin; names 1..24 of `[A-Za-z0-9_-]`; commands take up
+  to five words. An upload: base64 lines, not echoed, no prompt, each
+  answered `ok <bytes so far>`; a `.` line ends it, saved only if the length
+  and zlib CRC-32 match (else "not saved: ..."); a bad line answers "upload
+  failed" once and the rest is swallowed until `.`; Ctrl-C, 30 s without a
+  line (`kUploadIdleMs`) or the idle logout cancel it. A 64 character line
+  and its CR (65 bytes) at 115200 arrive inside one 10 ms poll and overflow
+  the 64 byte ring: `terminal/tools/prog_upload.py` (pyserial; compiles a
+  `.py` with mpy-cross; getpass or `--password-env`, the password never
+  printed; logs in and out only if the shell wasn't logged in; `--run`,
+  `--print` for pasting) sends 36 bytes (48 characters) a line and waits for
+  each `ok`; pasting needs `XSHELL_RX_BYTES` 256. `prog_upload_test`
+  (Python, pyserial, `-DMPY_CROSS` for the `.py` case) runs the tool against
+  `shell_pty_host` (xShell on a pty, programs to a folder): 1..6000 bytes
+  byte for byte, no RX bytes dropped. xShellProg 2.5 KB code (M4, -Os). `inc/xDisplayMirror.h`: one GUI
   on two displays (idle when each is idle or failed). Tests:
   `terminal_test` (a VT100 model, a UART that reads its buffer when the
   send finishes), `shell_test`, `shell_auth_test`, `cell_test`. The VT100 sequences are
@@ -1288,8 +1309,38 @@ ATWINC1500. `README.md` is the user's side.
 - Cortex-M4F, -Os, `--gc-sections`, a minimal link that runs one program:
   117 KB of flash (newlib's math and software doubles included), 17.5 KB of
   RAM with a 16 KB heap; `mp_execute_bytecode`'s frame 136 bytes.
-- Not yet: the RTOS thread wrapper, the console's `prog` commands, the
-  Feather F405 firmware; nothing run on a chip.
+- Programs load from a stream (`upy_vm_source_t`, `Runner::Source`):
+  v1.24.1's loader copies bytecode and qstrs into the GC heap
+  (persistentcode.c), so the file is read only while loading. A read error
+  is an OSError, a file cut short a ValueError. Stats (reads, writes,
+  refused, heap) are per run; `heapTotal` is 0 while one runs.
+- `iProgramStore` (`inc/`): one reader, one writer; the file being read can't
+  be committed over or removed (Busy). `storage/LittleFsProgramStore`
+  (`imicropython_lfs`, with `LITTLEFS_DIR`; LittleFsNor from `INET_DIR`):
+  `<dir>/<name>.mpy` (dir `/prog`, 64 KB at most), an upload to `.part`
+  then `lfs_rename` (a power cut keeps the old one; a stray `.part` goes at
+  the next upload). 1.6 KB code, 812 bytes RAM (M4).
+- `hw/freertos/xMpThread` (`imicropython_rtos`, CMSIS-RTOS2): an
+  `iProgramRunner` (`start`, `stop`, `status`), states Idle, Starting,
+  Running, Stopping. start()/stop() only ask (thread flags 1 start, 2 wake);
+  a stop is never lost (`stopReq_` then `requestStop()`; the source's read
+  checks `stopReq_` once the runner is running: seq_cst both sides); the
+  file closed as its last byte is read, so a new version can be uploaded
+  while it runs. `onCycle` every `idleCheckMs` (1000) while idle, for a
+  watchdog. Sleeps in ticks rounded up (32768 Hz tested). Stack 8 KB,
+  MicroPython's limit 1 KB under it. Status in relaxed atomics (TSan clean).
+  2.1 KB code, 784 bytes RAM plus stack and heap (M4).
+- `ProgramConsole` (`imicropython`): `idisplay::iPrograms` over a store and
+  a runner (the console's lines for `prog status`).
+- Tests: `upy_thread_test` (65; `test/stub/cmsis_os2.h`, std::thread; 300
+  stops at random moments, store faults and delays, 32768 Hz ticks) and
+  `upy_lfs_test` (42; LittleFS on `SimQspiChip`, a power cut at each of an
+  upload's flash operations: 22, all left the old version; a program run
+  from the store). ASan/UBSan and TSan clean (upy_test's 300/400 ms timing
+  check failed once under TSan, then passed). 12 deliberate breaks across
+  the shell, the tool, the thread, the store and the console, all caught.
+- Not yet: the Feather F405 firmware; nothing run on a chip or under a real
+  RTOS.
 
 ### iAuth
 The owner's choices (2026-12-07): a terminal login with no password in the
@@ -2409,12 +2460,15 @@ cmake -S iRadio -B build -DSENSOR_FW_HARDWARE=HOST \
 cmake -S iCan -B build -DSENSOR_FW_HARDWARE=HOST \
       -DITRANSPORT_BUILD_WIRINGPI=OFF -DSENSOR_FW_BUILD_TESTS=ON   # mcp2515_test (+ mcp2515_ref_test, bxcan_test, bxcan_defs_test with their dirs)
 cmake -S iAuth -B build -DSENSOR_FW_BUILD_TESTS=ON                 # auth_test
-cmake -S iMicroPython -B build -DSENSOR_FW_BUILD_TESTS=ON             # upy_test
+cmake -S iMicroPython -B build -DSENSOR_FW_BUILD_TESTS=ON \
+      [-DLITTLEFS_DIR=<littlefs v2.9.3>]                          # upy_test, upy_thread_test (+ upy_lfs_test)
 cmake -S iWeather -B build -DSENSOR_FW_BUILD_TESTS=ON \
       [-DLITTLEFS_DIR=<littlefs v2.9.3>]                          # rain and wind tests (wind uses itransport's headers)
 ```
 
-Last known results: iNetTransport 58 with MBEDTLS_DIR, LITTLEFS_DIR,
+Last known results: iDisplay 30 (2026-12-13: prog_upload_test new, with
+MPY_CROSS; shell_auth_test 190), iMicroPython 3 with LITTLEFS_DIR (upy_test,
+upy_thread_test, upy_lfs_test; ASan/UBSan and TSan). iNetTransport 58 with MBEDTLS_DIR, LITTLEFS_DIR,
 STM32L4_HAL_DIR, ISM43362_REF_DIR and L475_EXAMPLES_DIR, at levels 0 and 3
 (2026-12-08: the ISM43362's access point and UDP responder; Tls_test failed
 2 runs in 11 at level 0, in its DeviceCert part, also run alone: not
@@ -2758,6 +2812,8 @@ which records the commit in `SOURCE.txt`; fix bugs here, then sync.
     cgriffis46/STM32_L475_Examples, with the modules they use vendored.
 63. `iMicroPython`: MicroPython's embed port as the PLC's interpreter, user
     programs precompiled to .mpy, the tags through a `plc` module.
+64. User programs from the console: xShell's `prog` commands and upload
+    tool, `xMpThread` (the program's RTOS thread) and `LittleFsProgramStore`.
 
 ## Open items
 
@@ -2986,8 +3042,10 @@ which records the commit in `SOURCE.txt`; fix bugs here, then sync.
   with the SPIRIT1 yet; no UDP sockets for the host (only the responder),
   TLS (the module's own), static addresses or SNTP; the AP and the
   responder not run on a module. See its section for what's unverified.
-- iMicroPython: not run on a chip or in an RTOS thread yet; no `prog`
-  console commands, program store or Feather F405 firmware. No scan cycle,
+- iMicroPython: not run on a chip or under a real RTOS (only the
+  std::thread CMSIS stand-in); the upload tool run only against a pty, not a
+  board's UART; no Feather F405 firmware. STM32_Static_Lib_Src's iDisplay
+  projects need `xShellProg.cpp` at their next sync. No scan cycle,
   input/output image or per-pass watchdog yet (the owner's: later).
 - `iTransport/itransport/REMOVED.txt` is left over from the zip import;
   the files it names are already gone.

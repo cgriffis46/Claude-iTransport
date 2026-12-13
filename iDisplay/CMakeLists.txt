@@ -135,6 +135,7 @@ add_library(idisplay_terminal STATIC
     terminal/src/xShell.cpp
     terminal/src/xShellAuth.cpp
     terminal/src/xShellWifi.cpp
+    terminal/src/xShellProg.cpp
 )
 target_include_directories(idisplay_terminal PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/terminal/inc)
 target_link_libraries(idisplay_terminal PUBLIC idisplay_hmi sensor_transport iauth)
@@ -251,6 +252,15 @@ if(SENSOR_FW_BUILD_TESTS)
         idisplay_add_hmi(shell_auth_test hmi/examples/plant.json NAME plant SAMPLES)
         target_link_libraries(shell_auth_test PRIVATE idisplay_terminal)
         add_test(NAME shell_auth_test COMMAND shell_auth_test)
+        # prog_upload_test: tools/prog_upload.py to xShell on a pseudo-terminal
+        # (skipped without pyserial).
+        add_executable(shell_pty_host terminal/test/shell_pty_host.cpp)
+        idisplay_add_hmi(shell_pty_host hmi/examples/plant.json NAME plant SAMPLES)
+        target_link_libraries(shell_pty_host PRIVATE idisplay_terminal)
+        set(MPY_CROSS "" CACHE FILEPATH "mpy-cross 1.24.1, for prog_upload_test's .py case")
+        add_test(NAME prog_upload_test COMMAND Python3::Interpreter
+                 ${CMAKE_CURRENT_SOURCE_DIR}/terminal/test/test_prog_upload.py $<TARGET_FILE:shell_pty_host> ${MPY_CROSS})
+        set_tests_properties(prog_upload_test PROPERTIES TIMEOUT 300)
         add_test(NAME hmi_gen_test COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/hmi/test/test_hmi_gen.py)
         find_program(NODE_EXECUTABLE node)
         if(NODE_EXECUTABLE)

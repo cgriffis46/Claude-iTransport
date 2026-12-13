@@ -38,6 +38,15 @@ Runner* Runner::active() { return g_active.load(); }
 
 Result Runner::run(const uint8_t* mpy, size_t len, void* heap, size_t heapBytes,
                    void* stackTop, size_t stackLimit) {
+    return runWith(mpy, len, nullptr, heap, heapBytes, stackTop, stackLimit);
+}
+
+Result Runner::run(const Source& src, void* heap, size_t heapBytes, void* stackTop, size_t stackLimit) {
+    return runWith(nullptr, 0, &src, heap, heapBytes, stackTop, stackLimit);
+}
+
+Result Runner::runWith(const uint8_t* mpy, size_t len, const Source* src, void* heap, size_t heapBytes,
+                       void* stackTop, size_t stackLimit) {
     Runner* none = nullptr;
     if (!g_active.compare_exchange_strong(none, this)) return Result::Busy;
     stop_ = false;
@@ -50,6 +59,11 @@ Result Runner::run(const uint8_t* mpy, size_t len, void* heap, size_t heapBytes,
     stats_.lastPassMs = 0;
     stats_.longestPassMs = 0;
     stats_.heapUsedPeak = 0;
+    stats_.heapTotal = 0;
+    stats_.heapUsed = 0;
+    stats_.reads = 0;
+    stats_.writes = 0;
+    stats_.writesRefused = 0;
     overrunsUnlogged_ = 0;
     overrunLogged_ = false;
     sleptMs_ = 0;
@@ -58,7 +72,13 @@ Result Runner::run(const uint8_t* mpy, size_t len, void* heap, size_t heapBytes,
 
     upy_vm_print_t errors = { &Runner::errText, this };
     upy_vm_mem_t mem = {};
-    upy_vm_result_t r = upy_vm_run(heap, heapBytes, stackTop, stackLimit, mpy, len, &errors, &mem);
+    upy_vm_result_t r;
+    if (src != nullptr) {
+        upy_vm_source_t s = { src->ctx, src->read };
+        r = upy_vm_run_source(heap, heapBytes, stackTop, stackLimit, &s, &errors, &mem);
+    } else {
+        r = upy_vm_run(heap, heapBytes, stackTop, stackLimit, mpy, len, &errors, &mem);
+    }
 
     running_ = false;
     stats_.heapTotal = uint32_t(mem.total);

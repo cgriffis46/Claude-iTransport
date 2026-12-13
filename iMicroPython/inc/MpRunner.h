@@ -34,6 +34,14 @@ enum class Result : uint8_t {
 
 const char* resultName(Result r);
 
+// A program read while it loads (a file): read() fills buf with up to cap
+// bytes and returns how many, 0 at the end, negative when the store fails.
+// Called from the program's thread, only until the program starts.
+struct Source {
+    void* ctx = nullptr;
+    int (*read)(void* ctx, uint8_t* buf, size_t cap) = nullptr;
+};
+
 struct Config {
     // The program's tags: a view of its own (it is called from the program's
     // thread, not the GUI's). nullptr: plc.Tag() finds nothing.
@@ -60,10 +68,10 @@ struct Stats {
     uint32_t overruns = 0;        // this run
     uint32_t lastPassMs = 0;
     uint32_t longestPassMs = 0;   // this run
-    uint32_t reads = 0;
-    uint32_t writes = 0;
-    uint32_t writesRefused = 0;
-    uint32_t heapTotal = 0;       // at the end of the last run
+    uint32_t reads = 0;           // this run
+    uint32_t writes = 0;          // this run
+    uint32_t writesRefused = 0;   // this run
+    uint32_t heapTotal = 0;       // at the end of the run (0 while it runs)
     uint32_t heapUsed = 0;
     uint32_t heapUsedPeak = 0;    // sampled every 32 passes and at the end
     Result last = Result::Done;
@@ -79,6 +87,8 @@ public:
     // The heap is the program's alone while it runs.
     Result run(const uint8_t* mpy, size_t len, void* heap, size_t heapBytes,
                void* stackTop, size_t stackLimit);
+    // The same, the program read from a source (a store's file).
+    Result run(const Source& src, void* heap, size_t heapBytes, void* stackTop, size_t stackLimit);
 
     // Any thread: the running program stops at its next branch or plc call,
     // whatever it catches. Ignored when nothing runs.
@@ -101,6 +111,8 @@ public:
     static Runner* active();
 
 private:
+    Result runWith(const uint8_t* mpy, size_t len, const Source* src, void* heap, size_t heapBytes,
+                   void* stackTop, size_t stackLimit);
     static void errText(void* ctx, const char* s, size_t len);
     void logOverrun(uint32_t passMs, uint32_t now);
 

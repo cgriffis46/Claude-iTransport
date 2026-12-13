@@ -47,25 +47,53 @@ static void err_strn(void *env, const char *str, size_t len) {
     }
 }
 
-// The program's bytes for the loader. MicroPython's own memory reader answers
-// MP_READER_EOF (0xFFFF) past the end, whose low byte has the "more follows"
-// bit set: read_uint() then loops for ever on a cut-short file (found by
-// upy_test). This one raises instead, inside the load's handler.
+// The program's bytes for the loader, from a source a piece at a time.
+// MicroPython's own memory reader answers MP_READER_EOF (0xFFFF) past the
+// end, whose low byte has the "more follows" bit set: read_uint() then loops
+// for ever on a cut-short file (found by upy_test). This one raises instead,
+// inside the load's handler; so does a store that fails.
+typedef struct {
+    const upy_vm_source_t *source;
+    uint8_t buf[64];
+    size_t at;
+    size_t len;
+} upy_src_reader_t;
+
+static mp_uint_t src_readbyte(void *data) {
+    upy_src_reader_t *r = (upy_src_reader_t *)data;
+    if (r->at >= r->len) {
+        int n = r->source->read(r->source->ctx, r->buf, sizeof r->buf);
+        if (n < 0) {
+            mp_raise_msg(&mp_type_OSError, MP_ERROR_TEXT("can't read the program from the store"));
+        }
+        if (n == 0) {
+            mp_raise_ValueError(MP_ERROR_TEXT("the program is cut short"));
+        }
+        r->at = 0;
+        r->len = (size_t)n > sizeof r->buf ? sizeof r->buf : (size_t)n;
+    }
+    return r->buf[r->at++];
+}
+
+static void src_close(void *data) {
+    (void)data;
+}
+
+// The source for a program in memory.
 typedef struct {
     const uint8_t *at;
     const uint8_t *end;
-} upy_mem_reader_t;
+} upy_mem_t;
 
-static mp_uint_t mem_readbyte(void *data) {
-    upy_mem_reader_t *r = (upy_mem_reader_t *)data;
-    if (r->at >= r->end) {
-        mp_raise_ValueError(MP_ERROR_TEXT("the program is cut short"));
+static int mem_read(void *ctx, uint8_t *buf, size_t cap) {
+    upy_mem_t *m = (upy_mem_t *)ctx;
+    size_t n = (size_t)(m->end - m->at);
+    if (n > cap) {
+        n = cap;
     }
-    return *r->at++;
-}
-
-static void mem_close(void *data) {
-    (void)data;
+    memcpy(buf, m->at, n);
+    m->at += n;
+    return (int)n;
 }
 
 // A traceback printed outside every handler would make an exception while
@@ -92,6 +120,16 @@ upy_vm_result_t upy_vm_run(void *heap, size_t heap_bytes,
     const uint8_t *mpy, size_t len,
     const upy_vm_print_t *errors,
     upy_vm_mem_t *mem) {
+    upy_mem_t m = { mpy, mpy + len };
+    upy_vm_source_t src = { &m, mem_read };
+    return upy_vm_run_source(heap, heap_bytes, stack_top, stack_limit, &src, errors, mem);
+}
+
+upy_vm_result_t upy_vm_run_source(void *heap, size_t heap_bytes,
+    void *stack_top, size_t stack_limit,
+    const upy_vm_source_t *source,
+    const upy_vm_print_t *errors,
+    upy_vm_mem_t *mem) {
     mp_print_t err_print = { (void *)errors, err_strn };
     upy_vm_result_t result = UPY_VM_DONE;
 
@@ -109,8 +147,11 @@ upy_vm_result_t upy_vm_run(void *heap, size_t heap_bytes,
         ctx->module.globals = mp_globals_get();
         mp_compiled_module_t cm;
         cm.context = ctx;
-        upy_mem_reader_t mr = { mpy, mpy + len };
-        mp_reader_t reader = { &mr, mem_readbyte, mem_close };
+        upy_src_reader_t sr;
+        sr.source = source;
+        sr.at = 0;
+        sr.len = 0;
+        mp_reader_t reader = { &sr, src_readbyte, src_close };
         mp_raw_code_load(&reader, &cm);
         fun = mp_make_function_from_proto_fun(cm.rc, ctx, MP_OBJ_NULL);
         nlr_pop();

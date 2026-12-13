@@ -147,8 +147,13 @@ struct Rig {
     }
     std::string cmd(const char* line) {
         uart.wire.clear();
-        uart.type(line);
-        uart.type("\r");
+        // In pieces with a poll between, as a UART's bytes come: a 64
+        // character upload line wouldn't fit the 64 byte ring at once.
+        std::string all = std::string(line) + "\r";
+        for (size_t at = 0; at < all.size(); at += 32) {
+            uart.type(all.substr(at, 32).c_str());
+            if (at + 32 < all.size()) { shell.poll(now); uart.finish(); }
+        }
         run();
         return uart.wire;
     }
@@ -353,7 +358,8 @@ static void users() {
     r.cmd("logout");
 
     login(r, "root", "rootpass1");
-    check(has(r.cmd("user add bad name x"), "too many words"), "five words");
+    check(has(r.cmd("user add bad name x y"), "too many words"), "six words");
+    check(has(r.cmd("user add bad name x"), "unknown command"), "five: not a user command");
     check(has(r.cmd("user add sam boss"), "a role is viewer, operator or admin"), "a bad role");
     check(has(r.cmd("user add op viewer"), "op: already a user"), "an existing name");
     check(has(r.cmd("user add sam operator"), "new password: "), "a new user: their password asked for");
@@ -748,6 +754,258 @@ static void wifi() {
     check(r.shell.dropped() == 0, "nothing dropped from the output");
 }
 
+// --- prog --------------------------------------------------------------
+struct FakePrograms : iPrograms {
+    struct P { std::string name; std::vector<uint8_t> data; };
+    std::vector<P> stored;
+    std::string upName;
+    std::vector<uint8_t> up;
+    bool uploading = false;
+    int cancels = 0;
+    std::string running;
+    Result refuseData = Result::Ok;
+    uint32_t maxBytes = 4096;
+    bool program(uint16_t i, xProgramInfo& out) override {
+        if (i >= stored.size()) return false;
+        strncpy(out.name, stored[i].name.c_str(), xProgramInfo::kMaxName);
+        out.name[xProgramInfo::kMaxName] = 0;
+        out.bytes = (uint32_t)stored[i].data.size();
+        return true;
+    }
+    Result beginUpload(const char* name, uint32_t bytes) override {
+        if (bytes > maxBytes) return Result::NoSpace;
+        upName = name; up.clear(); uploading = true;
+        return Result::Ok;
+    }
+    Result uploadData(const uint8_t* d, size_t n) override {
+        if (!uploading) return Result::Failed;
+        if (refuseData != Result::Ok) return refuseData;
+        up.insert(up.end(), d, d + n);
+        return Result::Ok;
+    }
+    Result finishUpload() override {
+        if (!uploading) return Result::Failed;
+        uploading = false;
+        for (P& p : stored) if (p.name == upName) { p.data = up; return Result::Ok; }
+        stored.push_back(P{upName, up});
+        return Result::Ok;
+    }
+    void cancelUpload() override { uploading = false; up.clear(); ++cancels; }
+    Result remove(const char* name) override {
+        for (size_t i = 0; i < stored.size(); ++i)
+            if (stored[i].name == name) { stored.erase(stored.begin() + (long)i); return Result::Ok; }
+        return Result::NotFound;
+    }
+    Result run(const char* name) override {
+        if (!running.empty()) return Result::Running;
+        for (P& p : stored) if (p.name == name) { running = name; return Result::Ok; }
+        return Result::NotFound;
+    }
+    Result stop() override {
+        if (running.empty()) return Result::NotRunning;
+        running.clear();
+        return Result::Ok;
+    }
+    bool statusLine(uint16_t i, char* out, size_t cap) override {
+        if (i == 0) { snprintf(out, cap, "program %s", running.empty() ? "none" : running.c_str()); return true; }
+        if (i == 1) { snprintf(out, cap, "passes 42"); return true; }
+        return false;
+    }
+};
+
+// Table-driven CRC-32 and a plain base64 encoder: not the shell's own code.
+static uint32_t refCrc(const std::vector<uint8_t>& d) {
+    static uint32_t table[256];
+    if (table[1] == 0)
+        for (uint32_t i = 0; i < 256; ++i) {
+            uint32_t c = i;
+            for (int k = 0; k < 8; ++k) c = c & 1 ? 0xEDB88320u ^ (c >> 1) : c >> 1;
+            table[i] = c;
+        }
+    uint32_t c = 0xFFFFFFFFu;
+    for (uint8_t b : d) c = table[(c ^ b) & 0xFF] ^ (c >> 8);
+    return c ^ 0xFFFFFFFFu;
+}
+static std::vector<std::string> b64Lines(const std::vector<uint8_t>& d, size_t perLine = 48) {
+    static const char* a = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    std::vector<std::string> lines;
+    for (size_t at = 0; at < d.size(); at += perLine) {
+        std::string l;
+        const size_t end = std::min(d.size(), at + perLine);
+        for (size_t i = at; i < end; i += 3) {
+            uint32_t w = (uint32_t)d[i] << 16;
+            if (i + 1 < end) w |= (uint32_t)d[i + 1] << 8;
+            if (i + 2 < end) w |= d[i + 2];
+            l += a[w >> 18 & 63];
+            l += a[w >> 12 & 63];
+            l += i + 1 < end ? a[w >> 6 & 63] : '=';
+            l += i + 2 < end ? a[w & 63] : '=';
+        }
+        lines.push_back(l);
+    }
+    return lines;
+}
+static std::vector<uint8_t> someBytes(size_t n, uint32_t seed) {
+    std::vector<uint8_t> v(n);
+    for (size_t i = 0; i < n; ++i) { seed = seed * 1664525u + 1013904223u; v[i] = (uint8_t)(seed >> 24); }
+    return v;
+}
+static std::string putCmd(const char* name, const std::vector<uint8_t>& d, uint32_t crc) {
+    char c[80];
+    snprintf(c, sizeof c, "prog put %s %zu %08x", name, d.size(), crc);
+    return c;
+}
+// The whole upload; the output of every line.
+static std::string upload(Rig& r, const char* name, const std::vector<uint8_t>& d, int crcDelta = 0,
+                          size_t perLine = 48) {
+    std::string all = r.cmd(putCmd(name, d, refCrc(d) + (uint32_t)crcDelta).c_str());
+    for (const std::string& l : b64Lines(d, perLine)) all += r.cmd(l.c_str());
+    all += r.cmd(".");
+    return all;
+}
+
+static void programs() {
+    std::printf("prog\n");
+    auth::UserTable t;
+    MemStore st;
+    threeUsers(t, st);
+    Rig r(t, st, auth::iUserStore::Load::Ok);
+    FakePrograms p;
+    login(r, "root", "rootpass1");
+    check(has(r.cmd("prog"), "unknown command") && r.cmd("help").find("prog") == std::string::npos,
+          "no setPrograms(): no prog commands, none in help");
+    r.shell.setPrograms(&p);
+    std::string out = r.cmd("help");
+    check(has(out, "prog put <name>") && has(out, "prog status"), "with setPrograms(): in help");
+    check(has(r.cmd("prog"), "no programs\r\nroot> "), "prog: none stored");
+
+    // A good upload: 1000 bytes, 21 lines (the last padded).
+    std::vector<uint8_t> d = someBytes(1000, 7);
+    out = r.cmd(putCmd("pump", d, refCrc(d)).c_str());
+    check(has(out, "send the base64 lines") && r.shell.uploading() && p.uploading, "prog put: asks for the lines");
+    const std::vector<std::string> lines = b64Lines(d);
+    out = r.cmd(lines[0].c_str());
+    check(out == "ok 48\r\n", "a line: not echoed, answered with the bytes so far, no prompt");
+    for (size_t i = 1; i < lines.size(); ++i) out = r.cmd(lines[i].c_str());
+    check(out == "ok 1000\r\n", "the last: all 1000");
+    out = r.cmd(".");
+    check(has(out, "saved pump, 1000 bytes\r\nroot> ") && !r.shell.uploading(), "'.': checked and saved");
+    check(p.stored.size() == 1 && p.stored[0].data == d, "the store has the same bytes");
+    check(has(r.cmd("prog"), "pump") && has(r.cmd("prog list"), "1000 bytes"), "listed");
+
+    // Line lengths from 4 to 64 characters, 1 to 5000 bytes, all saved.
+    bool allSaved = true;
+    for (size_t n : {1u, 2u, 3u, 47u, 48u, 49u, 4999u}) {
+        for (size_t per : {3u, 45u, 48u}) {
+            std::vector<uint8_t> v = someBytes(n, (uint32_t)(n * per));
+            p.maxBytes = 8000;
+            const std::string o = upload(r, "x", v, 0, per);
+            if (o.find("saved x") == std::string::npos || p.stored.back().data != v) { allSaved = false; std::printf("%zu/%zu: %s\n", n, per, o.c_str()); }
+        }
+    }
+    check(allSaved, "1..4999 bytes in lines of 4, 60 and 64 characters: all saved whole");
+    p.remove("x");
+
+    // Refusals before anything is sent.
+    check(has(r.cmd("prog put bad.name 10 00000000"), "a name is 1 to 24"), "a bad name");
+    check(has(r.cmd("prog put pump 0 00000000"), "a whole number over 0"), "no bytes");
+    check(has(r.cmd("prog put pump 10 0000"), "8 hex digits"), "a short CRC");
+    check(has(r.cmd("prog put pump 10 0000000g"), "8 hex digits"), "a CRC that isn't hex");
+    p.maxBytes = 100;
+    check(has(r.cmd("prog put pump 101 00000000"), "prog put: no room") && !r.shell.uploading(), "the store says too big");
+    p.maxBytes = 4096;
+
+    // Failures: nothing saved, the old program kept.
+    const std::vector<uint8_t> old = p.stored[0].data;
+    std::vector<uint8_t> e = someBytes(200, 99);
+    out = upload(r, "pump", e, 1);
+    check(has(out, "not saved: the CRC-32 differs") && p.stored[0].data == old && !p.uploading, "a wrong CRC: not saved, the old one kept");
+    out = r.cmd(putCmd("pump", e, refCrc(e)).c_str());
+    std::vector<std::string> el = b64Lines(e);
+    r.cmd(el[0].c_str());
+    out = r.cmd(".");
+    check(has(out, "not saved: 48 bytes of 200") && p.stored[0].data == old, "too few bytes: not saved");
+    // More than said.
+    std::vector<uint8_t> e2(e.begin(), e.begin() + 40);
+    r.cmd(putCmd("pump", e2, refCrc(e2)).c_str());
+    out = r.cmd(el[0].c_str());
+    check(has(out, "upload failed: more bytes than said"), "more bytes than said: failed at once");
+    check(has(r.cmd("prog rm pump"), "") && p.stored.size() == 1 && has(r.cmd("."), "not saved"),
+          "a command after a failure is swallowed too, until '.'");
+    // Junk: failed once, the rest swallowed (not run as commands) until '.'.
+    r.cmd(putCmd("pump", e, refCrc(e)).c_str());
+    out = r.cmd("logout");
+    check(has(out, "upload failed: a line that isn't base64") && p.cancels > 0, "a line that isn't base64: failed, the store's upload cancelled");
+    out = r.cmd(el[1].c_str()) + r.cmd("prog rm pump");
+    check(out.empty() && r.shell.user() != nullptr && p.stored.size() == 1, "the rest swallowed, quietly: nothing runs");
+    check(has(r.cmd("."), "not saved\r\nroot> ") && p.stored[0].data == old, "'.': not saved, back to the prompt");
+    // Bad shapes.
+    r.cmd(putCmd("pump", e, refCrc(e)).c_str());
+    check(has(r.cmd("QUJD="), "isn't base64"), "a length not a multiple of 4");
+    r.cmd(".");
+    r.cmd(putCmd("pump", e, refCrc(e)).c_str());
+    check(has(r.cmd("QQ==QUJD"), "isn't base64"), "padding inside");
+    r.cmd(".");
+    r.cmd(putCmd("pump", e, refCrc(e)).c_str());
+    r.cmd("QQ==");
+    check(has(r.cmd("QUJD"), "data after the padded line"), "data after a padded line");
+    r.cmd(".");
+    r.cmd(putCmd("pump", e, refCrc(e)).c_str());
+    check(has(r.cmd(std::string(68, 'A').c_str()), "over 64 characters"), "a line cut at 64 characters: failed, not taken short");
+    r.cmd(".");
+    p.refuseData = iPrograms::Result::NoSpace;
+    r.cmd(putCmd("pump", e, refCrc(e)).c_str());
+    check(has(r.cmd(el[0].c_str()), "upload failed: no room"), "the store refuses a piece: failed");
+    r.cmd(".");
+    p.refuseData = iPrograms::Result::Ok;
+    // Ctrl-C.
+    r.cmd(putCmd("pump", e, refCrc(e)).c_str());
+    r.cmd(el[0].c_str());
+    const int cancels = p.cancels;
+    r.uart.wire.clear();
+    r.uart.type("\x03");
+    r.run();
+    check(has(r.uart.wire, "upload cancelled: nothing saved") && has(r.uart.wire, "root> ") && p.cancels == cancels + 1 &&
+          !r.shell.uploading(), "Ctrl-C: cancelled, back to the prompt");
+    // No line for 30 s.
+    r.cmd(putCmd("pump", e, refCrc(e)).c_str());
+    r.uart.wire.clear();
+    r.now += xShell::kUploadIdleMs - 1;
+    r.run();
+    check(r.uart.wire.empty() && r.shell.uploading(), "29.999 s: still waiting");
+    r.now += 1;
+    r.run();
+    check(has(r.uart.wire, "upload failed: no line for 30 s"), "30 s: failed");
+    check(has(r.cmd("."), "not saved"), "and '.' ends it");
+    check(p.stored[0].data == old && p.stored.size() == 1, "after all that: the old program, alone");
+    // An upload left by an idle logout.
+    r.cmd(putCmd("pump", e, refCrc(e)).c_str());
+    r.now += 10u * 60u * 1000u;
+    r.uart.wire.clear();
+    r.run();
+    check(!r.shell.uploading() && r.shell.user() == nullptr && has(r.uart.wire, "logged out (idle)"), "idle logout ends an upload");
+
+    // Roles.
+    login(r, "view", "viewpass1");
+    check(has(r.cmd("prog"), "pump") && has(r.cmd("prog status"), "program none\r\npasses 42\r\n"), "viewer: list and status");
+    check(has(r.cmd("prog run pump"), "needs operator") && has(r.cmd("prog stop"), "needs operator") &&
+          has(r.cmd("prog put a 1 00000000"), "needs admin") && has(r.cmd("prog rm pump"), "needs admin") && p.running.empty(),
+          "viewer: no run, stop, put or rm");
+    r.cmd("logout");
+    login(r, "op", "oppass123");
+    check(has(r.cmd("prog run pump"), "starting pump") && p.running == "pump", "operator: run");
+    check(has(r.cmd("prog run pump"), "a program runs"), "one at a time");
+    check(has(r.cmd("prog status"), "program pump"), "status");
+    check(has(r.cmd("prog stop"), "stopping") && has(r.cmd("prog stop"), "nothing runs"), "operator: stop");
+    check(has(r.cmd("prog run nope"), "no such program"), "run: not stored");
+    check(has(r.cmd("prog put a 1 00000000"), "needs admin") && has(r.cmd("prog rm pump"), "needs admin"), "operator: no put or rm");
+    r.cmd("logout");
+    login(r, "root", "rootpass1");
+    check(has(r.cmd("prog rm pump"), "removed pump") && p.stored.empty() && has(r.cmd("prog rm pump"), "no such program"), "admin: rm");
+    check(has(r.cmd("prog frob"), "prog: list, status"), "an unknown prog command: the list of them");
+    check(r.lk.depth == 0 && r.lk.nested == 0, "the table's lock: never nested, given back");
+}
+
 int main() {
     setup();
     logins();
@@ -756,6 +1014,7 @@ int main() {
     idle();
     broken();
     wifi();
+    programs();
     std::printf("\n%d failure(s)\n", g_failures);
     return g_failures ? 1 : 0;
 }

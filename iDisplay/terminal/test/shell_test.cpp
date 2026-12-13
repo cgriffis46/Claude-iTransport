@@ -134,7 +134,7 @@ static void commands() {
     r.tags.set("extra", 0.125);
     check(has(r.cmd("get extra"), "extra = 0.125\r\n"), "get: a tag the HMI doesn't show");
     check(has(r.cmd("frob"), "unknown command (help)"), "unknown command");
-    check(has(r.cmd("get a b"), "unknown command") && has(r.cmd("set a b c d"), "too many words"), "wrong number of words");
+    check(has(r.cmd("get a b"), "unknown command") && has(r.cmd("set a b c d e"), "too many words"), "wrong number of words (six)");
     check(r.cmd("") == "\r\n> " && r.cmd("   ") == "   \r\n> ", "an empty line: a prompt");
 }
 

@@ -7,6 +7,37 @@ pull request, newest first.
 
 ## Unreleased
 
+### 2026-12-13
+
+#### Added
+
+- iDisplay `xShell`: user programs at the serial console (`setPrograms()`,
+  `iPrograms`): `prog list`, `prog status`, `prog run <name>`, `prog stop`,
+  `prog put <name> <bytes> <crc32>` (base64 lines, each acknowledged, saved
+  only if the length and CRC-32 match; Ctrl-C or 30 s idle cancels) and
+  `prog rm`, by role (viewer, operator, admin). `XSHELL_RX_BYTES` sets the
+  receive ring (64 by default). `terminal/tools/prog_upload.py` compiles,
+  uploads and runs a program over a serial port; the password is asked for
+  and never stored or printed. `shell_auth_test` 190 checks;
+  `prog_upload_test` runs the tool against the shell on a pty.
+- iMicroPython: `xMpThread` (the program's CMSIS-RTOS2 thread: start and
+  stop from any thread, a stop never lost, the program's file closed once
+  loaded so it can be replaced while running, an idle check-in for a
+  watchdog), `iProgramStore` and `LittleFsProgramStore` (uploads committed
+  by rename: a power cut keeps the old program), `ProgramConsole` (the
+  `prog` commands' side). Programs load from a stream. `upy_thread_test`
+  (65) and `upy_lfs_test` (42), ASan/UBSan and TSan clean; 12 deliberate
+  breaks caught. Not run on a chip or a real RTOS.
+
+#### Fixed
+
+- `upy::Runner`'s stats (reads, writes, refused, heap) carried over from the
+  previous run; they are per run now.
+
+#### Changed
+
+- `xShell` commands take up to five words (was four).
+
 ### 2026-12-12
 
 #### Added

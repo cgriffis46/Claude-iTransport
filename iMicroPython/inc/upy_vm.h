@@ -26,6 +26,15 @@ typedef struct {
     size_t max_free_block;  // the largest single allocation possible
 } upy_vm_mem_t;
 
+// Where a program's bytes come from: read() fills buf with up to cap bytes
+// and returns how many (0 at the end, negative when the store fails). The
+// loader copies everything it keeps into the VM's heap, so the source is
+// only read while the program loads.
+typedef struct {
+    void *ctx;
+    int (*read)(void *ctx, uint8_t *buf, size_t cap);
+} upy_vm_source_t;
+
 // Runs one program on a heap of its own, in the calling thread, and returns
 // when it ends. stack_top: an address near the top of this thread's stack;
 // stack_limit: how much of the stack the VM may use below it before it
@@ -35,6 +44,13 @@ typedef struct {
 upy_vm_result_t upy_vm_run(void *heap, size_t heap_bytes,
     void *stack_top, size_t stack_limit,
     const uint8_t *mpy, size_t len,
+    const upy_vm_print_t *errors,
+    upy_vm_mem_t *mem);
+
+// The same, the program read from a source (a file) while it loads.
+upy_vm_result_t upy_vm_run_source(void *heap, size_t heap_bytes,
+    void *stack_top, size_t stack_limit,
+    const upy_vm_source_t *source,
     const upy_vm_print_t *errors,
     upy_vm_mem_t *mem);
 

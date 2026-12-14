@@ -2109,6 +2109,15 @@ The owner's plan's next step (2026-12-07), in STM32_L475_Examples' `b_l475e_iot0
   refusing programs, and every tag the JSON reads found in bringup.cpp's table.
   Built with `--gc-sections` (xHmi.cpp is there for `formatNumber()` only).
   10 deliberate breaks caught. Not run on the board.
+- `iNetTransport/tools/web_load.py` (stdlib Python; 2026-12-14): N clients
+  asking `/api/tags` as the page's Live mode does (every `--interval`, +-20 %,
+  a connection a request, 4 s timeout; page reloads, `--burst` connections at
+  once), a report line every `--report` s with the board's `web.*`,
+  `sys.heap_min` and `wifi.lost`, DOWN after `--down-after` s without an
+  answer and BACK; `--csv` logs every request. Written for the board's web
+  freeze of 2026-12-09 (a P? reset at 20.4 h, the server not back after it,
+  ping still answered by the module). `web_load_selftest` (ctest) runs it on
+  a local stand-in that freezes. Not yet run against the board.
 
 ### iNetTransport: the data log, sensors and time (B-L475E-IOT01A)
 The owner's plan's next step (2026-12-07; their choices: the HTS221 and

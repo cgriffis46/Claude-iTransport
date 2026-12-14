@@ -279,6 +279,12 @@ if(SENSOR_FW_BUILD_TESTS)
     set(L475_EXAMPLES_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../STM32_L475_Examples" CACHE PATH
         "A cgriffis46/STM32_L475_Examples checkout, for BringupWeb_test")
     find_package(Python3 COMPONENTS Interpreter)
+    # tools/web_load.py (several web clients against a board) on a local stand-in.
+    if(Python3_Interpreter_FOUND)
+        add_test(NAME web_load_selftest
+                 COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/tools/web_load.py --self-test)
+        set_tests_properties(web_load_selftest PROPERTIES TIMEOUT 120)
+    endif()
     if(UNIX AND NOT INET_SOCKETS_LWIP AND TARGET inet_littlefs AND Python3_Interpreter_FOUND
        AND EXISTS "${L475_EXAMPLES_DIR}/b_l475e_iot01a_bringup/Core/Src/web.cpp")
         set(L475_DIR ${L475_EXAMPLES_DIR}/b_l475e_iot01a_bringup)

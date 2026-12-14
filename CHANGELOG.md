@@ -7,6 +7,19 @@ pull request, newest first.
 
 ## Unreleased
 
+### 2026-12-14
+
+#### Added
+
+- iNetTransport `tools/web_load.py`: several web clients at once against a
+  board's HMI server, as the page's Live mode asks (all the tags each
+  second, one connection a request, 4 s timeout, page reloads, optional
+  bursts of connections), with a report line every 10 s (answers, failures
+  by kind, latency, the board's own web and heap figures) and DOWN/BACK
+  when the board stops answering and comes back. For the B-L475E-IOT01A's
+  freeze after about 20 hours with a phone and a PC on the page.
+  `web_load_selftest` runs it against a local stand-in that freezes.
+
 ### 2026-12-13
 
 #### Added

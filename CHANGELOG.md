@@ -9,7 +9,27 @@ pull request, newest first.
 
 ### 2026-12-14
 
+#### Added
+
+- itransport `hw/linux/rtos` (`linux_rtos`): FreeRTOS's API and CMSIS-RTOS2
+  on pthreads, so the MCU classes and drivers run unchanged on a Raspberry
+  Pi or any Linux machine (the first step of the Pi as the central SCADA).
+  A thread per task on every core, a lock per object, 1 ms ticks wrapping at
+  32 bits, FreeRTOS V10.5.1's rules for stream and message buffers and event
+  groups, mutex holders checked, threads gated until the kernel's start,
+  `osKernelStart()` returning on SIGTERM, a bounded heap that zeroes what's
+  freed, and stack high-water marks from `mincore()`. `linux_rtos_test` (276
+  checks, also under ThreadSanitizer); iNetTransport's `xNet_test`,
+  `xMqtt_test`, `xHttpClient_test` and `SocketNetDevice_test` built again on
+  it (`*_linux`), clean under TSan; all of them also cross-compiled for
+  aarch64 and run under qemu. Not run on a Pi. `README.md` beside it says
+  what differs from an MCU (priorities ignored, critical sections, ending
+  another thread).
+
 #### Fixed
+
+- iNetTransport test `SimDnsServer::silent` is atomic: the test thread set
+  it while the simulated W5500's thread read it (ThreadSanitizer).
 
 - iNetTransport `eswifi::Ism43362`: the web server never came back after a
   rejoin without a module reset. On the B-L475E-IOT01A (up 27.7 h) a CS

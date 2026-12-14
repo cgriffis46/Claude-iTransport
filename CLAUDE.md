@@ -161,6 +161,31 @@ arduino, linux, rp2040, zephyr and esp32. Sources use flat `#include "Foo.h"`; e
   behind stand-in Zephyr headers (`test/zephyr/sim/`). No Zephyr I2C,
   UART or `ISensorTransport` SPI yet.
 
+- `hw/linux/rtos/` (`linux_rtos`, Linux only; the owner's plan,
+  2026-12-14: a Raspberry Pi as the central SCADA pulling data off many MCU
+  nodes, with the MCUs' code): FreeRTOS's API (tasks, notifications, queues,
+  semaphores, mutexes, stream and message buffers, event groups, heap,
+  critical sections) and CMSIS-RTOS2 (ARM's `cmsis_os2.h` V2.1.3, as
+  `hw/esp32`'s shim covers it) on pthreads, a thread per task on every core,
+  a mutex and condition variable per object. FreeRTOS V10.5.1's rules
+  (stream buffer trigger levels and partial sends, a reset refused while a
+  task waits, 4 bytes a message, event bits cleared after every satisfied
+  waiter wakes, a mutex given only by its holder); 1 ms ticks of
+  CLOCK_MONOTONIC wrapping at 32 bits; threads made after
+  `osKernelInitialize()` wait for the start; `osKernelStart()` returns after
+  `linuxrtos_request_stop()` (SIGTERM). Differences (`README.md`):
+  priorities ignored, "FromISR" calls are the non-blocking ones, a critical
+  section is one process-wide recursive mutex, ending another thread takes
+  effect at its next blocking call (pthread_exit, unwinding), stacks
+  max(64 KiB, 4x asked) and at least PTHREAD_STACK_MIN (128 KiB on aarch64),
+  high-water marks in whole pages by `mincore()` (each thread drops the
+  reused pages below it at start), a bounded heap (64 MiB unless
+  `linuxrtos_set_heap_size()`) zeroing what's freed. `linux_rtos_test` (276;
+  12 breaks tried, 11 caught, 1 didn't build) and `linux_rtos_tsan_test`;
+  iNetTransport's `*_linux` tests (xNet, xMqtt, xHttpClient,
+  SocketNetDevice on this layer instead of `test/stub`), TSan clean.
+  Cross-built with Ubuntu's `g++-aarch64-linux-gnu` and run under
+  `qemu-aarch64 -L /usr/aarch64-linux-gnu`: all pass. Not run on a Pi.
 - `hw/esp32/` (ESP-IDF, checked against v5.3.2): `EspIdfUartTransport`,
   an `iTransport` on ESP-IDF's UART driver for any ESP32 (C6, S3, C3...).
   Installed without a TX ring buffer (`uart_write_bytes()` with one can
@@ -2483,7 +2508,10 @@ cmake -S iWeather -B build -DSENSOR_FW_BUILD_TESTS=ON \
       [-DLITTLEFS_DIR=<littlefs v2.9.3>]                          # rain and wind tests (wind uses itransport's headers)
 ```
 
-Last known results: iDisplay 30 (2026-12-13: prog_upload_test new, with
+Last known results: iTransport 18 and iNetTransport 52 (2026-12-14:
+linux_rtos_test and linux_rtos_tsan_test new, and iNetTransport's four
+`*_linux` tests; no optional dirs; the `*_linux` tests and linux_rtos_test
+also for aarch64 under qemu). Last known results: iDisplay 30 (2026-12-13: prog_upload_test new, with
 MPY_CROSS; shell_auth_test 190), iMicroPython 3 with LITTLEFS_DIR (upy_test,
 upy_thread_test, upy_lfs_test; ASan/UBSan and TSan). iNetTransport 58 with MBEDTLS_DIR, LITTLEFS_DIR,
 STM32L4_HAL_DIR, ISM43362_REF_DIR and L475_EXAMPLES_DIR, at levels 0 and 3

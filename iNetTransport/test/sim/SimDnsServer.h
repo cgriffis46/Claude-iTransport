@@ -16,7 +16,7 @@ public:
     IpAddress server{192, 168, 1, 53};
     std::map<std::string, IpAddress> a;           // lower-case name -> address
     std::map<std::string, std::string> cname;     // lower-case name -> target
-    bool    silent = false;     // answer nothing
+    std::atomic<bool> silent{false};   // answer nothing (set by the test thread)
     uint8_t rcode = 0;          // force this RCODE (2 SERVFAIL, ...)
 
     std::atomic<int> queries{0};

@@ -348,6 +348,54 @@ if(ITRANSPORT_BUILD_WIRINGPI)
     target_link_libraries(WiringPiTransportLibrary PUBLIC sensor_transport)
 endif()
 
+# --- linux_rtos ----------------------------------------------------------
+# FreeRTOS's API and CMSIS-RTOS2 on pthreads (hw/linux/rtos), so the
+# hw/freertos classes and the x* drivers run on a Raspberry Pi or any Linux
+# machine. Linux only (pthread_getattr_np, mincore, sem_post from a signal
+# handler). Its include folder holds FreeRTOS.h, task.h... and ARM's
+# cmsis_os2.h: link it instead of putting a FreeRTOS kernel's on the path.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    option(ITRANSPORT_BUILD_LINUX_RTOS "Build linux_rtos (FreeRTOS and CMSIS-RTOS2 APIs on pthreads)" ON)
+else()
+    set(ITRANSPORT_BUILD_LINUX_RTOS OFF)
+endif()
+if(ITRANSPORT_BUILD_LINUX_RTOS)
+    find_package(Threads REQUIRED)
+    set(LINUX_RTOS_SOURCES
+        ${CMAKE_CURRENT_SOURCE_DIR}/hw/linux/rtos/src/LinuxRtos.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/hw/linux/rtos/src/LinuxCmsisOs2.cpp)
+    add_library(linux_rtos STATIC ${LINUX_RTOS_SOURCES})
+    target_include_directories(linux_rtos PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/hw/linux/rtos/inc)
+    target_compile_features(linux_rtos PUBLIC cxx_std_14)
+    target_link_libraries(linux_rtos PUBLIC Threads::Threads)
+    set_target_properties(linux_rtos PROPERTIES ARCHIVE_OUTPUT_DIRECTORY ${ITRANSPORT_LIB_DIR})
+
+    if(SENSOR_FW_BUILD_TESTS)
+        add_executable(linux_rtos_test hw/linux/rtos/test/linux_rtos_test.cpp)
+        target_link_libraries(linux_rtos_test PRIVATE linux_rtos)
+        add_test(NAME linux_rtos_test COMMAND linux_rtos_test)
+        set_tests_properties(linux_rtos_test PROPERTIES TIMEOUT 60)
+
+        # The same under ThreadSanitizer, with the layer's sources compiled
+        # into it (an instrumented copy), when the compiler has TSan.
+        include(CheckCXXSourceCompiles)
+        set(CMAKE_REQUIRED_FLAGS -fsanitize=thread)
+        set(CMAKE_REQUIRED_LINK_OPTIONS -fsanitize=thread)
+        check_cxx_source_compiles("int main() { return 0; }" ITRANSPORT_HAVE_TSAN)
+        unset(CMAKE_REQUIRED_FLAGS)
+        unset(CMAKE_REQUIRED_LINK_OPTIONS)
+        if(ITRANSPORT_HAVE_TSAN)
+            add_executable(linux_rtos_tsan_test hw/linux/rtos/test/linux_rtos_test.cpp ${LINUX_RTOS_SOURCES})
+            target_include_directories(linux_rtos_tsan_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/hw/linux/rtos/inc)
+            target_compile_options(linux_rtos_tsan_test PRIVATE -fsanitize=thread -O1 -g)
+            target_link_options(linux_rtos_tsan_test PRIVATE -fsanitize=thread)
+            target_link_libraries(linux_rtos_tsan_test PRIVATE Threads::Threads)
+            add_test(NAME linux_rtos_tsan_test COMMAND linux_rtos_tsan_test)
+            set_tests_properties(linux_rtos_tsan_test PROPERTIES TIMEOUT 120)
+        endif()
+    endif()
+endif()
+
 # --- Host tests ----------------------------------------------------------
 # Each test fakes only the hardware calls (stub/ for CMSIS-RTOS2,
 # stub_hal/ for the STM32 HAL UART), so they build and run on a PC

@@ -220,6 +220,33 @@ if(SENSOR_FW_BUILD_TESTS)
         add_test(NAME SocketUdpServer_test COMMAND SocketUdpServer_test)
     endif()
 
+    # The same tests again on itransport's Linux RTOS layer (hw/linux/rtos:
+    # FreeRTOS's and CMSIS-RTOS2's calls on pthreads, as a Raspberry Pi runs
+    # them) instead of test/stub: the xNet classes as the Pi's own build
+    # would compile them. Tests that use test/stub's simrtos hooks
+    # (xHttp_test, the bring-up tests) stay on the stub.
+    if(TARGET linux_rtos)
+        foreach(t xNet_test xMqtt_test xHttpClient_test)
+            add_executable(${t}_linux test/${t}.cpp ${XNET_SOURCES})
+            target_include_directories(${t}_linux PRIVATE
+                ${CMAKE_CURRENT_SOURCE_DIR}/test/sim
+                ${CMAKE_CURRENT_SOURCE_DIR}/hw/freertos/inc
+            )
+            target_link_libraries(${t}_linux PRIVATE linux_rtos w5500_driver espat_driver winc1500_driver
+                inet_mqtt inet_http)
+            add_test(NAME ${t}_linux COMMAND ${t}_linux)
+        endforeach()
+        if(UNIX AND NOT INET_SOCKETS_LWIP)
+            add_executable(SocketNetDevice_test_linux sockets/test/SocketNetDevice_test.cpp ${XNET_SOURCES})
+            target_include_directories(SocketNetDevice_test_linux PRIVATE
+                ${CMAKE_CURRENT_SOURCE_DIR}/test/sim
+                ${CMAKE_CURRENT_SOURCE_DIR}/hw/freertos/inc
+            )
+            target_link_libraries(SocketNetDevice_test_linux PRIVATE linux_rtos inet_sockets inet_mqtt inet_http)
+            add_test(NAME SocketNetDevice_test_linux COMMAND SocketNetDevice_test_linux)
+        endif()
+    endif()
+
     # HTTPS with logins, over the host's sockets, checked with curl and openssl.
     if(UNIX AND NOT INET_SOCKETS_LWIP AND TARGET inet_tls)
         add_executable(Tls_test tls/test/Tls_test.cpp ${XNET_SOURCES})

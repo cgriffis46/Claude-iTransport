@@ -178,6 +178,8 @@ Stats Ism43362::stats() const {
 	s.staleResets = _stStaleResets.load(std::memory_order_relaxed);
 	s.peerPolls = _stPeerPolls.load(std::memory_order_relaxed);
 	s.peerOnAccept = _stPeerOnAccept.load(std::memory_order_relaxed);
+	s.acceptsInMr = _stAcceptsInMr.load(std::memory_order_relaxed);
+	s.acceptsAhead = _stAcceptsAhead.load(std::memory_order_relaxed);
 	s.apAssigned = _stApAssigned.load(std::memory_order_relaxed);
 	s.udpIn = _stUdpIn.load(std::memory_order_relaxed);
 	s.udpOut = _stUdpOut.load(std::memory_order_relaxed);
@@ -626,6 +628,10 @@ uint32_t Ism43362::runCommand(uint32_t nowMs) {
 			a.bodyLen = secret ? 0 : _bodyLen;
 			a.result = r == Res::Ok ? 0 : r == Res::Error ? 1 : 2;
 			a.scan = _op == Op::ScanAll || _op == Op::ScanFirst || _op == Op::ScanNext;
+			if (!secret && _msg != nullptr) {
+				a.msg = _msg;
+				a.msgLen = _msgLen;
+			}
 			_p.answerTap(_p.answerCtx, a);
 		}
 		_state = State::Idle;
@@ -767,7 +773,7 @@ void Ism43362::finish(Res r, uint32_t nowMs) {
 	Sock* k = si >= 0 ? &_s[si] : nullptr;
 	const bool sameReq = k && k->gen == _opGen;
 	if (_msg != nullptr) {
-		markAccepted(_msg, _msgLen, nowMs);
+		_stAcceptsAhead.fetch_add(markAccepted(_msg, _msgLen, nowMs), std::memory_order_relaxed);
 		_stApAssigned += countApDhcp(_msg, _msgLen);
 	}
 	if (_p.responder && si == static_cast<int8_t>(kUdpSock)) {   // the responder's socket: never the host's
@@ -964,7 +970,7 @@ void Ism43362::finish(Res r, uint32_t nowMs) {
 		_msgSeen = true;
 		_msgFresh = true;   // answered (ERROR too): the P? may follow
 		if (r == Res::Ok) {
-			markAccepted(_body, _bodyLen, nowMs);
+			_stAcceptsInMr.fetch_add(markAccepted(_body, _bodyLen, nowMs), std::memory_order_relaxed);
 			_stApAssigned += countApDhcp(_body, _bodyLen);
 		}
 		break;
@@ -1204,12 +1210,15 @@ void Ism43362::loseLink(bool lost) {
 // "[TCP SVR] Accepted ip:port" (MR's answer, or ahead of P?'s fields): the
 // port is the listening one (the board's said ":80" for browsers). Those
 // sockets look with P? at once; with no port read, every listening one.
-void Ism43362::markAccepted(const char* text, size_t n, uint32_t nowMs) {
+// Returns how many it found.
+uint32_t Ism43362::markAccepted(const char* text, size_t n, uint32_t nowMs) {
 	const char* p = text;
 	const char* end = text + n;
+	uint32_t found = 0;
 	while (p < end) {
 		const char* a = static_cast<const char*>(findBytes(p, static_cast<size_t>(end - p), "Accepted"));
-		if (a == nullptr) return;
+		if (a == nullptr) break;
+		++found;
 		p = a + 8;
 		uint32_t port = 0;
 		bool digits = false;
@@ -1233,6 +1242,7 @@ void Ism43362::markAccepted(const char* text, size_t n, uint32_t nowMs) {
 			k.nextPeer = nowMs;
 		}
 	}
+	return found;
 }
 
 bool Ism43362::anyListening() const {

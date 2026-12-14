@@ -1808,7 +1808,11 @@ then a bring-up firmware (written, not run on the board yet: below).
   test's minute of browsers (31 against 170), accepts within ~250 ms
   (`stats().peerPolls`, `peerOnAccept`). That P? itself is the risk is an
   inference from those logs; the module's rate isn't known
-  (`SimIsm43362::peerFreezeEvery` hangs every Nth, made up).
+  (`SimIsm43362::peerFreezeEvery` hangs every Nth, made up). On the board
+  (2026-12-14) no P? followed an "Accepted" (0 of 111): accepts all waited
+  for the backstop, so the bring-up sets it to 500 ms (92 P?s a minute in the
+  test, against 170). `acceptsInMr`/`acceptsAhead` and `Answer::msg` (the
+  messages taken off an answer's front, to the tap) show where they go.
   After a lost link without a module reset (CS 0, C0's "Already connected!",
   CD), or a refused server start, the next set-up sends one P5=0 first (the
   module may keep a server the driver forgot; a guess from the board's error

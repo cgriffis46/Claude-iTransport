@@ -26,6 +26,17 @@ pull request, newest first.
   what differs from an MCU (priorities ignored, critical sections, ending
   another thread).
 
+- iNetTransport `eswifi::Ism43362` counts the module's "Accepted" messages by
+  where they came: in MR's answer (`stats().acceptsInMr`) or ahead of another
+  command's answer (`acceptsAhead`), and hands the messages taken off an
+  answer's front to `Param::answerTap` (`Answer::msg`, never for C2/A2). On
+  the board (2026-12-14) no P? followed an "Accepted" (`peerOnAccept` 0 after
+  111 P?s): every accept waited for the 2 s backstop, so a web page updated
+  every 2 s. These show where the module's "Accepted" goes. `Ism43362_test`:
+  every Accepted counted once, two in one MR, the tap's matching the count, a
+  500 ms backstop (each client seen within 446 ms, 92 P?s a minute against the
+  old 170); 3 deliberate breaks caught. Not yet run on the board.
+
 #### Fixed
 
 - iNetTransport `eswifi::Ism43362` polls the module with P? about a sixth

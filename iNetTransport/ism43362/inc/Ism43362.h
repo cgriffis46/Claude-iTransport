@@ -98,6 +98,11 @@ struct Answer {
 	uint16_t    bodyLen;
 	uint8_t     result;              // 0 OK, 1 ERROR, 2 neither
 	bool        scan;
+	// The module's messages ("[SOMA]...[EOMA]") that came ahead of this
+	// answer and were taken off its body (never MR's or a scan's, whose
+	// answers are made of them; empty for C2/A2).
+	const char* msg = "";
+	uint16_t    msgLen = 0;
 };
 
 // A command the module didn't finish: the driver resets it.
@@ -218,6 +223,8 @@ struct Stats {
 	uint32_t staleResets; // module resets for servers refused "Already Connected" (Param::staleStartResets)
 	uint32_t peerPolls;   // P? sent on listening sockets
 	uint32_t peerOnAccept;// of them, after an "Accepted" message
+	uint32_t acceptsInMr; // "Accepted" messages read in MR's answers
+	uint32_t acceptsAhead;// "Accepted" messages found ahead of another command's answer
 };
 
 enum class State : uint8_t {
@@ -337,7 +344,7 @@ private:
 	void startReset(uint32_t nowMs);
 	void loseLink(bool lost);
 	void dropSockets(SocketEvent ev);
-	void markAccepted(const char* text, size_t n, uint32_t nowMs);
+	uint32_t markAccepted(const char* text, size_t n, uint32_t nowMs);
 	bool anyListening() const;
 	uint32_t peerGap() const { return _p.peerBackstopMs ? _p.peerBackstopMs : _p.acceptPollMs; }
 	void joinFailed(uint32_t nowMs);
@@ -470,7 +477,8 @@ private:
 	std::atomic<uint32_t> _stCommands{0}, _stErrors{0}, _stTimeouts{0}, _stRestarts{0},
 		_stJoins{0}, _stLinkLosses{0}, _stRx{0}, _stTx{0}, _stRelistens{0}, _stCleanups{0},
 		_stApAssigned{0}, _stUdpIn{0}, _stUdpOut{0}, _stUdpDropped{0}, _stUdpStarts{0}, _stProvisioned{0},
-		_stStaleResets{0}, _stPeerPolls{0}, _stPeerOnAccept{0};
+		_stStaleResets{0}, _stPeerPolls{0}, _stPeerOnAccept{0},
+		_stAcceptsInMr{0}, _stAcceptsAhead{0};
 };
 
 } // namespace eswifi

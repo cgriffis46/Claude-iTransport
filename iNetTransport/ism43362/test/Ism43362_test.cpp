@@ -773,6 +773,61 @@ static void testPeerOnAccept() {
 		}
 		check(order, "each P? still right after an MR");
 		check(st.restarts == 0 && r.clean(), "no reset, no misuse, no spinning");
+		std::printf("    Accepted in MR %u, ahead of other answers %u\n", static_cast<unsigned>(st.acceptsInMr),
+		            static_cast<unsigned>(st.acceptsAhead));
+		check(st.acceptsInMr + st.acceptsAhead == 20, "every Accepted counted once, by where it came");
+	}
+	{
+		// The tap: messages taken off the front of an answer are handed over
+		// with it (a.msg), so the board's log can show where "Accepted" came.
+		struct Seen { int inMr = 0, ahead = 0; bool bodyClean = true; } seen;
+		Param p;
+		p.peerBackstopMs = 0;     // P? on its own cadence, MR not before it:
+		p.msgBeforePeer = false;  // messages come ahead of P?'s answers too
+		p.answerCtx = &seen;
+		p.answerTap = [](void* ctx, const Answer& a) {
+			Seen& s = *static_cast<Seen*>(ctx);
+			const std::string cmd(a.cmd, a.cmdLen), body(a.body, a.bodyLen), msg(a.msg, a.msgLen);
+			if (cmd == "MR" && body.find("Accepted") != std::string::npos) ++s.inMr;
+			if (cmd != "MR" && msg.find("Accepted") != std::string::npos) ++s.ahead;
+			if (cmd != "MR" && body.find("[SOMA]") != std::string::npos) s.bodyClean = false;
+		};
+		Rig r(p);
+		int served = 0;
+		serveForAMinute(r, &served);
+		const Stats st = r.chip->stats();
+		std::printf("    tap: Accepted in MR %d, ahead %d\n", seen.inMr, seen.ahead);
+		check(served == 20 && seen.inMr + seen.ahead >= 20, "the tap saw every Accepted, in MR or ahead");
+		check(seen.ahead > 0 && st.acceptsAhead > 0, "some came ahead of other answers");
+		check(static_cast<uint32_t>(seen.ahead) == st.acceptsAhead, "the tap's ahead ones match the count");
+		check(seen.bodyClean, "a message ahead is in a.msg, not in the body");
+	}
+	{
+		// Two Accepted messages in one MR answer: both counted.
+		Rig r;
+		check(r.up() && r.chip->listen(0, 80), "listening");
+		r.runUntil(1000, [&] { return r.host.count(0, SocketEvent::Listening) == 1; });
+		r.run(300);
+		r.sim.pushMessage("[TCP SVR] Accepted 192.168.1.216:52000");
+		r.sim.pushMessage("[TCP SVR] Accepted 192.168.1.217:52001");
+		r.run(600);
+		check(r.chip->stats().acceptsInMr == 2, "two Accepted in one MR: both counted");
+	}
+	{
+		// The board's module (2026-12-14) never put "Accepted" in MR's answer:
+		// every accept waited for the 2 s backstop. At 500 ms: within ~0.6 s,
+		// still far fewer P?s than the old way.
+		Param p;
+		p.peerBackstopMs = 500;
+		Rig r(p);
+		r.sim.acceptMessages = false;
+		int served = 0;
+		const int slowest = serveForAMinute(r, &served);
+		const uint32_t polls = r.chip->stats().peerPolls;
+		std::printf("    backstop 500 ms, no Accepted: %u P?, slowest accept %d ms\n", static_cast<unsigned>(polls), slowest);
+		check(served == 20 && slowest >= 0 && slowest <= 800, "every client seen within 800 ms");
+		check(polls * 10 < legacyPolls * 6, "under 60 % of the old way's P?s");
+		check(r.clean(), "no misuse, no spinning");
 	}
 	{
 		Rig r;
@@ -782,6 +837,7 @@ static void testPeerOnAccept() {
 		std::printf("    no Accepted: slowest accept %d ms\n", slowest);
 		check(served == 20 && slowest >= 0 && slowest <= 2300, "without Accepted every client still seen, within the backstop");
 		check(r.chip->stats().peerOnAccept == 0 && r.clean(), "all by the backstop");
+		check(r.chip->stats().acceptsInMr == 0 && r.chip->stats().acceptsAhead == 0, "no Accepted counted");
 	}
 	{
 		// An "Accepted" read while the server's socket served a connection (or

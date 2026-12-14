@@ -1796,6 +1796,19 @@ then a bring-up firmware (written, not run on the board yet: below).
   on the board now and then (2026-12-08). That an unread "Accepted" is the
   cause is a guess (`SimIsm43362::peerFreezeWithMsg` models it, made up).
   One more command a poll (every 250 ms while listening).
+  P? only after an "Accepted" for the socket's port (MR every
+  `acceptPollMs`, 250, while a server listens; the board's module says
+  "[TCP SVR] Accepted <ip>:80"), or `peerBackstopMs` (2000) after the last
+  (0: every 250 ms, as before). One that came while the socket served a
+  connection, or after its P5=10, sends a P? when it listens again. Why: the
+  board's reset logs (2026-12-08..14) held 16 hangs outside the access
+  point, every one a P? left unanswered (READY low), never an MR or an R0
+  though both went as often or more, with or without the UDP echo's socket
+  switch (P0=3, R0, P0=0, MR) before it. About a sixth of the P?s in the
+  test's minute of browsers (31 against 170), accepts within ~250 ms
+  (`stats().peerPolls`, `peerOnAccept`). That P? itself is the risk is an
+  inference from those logs; the module's rate isn't known
+  (`SimIsm43362::peerFreezeEvery` hangs every Nth, made up).
   After a lost link without a module reset (CS 0, C0's "Already connected!",
   CD), or a refused server start, the next set-up sends one P5=0 first (the
   module may keep a server the driver forgot; a guess from the board's error

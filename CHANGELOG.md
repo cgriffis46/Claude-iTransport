@@ -28,6 +28,21 @@ pull request, newest first.
 
 #### Fixed
 
+- iNetTransport `eswifi::Ism43362` polls the module with P? about a sixth
+  as often while its web server listens. Every module hang in the
+  B-L475E-IOT01A's reset logs outside the access point (16, 2026-12-08 to
+  12-14) was a P? left unanswered, never an MR or an R0, which went as often
+  or more. While a server listens the driver now reads MR every 250 ms and
+  sends P? only when the module says "[TCP SVR] Accepted" for that port, or
+  2 s after the last P? (`Param::peerBackstopMs`; 0 is the old P? every
+  250 ms). An "Accepted" read while the socket served a connection sends a
+  P? as soon as it listens again. `stats().peerPolls` and `peerOnAccept`
+  count them. In `Ism43362_test`'s minute of browsers: 31 P?s instead of
+  170, each connection seen within about 250 ms, and within the backstop on
+  a module that never says "Accepted". 7 deliberate breaks, 6 caught (the
+  7th has no effect a test can see). That P? is what hangs is an inference
+  from the logs; not yet run on the board.
+
 - iNetTransport test `SimDnsServer::silent` is atomic: the test thread set
   it while the simulated W5500's thread read it (ThreadSanitizer).
 

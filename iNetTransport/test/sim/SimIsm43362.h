@@ -158,6 +158,13 @@ public:
 	// to flush MR async messages", es_wifi.c). Made up; false: no such fault.
 	bool peerFreezeWithMsg = false;
 	int peerFreezes = 0;                 // hung that way
+	// The board's later hangs (2026-12-08..14): now and then a P? is never
+	// answered, with or without a socket switch or a message before it. Every
+	// peerFreezeEvery-th P? hangs (the board's rate isn't known: roughly one
+	// in 10^4..10^5). 0: none. Counted in peerFreezes.
+	int peerFreezeEvery = 0;
+	int peerCount = 0;                   // P? taken
+	bool acceptMessages = true;          // "[TCP SVR] Accepted" for each connection (the board's)
 	bool stuffForever = false;           // READY stays high through a read
 
 	// --- what was seen ---------------------------------------------------------------
@@ -284,7 +291,7 @@ public:
 				char b[16], m[64];
 				// The board's said ":80" for browsers: the listening port, not theirs.
 				std::snprintf(m, sizeof m, "[TCP SVR] Accepted %s:%u", from.format(b), port);
-				_msgs.push_back(m);
+				if (acceptMessages) _msgs.push_back(m);
 				return i;
 			}
 		}
@@ -563,6 +570,10 @@ private:
 		}
 		_released = false;
 		if (peerFreezeWithMsg && c == "P?" && !_msgs.empty()) {
+			hang = true;
+			++peerFreezes;
+		}
+		if (c == "P?" && ++peerCount && peerFreezeEvery && peerCount % peerFreezeEvery == 0) {
 			hang = true;
 			++peerFreezes;
 		}

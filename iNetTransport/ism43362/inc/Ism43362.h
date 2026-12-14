@@ -126,7 +126,14 @@ struct Param {
 	uint32_t readWaitMs = 30;        // R2: how long R0 waits for data (Zephyr's 30)
 	uint32_t sendTimeoutMs = 2000;   // S2
 	uint32_t rxPollMs = 50;          // R0 on an idle connection
-	uint32_t acceptPollMs = 250;     // P? on a listening socket
+	uint32_t acceptPollMs = 250;     // MR while a server listens (P? too when peerBackstopMs is 0)
+	// P? on a listening socket only after MR (or a message ahead of another
+	// answer) says "Accepted" for its port, or once this long after its last
+	// P?. On the board every hang in the reset logs outside the access point
+	// (16, 2026-12-08..14) was a P? left unanswered, never an MR or an R0,
+	// sent as often or more; its module says "[TCP SVR] Accepted <ip>:80".
+	// 0: P? every acceptPollMs, as before.
+	uint32_t peerBackstopMs = 2000;
 	uint32_t msgPollMs = 1000;       // MR (Zephyr polls it every second)
 	// MR before every P?, as ST's ES_WIFI_WaitServerConnection ("mandatory
 	// to flush MR async messages"): on the board (2026-12-08) a P? with no MR
@@ -209,6 +216,8 @@ struct Stats {
 	uint32_t udpStarts;   // its UDP server started
 	uint32_t provisioned; // networks joined from A0's setup page, passphrase read (Param::provisioned)
 	uint32_t staleResets; // module resets for servers refused "Already Connected" (Param::staleStartResets)
+	uint32_t peerPolls;   // P? sent on listening sockets
+	uint32_t peerOnAccept;// of them, after an "Accepted" message
 };
 
 enum class State : uint8_t {
@@ -281,6 +290,7 @@ private:
 		uint32_t  gen = 0;               // bumped by each request: an older one's answers are ignored
 		SocketEvent closeEv = SocketEvent::Closed;   // what the close in progress ends with
 		bool      acceptSeen = false;    // the module said "Accepted" for this socket's port; P? to show the peer
+		bool      acceptWaiting = false; // an "Accepted" for its port came while it served a connection: P? at the next listen
 		bool      kept = false;          // Closed here, but the module's server listens on (P5=10)
 		uint16_t  keptPort = 0;          // on this port
 		bool      leftoverClient = false; // a client the module may still run (link lost, no reset): P6=0 first
@@ -328,6 +338,8 @@ private:
 	void loseLink(bool lost);
 	void dropSockets(SocketEvent ev);
 	void markAccepted(const char* text, size_t n, uint32_t nowMs);
+	bool anyListening() const;
+	uint32_t peerGap() const { return _p.peerBackstopMs ? _p.peerBackstopMs : _p.acceptPollMs; }
 	void joinFailed(uint32_t nowMs);
 	void reqFailed(uint8_t s);
 	void sockFail(uint8_t s, uint32_t nowMs);
@@ -377,6 +389,8 @@ private:
 	uint32_t _nextLink = 0;
 	uint8_t  _linkStep = 0;
 	uint32_t _nextMsg = 0;
+	uint32_t _lastMsg = 0;        // ms: the last MR answered (the accept cadence)
+	bool     _msgSeen = false;    // _lastMsg is set
 	bool     _msgFresh = false;   // an MR answered, nothing but P0 since: P? may go
 
 	// Scan.
@@ -456,7 +470,7 @@ private:
 	std::atomic<uint32_t> _stCommands{0}, _stErrors{0}, _stTimeouts{0}, _stRestarts{0},
 		_stJoins{0}, _stLinkLosses{0}, _stRx{0}, _stTx{0}, _stRelistens{0}, _stCleanups{0},
 		_stApAssigned{0}, _stUdpIn{0}, _stUdpOut{0}, _stUdpDropped{0}, _stUdpStarts{0}, _stProvisioned{0},
-		_stStaleResets{0};
+		_stStaleResets{0}, _stPeerPolls{0}, _stPeerOnAccept{0};
 };
 
 } // namespace eswifi

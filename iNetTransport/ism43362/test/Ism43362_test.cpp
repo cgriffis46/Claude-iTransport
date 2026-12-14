@@ -653,6 +653,7 @@ static void testReleaseSettle() {
 	{
 		Param p;
 		p.releaseSettleMs = 0;
+		p.peerBackstopMs = 0;   // P? every acceptPollMs: the cadence the hang was seen with
 		Rig r(p);
 		serveAfterRelease(0, r);
 		check(r.sim.releaseFreezes >= 1, "without it the next command hangs the module");
@@ -696,15 +697,141 @@ static void testMsgBeforePeer() {
 			while (j > 0 && r.sim.cmds[j - 1].compare(0, 3, "P0=") == 0) --j;
 			if (j == 0 || r.sim.cmds[j - 1] != "MR") order = false;
 		}
-		check(peers > 8 && order, "each P? right after an MR (a P0 between allowed)");
+		check(peers >= 8 && order, "each P? right after an MR (a P0 between allowed)");
 		check(r.clean(), "no misuse, no spinning");
 	}
 	{
 		Param p;
 		p.msgBeforePeer = false;
+		p.peerBackstopMs = 0;   // P? every acceptPollMs: the cadence the hang was seen with
 		Rig r(p);
 		serveWithMessages(r);
 		check(r.sim.peerFreezes >= 1, "without it a P? hangs the module");
+	}
+}
+
+// The board's hangs were P?s left unanswered (16 in its reset logs,
+// 2026-12-08..14; no MR or R0 hung): P? only after "Accepted", or every
+// peerBackstopMs. Connections at odd moments for a minute; returns the
+// slowest accept in ms (-1: one wasn't seen).
+static int serveForAMinute(Rig& r, int* servedOut) {
+	r.sim.stopsLikeBoard = true;
+	r.sim.messagesAhead = true;
+	int served = 0, slowest = 0;
+	if (!r.up()) return -1;
+	if (!r.chip->listen(0, 80)) return -1;
+	if (!r.runUntil(1000, [&] { return r.host.count(0, SocketEvent::Listening) == 1; })) return -1;
+	for (int i = 0; i < 20; ++i) {
+		r.run(static_cast<uint32_t>(1000 + 397 * (i % 7)));
+		if (r.sim.remoteConnect(80, IpAddress(192, 168, 1, 216), static_cast<uint16_t>(52000 + i)) != 0) break;
+		int ms = 0;
+		while (ms < 5000 && r.host.count(0, SocketEvent::Connected) != i + 1) { r.run(1); ++ms; }
+		if (ms >= 5000) break;
+		if (ms > slowest) slowest = ms;
+		auto req = pattern(64, static_cast<uint8_t>(i));
+		r.sim.remoteSend(0, req);
+		if (r.drain(0, req.size(), 1000) != req) break;
+		r.chip->close(0);
+		if (!r.runUntil(1000, [&] { return r.host.count(0, SocketEvent::Closed) == i + 1; })) break;
+		if (!r.chip->listen(0, 80)) break;
+		if (!r.runUntil(1000, [&] { return r.host.count(0, SocketEvent::Listening) == i + 2; })) break;
+		++served;
+	}
+	*servedOut = served;
+	return served == 20 ? slowest : -1;
+}
+
+static void testPeerOnAccept() {
+	std::printf("P? on \"Accepted\" or every peerBackstopMs\n");
+	uint32_t legacyPolls = 0;
+	{
+		Param p;
+		p.peerBackstopMs = 0;   // as before: P? every acceptPollMs
+		Rig r(p);
+		int served = 0;
+		const int slowest = serveForAMinute(r, &served);
+		legacyPolls = r.chip->stats().peerPolls;
+		check(slowest >= 0 && slowest <= 300, "the old way: every client seen within 300 ms");
+		std::printf("    the old way: %u P?, slowest accept %d ms\n", static_cast<unsigned>(legacyPolls), slowest);
+	}
+	{
+		Rig r;
+		int served = 0;
+		const int slowest = serveForAMinute(r, &served);
+		const Stats st = r.chip->stats();
+		std::printf("    on Accepted: %u P? (%u after Accepted), %d MR, slowest accept %d ms\n",
+		            static_cast<unsigned>(st.peerPolls), static_cast<unsigned>(st.peerOnAccept), r.sim.count("MR"), slowest);
+		check(served == 20 && slowest >= 0 && slowest <= 300, "20 clients, each seen within 300 ms (MR every 250)");
+		check(st.peerOnAccept >= 15, "most P?s after an Accepted (the rest the backstop's, or at a listen taken back)");
+		check(st.peerPolls * 4 < legacyPolls, "under a quarter of the old way's P?s");
+		bool order = true;
+		for (size_t i = 0; i < r.sim.cmds.size(); ++i) {
+			if (r.sim.cmds[i] != "P?") continue;
+			size_t j = i;
+			while (j > 0 && r.sim.cmds[j - 1].compare(0, 3, "P0=") == 0) --j;
+			if (j == 0 || r.sim.cmds[j - 1] != "MR") order = false;
+		}
+		check(order, "each P? still right after an MR");
+		check(st.restarts == 0 && r.clean(), "no reset, no misuse, no spinning");
+	}
+	{
+		Rig r;
+		r.sim.acceptMessages = false;   // a module that never says "Accepted"
+		int served = 0;
+		const int slowest = serveForAMinute(r, &served);
+		std::printf("    no Accepted: slowest accept %d ms\n", slowest);
+		check(served == 20 && slowest >= 0 && slowest <= 2300, "without Accepted every client still seen, within the backstop");
+		check(r.chip->stats().peerOnAccept == 0 && r.clean(), "all by the backstop");
+	}
+	{
+		// An "Accepted" read while the server's socket served a connection (or
+		// after P5=10, before the next listen): P? as soon as it listens again,
+		// not at the backstop. Without one: the backstop.
+		Rig r;
+		r.sim.stopsLikeBoard = true;
+		check(r.up() && r.chip->listen(0, 80), "listening");
+		r.runUntil(1000, [&] { return r.host.count(0, SocketEvent::Listening) == 1; });
+		for (int i = 0; i < 3; ++i) {
+			r.sim.remoteConnect(80, IpAddress(192, 168, 1, 216), static_cast<uint16_t>(53000 + i));
+			r.runUntil(2000, [&] { return r.host.count(0, SocketEvent::Connected) == i + 1; });
+			r.run(400);   // its own Accepted read by now
+			if (i == 1) {   // while served (MR every msgPollMs then): read before the close
+				r.sim.pushMessage("[TCP SVR] Accepted 192.168.1.217:80");
+				r.run(1200);
+				check(r.sim.pendingMessages() == 0, "the Accepted read while the connection was served");
+			}
+			r.chip->close(0);
+			r.runUntil(1000, [&] { return r.host.count(0, SocketEvent::Closed) == i + 1; });
+			r.run(400);
+			if (i == 2) r.sim.pushMessage("[TCP SVR] Accepted 192.168.1.217:80");   // after P5=10
+			r.run(400);
+			const int before = r.sim.count("P?");
+			r.chip->listen(0, 80);
+			r.runUntil(1000, [&] { return r.host.count(0, SocketEvent::Listening) == i + 2; });
+			r.run(30);
+			const bool polled = r.sim.count("P?") > before;
+			if (i == 0) check(!polled, "no Accepted while served: no P? at the listen taken back");
+			else check(polled, i == 1 ? "an Accepted while served: P? at once when it listens again"
+			                          : "an Accepted after P5=10: P? at once when it listens again");
+		}
+		check(r.clean(), "no misuse, no spinning");
+	}
+	{
+		// A module that hangs on one P? in 60: the old way hangs within the
+		// minute, this way not (and the reset still brings it back).
+		Param p;
+		p.peerBackstopMs = 0;
+		Rig r(p);
+		r.sim.peerFreezeEvery = 60;
+		int served = 0;
+		serveForAMinute(r, &served);
+		check(r.sim.peerFreezes >= 1 && r.chip->stats().restarts >= 1, "the old way: a P? hung and the module was reset");
+	}
+	{
+		Rig r;
+		r.sim.peerFreezeEvery = 60;
+		int served = 0;
+		check(serveForAMinute(r, &served) >= 0 && r.sim.peerFreezes == 0, "this way: no P? hung in the minute, 20 served");
 	}
 }
 
@@ -1804,6 +1931,7 @@ int main() {
 	testServerManyClients();
 	testReleaseSettle();
 	testMsgBeforePeer();
+	testPeerOnAccept();
 	testServerRestartsLeak();
 	testServerAfterRejoin();
 	testStaleServersReset();

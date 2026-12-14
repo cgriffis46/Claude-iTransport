@@ -176,6 +176,8 @@ Stats Ism43362::stats() const {
 	s.relistens = _stRelistens.load(std::memory_order_relaxed);
 	s.cleanups = _stCleanups.load(std::memory_order_relaxed);
 	s.staleResets = _stStaleResets.load(std::memory_order_relaxed);
+	s.peerPolls = _stPeerPolls.load(std::memory_order_relaxed);
+	s.peerOnAccept = _stPeerOnAccept.load(std::memory_order_relaxed);
 	s.apAssigned = _stApAssigned.load(std::memory_order_relaxed);
 	s.udpIn = _stUdpIn.load(std::memory_order_relaxed);
 	s.udpOut = _stUdpOut.load(std::memory_order_relaxed);
@@ -716,6 +718,7 @@ uint32_t Ism43362::fault(uint32_t nowMs, bool timeout, const char* step) {
 	_joining = false;
 	_settling = false;
 	_msgFresh = false;
+	_msgSeen = false;
 	loseLink(false);
 	dropSockets(SocketEvent::Failed);
 	clearLeftovers();   // the reset clears the module
@@ -957,6 +960,8 @@ void Ism43362::finish(Res r, uint32_t nowMs) {
 		// "[SOMA]...[EOMA]": a peer accepted (Zephyr's "[TCP SVR] Accepted
 		// ip:port") makes every listening socket look at once.
 		_nextMsg = nowMs + _p.msgPollMs;
+		_lastMsg = nowMs;
+		_msgSeen = true;
 		_msgFresh = true;   // answered (ERROR too): the P? may follow
 		if (r == Res::Ok) {
 			markAccepted(_body, _bodyLen, nowMs);
@@ -1020,10 +1025,11 @@ void Ism43362::finish(Res r, uint32_t nowMs) {
 		k->server = server;
 		k->mode = server ? Sock::Listening : Sock::Established;
 		k->acceptSeen = false;
+		k->acceptWaiting = false;
 		if (!sameReq) break;
 		k->req = false;
 		if (server) {
-			k->nextPeer = nowMs + _p.acceptPollMs;
+			k->nextPeer = nowMs + peerGap();
 			emitSock(static_cast<uint8_t>(si), SocketEvent::Listening);
 		} else {
 			k->nextRx = nowMs;
@@ -1065,7 +1071,7 @@ void Ism43362::finish(Res r, uint32_t nowMs) {
 			++k->gen;
 			_stRelistens.fetch_add(1, std::memory_order_relaxed);
 		} else {
-			k->nextPeer = nowMs + _p.acceptPollMs;
+			k->nextPeer = nowMs + peerGap();
 		}
 		break;
 	}
@@ -1217,12 +1223,22 @@ void Ism43362::markAccepted(const char* text, size_t n, uint32_t nowMs) {
 			}
 		for (uint8_t i = 0; i < kSockets; ++i) {
 			Sock& k = _s[i];
+			// Its server busy with a connection (or kept by P5=10): another
+			// may be waiting in the module; P? once it listens again.
+			if (k.server && k.mode == Sock::Established && (!digits || k.localPort == port)) k.acceptWaiting = true;
+			if (k.mode == Sock::Closed && k.kept && (!digits || k.keptPort == port)) k.acceptWaiting = true;
 			if (k.mode != Sock::Listening || k.req) continue;
 			if (digits && k.localPort != port) continue;
 			k.acceptSeen = true;
 			k.nextPeer = nowMs;
 		}
 	}
+}
+
+bool Ism43362::anyListening() const {
+	for (uint8_t i = 0; i < kSockets; ++i)
+		if (!_s[i].req && _s[i].mode == Sock::Listening) return true;
+	return false;
 }
 
 // P5=0 for a server the module may have kept went out on socket s. On the
@@ -1368,7 +1384,10 @@ bool Ism43362::nextSockReq(uint8_t s, uint32_t nowMs) {
 		k.mode = Sock::Listening;
 		k.req = false;
 		k.acceptSeen = false;
-		k.nextPeer = nowMs;   // a client may be waiting already
+		// A client may be waiting already: P? at once if an "Accepted" came
+		// while the last connection was served (or always, peerBackstopMs 0).
+		k.nextPeer = k.acceptWaiting || !_p.peerBackstopMs ? nowMs : nowMs + peerGap();
+		k.acceptWaiting = false;
 		emitSock(s, SocketEvent::Listening);
 		return false;
 	}
@@ -1468,6 +1487,8 @@ bool Ism43362::nextPeer(uint8_t s, uint32_t nowMs) {
 	}
 	_txLen = 0;
 	put("P?\r");
+	_stPeerPolls.fetch_add(1, std::memory_order_relaxed);
+	if (_s[s].acceptSeen) _stPeerOnAccept.fetch_add(1, std::memory_order_relaxed);
 	return sockCmd(s, Op::Peer, _p.cmdTimeoutMs, nowMs);
 }
 
@@ -1628,13 +1649,18 @@ uint32_t Ism43362::idle(uint32_t nowMs) {
 		text(_linkStep == 1 ? Op::Rssi : Op::LinkState, _p.cmdTimeoutMs, nowMs, _linkStep == 1 ? "CR\r" : "CS\r");
 		return 0;
 	}
-	if (due(nowMs, _nextMsg)) {
+	// While a server listens, MR at the accept cadence: its "Accepted" is
+	// what sends a P? (peerBackstopMs).
+	const bool acceptMr = _p.peerBackstopMs && anyListening();
+	const uint32_t msgAt = acceptMr && _msgSeen && static_cast<int32_t>(_lastMsg + _p.acceptPollMs - _nextMsg) < 0
+	                     ? _lastMsg + _p.acceptPollMs : _nextMsg;
+	if (due(nowMs, msgAt) || (acceptMr && !_msgSeen)) {
 		text(Op::Messages, _p.cmdTimeoutMs, nowMs, "MR\r");
 		return 0;
 	}
 
 	// Nothing now: how long until something is due.
-	uint32_t wait = until(nowMs, _nextMsg);
+	uint32_t wait = until(nowMs, msgAt);
 	if (_linkUp && !_apUp) wait = wait < until(nowMs, _nextLink) ? wait : until(nowMs, _nextLink);
 	if (_p.responder && _linkUp) {
 		const uint32_t w = _udp.st == Udp::Running ? until(nowMs, _udp.nextRx) : until(nowMs, _udp.retryAt);

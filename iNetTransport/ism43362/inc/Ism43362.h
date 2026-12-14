@@ -174,6 +174,12 @@ struct Param {
 	iUdpResponder* responder = nullptr;
 	uint16_t responderPort = 53;
 	uint32_t responderRetryMs = 1000; // its set-up failed: tried again after this
+	// Server starts (P5=1, P5=11) refused "[TCP  RC] Already Connected" this
+	// many times in a row reset the module. On the board (C3.5.2.7,
+	// 2026-12-14, after C0 "Already connected!", CD, C0) every start was
+	// refused so for good, P5=0 between them or not: the web server never
+	// came back. 0: never (the old way, P5=0 and retry).
+	uint8_t  staleStartResets = 2;
 	// A0's own setup page (Inventek's manual DOC-UM-20035-4.3): once a network
 	// is picked there the module joins it as a station and A0 answers with
 	// its "[JOIN   ]" line (an SSID other than the access point's). The
@@ -202,6 +208,7 @@ struct Stats {
 	uint32_t udpIn, udpOut, udpDropped;   // responder datagrams read, replies sent, given up
 	uint32_t udpStarts;   // its UDP server started
 	uint32_t provisioned; // networks joined from A0's setup page, passphrase read (Param::provisioned)
+	uint32_t staleResets; // module resets for servers refused "Already Connected" (Param::staleStartResets)
 };
 
 enum class State : uint8_t {
@@ -292,7 +299,11 @@ private:
 	void finish(Res r, uint32_t nowMs);
 	void cleanedUp(uint8_t s);
 	void clearLeftovers();
-	uint32_t fault(uint32_t nowMs, bool timeout);
+	// step: what faultTap reports (nullptr: the command's phase).
+	uint32_t fault(uint32_t nowMs, bool timeout, const char* step = nullptr);
+	// A server start refused: "Already Connected" counted toward a reset
+	// (true: the module was reset, the caller returns).
+	bool startRefused(uint32_t nowMs);
 
 	uint32_t idle(uint32_t nowMs);
 	bool nextJoin(uint32_t nowMs);
@@ -433,6 +444,7 @@ private:
 	// Param::provisioned.
 	bool _fromPage = false;
 	bool _staleJoin = false;      // C0 said "Already connected!": leave (CD) first, then join
+	uint8_t _alreadyRefused = 0;  // server starts refused "Already Connected" in a row
 	// The module may still run a server the driver no longer knows of (the
 	// link was lost without a reset, or a server start was refused): the next
 	// set-up sends P5=0 first. On the board P5=0 stopped every socket's
@@ -443,7 +455,8 @@ private:
 
 	std::atomic<uint32_t> _stCommands{0}, _stErrors{0}, _stTimeouts{0}, _stRestarts{0},
 		_stJoins{0}, _stLinkLosses{0}, _stRx{0}, _stTx{0}, _stRelistens{0}, _stCleanups{0},
-		_stApAssigned{0}, _stUdpIn{0}, _stUdpOut{0}, _stUdpDropped{0}, _stUdpStarts{0}, _stProvisioned{0};
+		_stApAssigned{0}, _stUdpIn{0}, _stUdpOut{0}, _stUdpDropped{0}, _stUdpStarts{0}, _stProvisioned{0},
+		_stStaleResets{0};
 };
 
 } // namespace eswifi

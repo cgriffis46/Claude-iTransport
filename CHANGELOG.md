@@ -9,6 +9,18 @@ pull request, newest first.
 
 ### 2026-12-14
 
+#### Fixed
+
+- iNetTransport `eswifi::Ism43362`: the web server never came back after a
+  rejoin without a module reset. On the B-L475E-IOT01A (up 27.7 h) a CS
+  misread led to C0 "Already connected!", CD and C0, and from then on the
+  module refused every server start (P5=1 for the UDP responder, P5=11 for
+  the web server) with "[TCP  RC] Already Connected"; the P5=0 the driver
+  sent between them didn't clear it. Two such refusals in a row now reset
+  the module (`Param::staleStartResets`, `stats().staleResets`, reported to
+  `faultTap`), which does clear it. `SimIsm43362::rejoinStaleSockets`
+  models the board's behaviour; `Ism43362_test` replays the board's log.
+
 #### Added
 
 - iNetTransport `tools/web_load.py`: several web clients at once against a

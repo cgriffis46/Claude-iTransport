@@ -1775,7 +1775,15 @@ then a bring-up firmware (written, not run on the board yet: below).
   CD), or a refused server start, the next set-up sends one P5=0 first (the
   module may keep a server the driver forgot; a guess from the board's error
   flood after a rejoin) and fails the other server sockets with it
-  (`stats().cleanups`). A peer is seen when P?'s second
+  (`stats().cleanups`). That P5=0 turned out not to be enough (the board,
+  2026-12-14, up 27.7 h: an R0 error, a CS misread, C0 "Already connected!",
+  CD, C0, then every P5=1 and P5=11 answered "[TCP  RC] Already Connected"
+  for good, P5=0 between them, the web server never back; as on the access
+  point): `Param::staleStartResets` (2) such refusals in a row reset the
+  module (`stats().staleResets`, faultTap step "answer (Already
+  Connected)"); a single refusal still gets the P5=0 and a retry.
+  `SimIsm43362::rejoinStaleSockets` models it (off by default).
+  A peer is seen when P?'s second
   field isn't 0.0.0.0 (ST's test; ST's own code disagrees on what that field
   is, so only that is relied on). Close: P6=0, P5=10 or P5=0. Receive: R1 (room in
   the host, at most 1460), R2 (`readWaitMs`), R0; data delivered and R0

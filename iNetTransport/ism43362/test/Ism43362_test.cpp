@@ -1709,6 +1709,84 @@ static void testResponder() {
 	}
 }
 
+// The board (2026-12-14, up 99,574 s): an R0 error, a CS misread, C0
+// "Already connected!", CD, C0; then every P5=1 (the responder) and P5=11
+// (the web server) refused "[TCP  RC] Already Connected", P5=0 between them,
+// for good. Now two refusals in a row reset the module, and everything comes
+// back: the web server's listen, the responder, a browser.
+static void testStaleServersReset() {
+	std::printf("servers refused \"Already Connected\" after a rejoin: a reset\n");
+	struct Seen { std::vector<std::string> v; } seen;
+	TestResponder resp;
+	Param p;
+	p.responder = &resp;
+	p.responderPort = 53;
+	p.faultCtx = &seen;
+	p.faultTap = [](void* ctx, const Fault& f) {
+		static_cast<Seen*>(ctx)->v.push_back(std::string(f.cmd, f.cmdLen) + " " + f.step);
+	};
+	Rig r(p);
+	r.sim.stopsLikeBoard = true;
+	r.sim.messagesAhead = true;
+	r.sim.rejoinStaleSockets = true;
+	check(r.up(), "LinkUp");
+	check(r.runUntil(3000, [&] { return r.chip->responderRunning(); }), "the responder runs");
+	check(r.chip->listen(0, 80), "listen()");
+	check(r.runUntil(1000, [&] { return r.host.has(0, SocketEvent::Listening); }), "Listening");
+	r.sim.csZero = 1;   // C0 "Already connected!", CD, C0
+	check(r.runUntil(40000, [&] { return r.host.countDev(DeviceEvent::LinkUp) == 2; }), "LinkUp again");
+	check(r.sim.count("CD") == 1, "by CD and C0, no reset");
+	// xHttpServer listens again every 200 ms until it takes.
+	int tries = 0;
+	for (; tries < 100 && r.host.count(0, SocketEvent::Listening) < 2; ++tries) {
+		r.chip->listen(0, 80);
+		r.runUntil(200, [&] { return r.host.count(0, SocketEvent::Listening) == 2; });
+	}
+	check(tries < 50, "back within 10 s of the rejoin");
+	check(r.sim.staleRefusals >= 2, "the module refused the starts");
+	check(r.chip->stats().staleResets == 1, "one module reset for it");
+	check(seen.v.size() == 1 && seen.v[0].compare(0, 3, "P5=") == 0 &&
+	      seen.v[0].find("answer (Already Connected)") != std::string::npos, "reported to faultTap");
+	check(r.host.count(0, SocketEvent::Listening) == 2, "the web server listening again");
+	check(r.runUntil(3000, [&] { return r.chip->responderRunning(); }), "the responder again");
+	check(r.sim.remoteConnect(80, IpAddress(192, 168, 1, 216), 50001) == 0, "a browser connects");
+	check(r.runUntil(2000, [&] { return r.host.has(0, SocketEvent::Connected); }), "Connected");
+	const IpAddress phone(192, 168, 1, 77);
+	r.sim.udpSend(53, phone, 5353, {'a'});
+	check(r.runUntil(2000, [&] { return !r.sim.udpSent.empty(); }), "a datagram answered");
+	r.run(10000);
+	check(r.chip->stats().staleResets == 1, "no more resets");
+	check(r.clean(), "no misuse, no spinning");
+
+	// One refusal alone (a server planted on another port) still gets the
+	// P5=0 and a retry, no reset.
+	Rig q;
+	q.sim.stopsLikeBoard = true;
+	check(q.up(), "LinkUp");
+	q.sim.plantServer(2, 81);
+	q.chip->listen(2, 81);
+	check(q.runUntil(1000, [&] { return q.host.has(2, SocketEvent::Failed); }), "81 refused once");
+	q.chip->listen(2, 81);
+	check(q.runUntil(1000, [&] { return q.host.has(2, SocketEvent::Listening); }), "81 listening after P5=0");
+	check(q.chip->stats().staleResets == 0 && q.chip->stats().restarts == 0, "no reset");
+
+	// staleStartResets 0: the old way, P5=0 and retry for ever.
+	Param o;
+	o.staleStartResets = 0;
+	Rig w(o);
+	w.sim.stopsLikeBoard = true;
+	w.sim.messagesAhead = true;
+	w.sim.rejoinStaleSockets = true;
+	check(w.up(), "LinkUp");
+	check(w.chip->listen(0, 80), "listen()");
+	check(w.runUntil(1000, [&] { return w.host.has(0, SocketEvent::Listening); }), "Listening");
+	w.sim.csZero = 1;
+	check(w.runUntil(40000, [&] { return w.host.countDev(DeviceEvent::LinkUp) == 2; }), "LinkUp again");
+	for (int i = 0; i < 20; ++i) { w.chip->listen(0, 80); w.run(200); }
+	check(w.host.count(0, SocketEvent::Listening) == 1 && w.chip->stats().staleResets == 0,
+	      "off: refused for good, as on the board");
+}
+
 int main() {
 	testStartup();
 	testJoin();
@@ -1728,6 +1806,7 @@ int main() {
 	testMsgBeforePeer();
 	testServerRestartsLeak();
 	testServerAfterRejoin();
+	testStaleServersReset();
 	testCleanupFailsOtherServers();
 	testPeerAfterMessages();
 	testServerGoneUnseen();

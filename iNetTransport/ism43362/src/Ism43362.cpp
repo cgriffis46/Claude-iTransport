@@ -175,6 +175,7 @@ Stats Ism43362::stats() const {
 	s.txBytes = _stTx.load(std::memory_order_relaxed);
 	s.relistens = _stRelistens.load(std::memory_order_relaxed);
 	s.cleanups = _stCleanups.load(std::memory_order_relaxed);
+	s.staleResets = _stStaleResets.load(std::memory_order_relaxed);
 	s.apAssigned = _stApAssigned.load(std::memory_order_relaxed);
 	s.udpIn = _stUdpIn.load(std::memory_order_relaxed);
 	s.udpOut = _stUdpOut.load(std::memory_order_relaxed);
@@ -490,6 +491,7 @@ void Ism43362::startReset(uint32_t nowMs) {
 	_op = Op::None;
 	_udp = Udp();   // nothing runs on a module just reset
 	_usedSinceReset = false;
+	_alreadyRefused = 0;
 }
 
 // --- the command engine ---------------------------------------------------------
@@ -690,7 +692,7 @@ Ism43362::Res Ism43362::classify() {
 	return Res::Other;
 }
 
-uint32_t Ism43362::fault(uint32_t nowMs, bool timeout) {
+uint32_t Ism43362::fault(uint32_t nowMs, bool timeout, const char* step) {
 	if (_p.faultTap) {
 		uint16_t n = 0;
 		while (n < _txLen && _tx[n] != '\r') ++n;   // the prompt has none (_txLen 0)
@@ -698,7 +700,8 @@ uint32_t Ism43362::fault(uint32_t nowMs, bool timeout) {
 		Fault f;
 		f.cmd = reinterpret_cast<const char*>(_tx);
 		f.cmdLen = n;
-		f.step = _phase == Phase::WaitReady ? "ready" : _phase == Phase::Writing ? "write"
+		f.step = step != nullptr ? step
+		       : _phase == Phase::WaitReady ? "ready" : _phase == Phase::Writing ? "write"
 		       : _phase == Phase::WaitAnswer ? "answer" : "read";
 		f.timeout = timeout;
 		f.ms = nowMs - _cmdStart;
@@ -732,6 +735,23 @@ uint32_t Ism43362::fault(uint32_t nowMs, bool timeout) {
 	_since = nowMs;
 	emitDev(DeviceEvent::Failed);
 	return _p.restartBackoffMs;
+}
+
+// The board (C3.5.2.7, 2026-12-14): after a CS misread, C0 "Already
+// connected!", CD and C0, every P5=1 and P5=11 was answered "[TCP  RC]
+// Already Connected" for good; the P5=0 sent between them didn't clear it,
+// as on the access point (2026-12-08), and the web server never came back.
+// A reset does clear it (the access point's case). The first refusal still
+// gets the P5=0 and a retry; Param::staleStartResets in a row reset the
+// module, reported to faultTap as step "answer (Already Connected)".
+bool Ism43362::startRefused(uint32_t nowMs) {
+	if (_p.staleStartResets == 0) return false;
+	if (findBytes(_body, _bodyLen, "Already Connected") == nullptr) return false;
+	if (++_alreadyRefused < _p.staleStartResets) return false;
+	_alreadyRefused = 0;
+	++_stStaleResets;
+	fault(nowMs, false, "answer (Already Connected)");
+	return true;
 }
 
 // --- answers ------------------------------------------------------------------------
@@ -988,12 +1008,14 @@ void Ism43362::finish(Res r, uint32_t nowMs) {
 	case Op::Start: {
 		const bool server = k->want == Sock::Listening;
 		if (r != Res::Ok) {
+			if (server && startRefused(nowMs)) return;
 			// A refused server start: the module may run one the driver lost
 			// track of on this socket or port; the next set-up stops it first.
 			if (server) _leftoverServer = true;
 			if (sameReq) reqFailed(static_cast<uint8_t>(si));
 			break;
 		}
+		if (server) _alreadyRefused = 0;
 		// Running on the module even if superseded: a close that follows stops it.
 		k->server = server;
 		k->mode = server ? Sock::Listening : Sock::Established;
@@ -1737,12 +1759,14 @@ void Ism43362::finishUdp(Op op, Res r, uint32_t nowMs) {
 			break;
 		}
 		if (r != Res::Ok) {
+			if (_udp.step == 3 && startRefused(nowMs)) return;
 			// P5=1 refused: a server may already run there (a link lost without
 			// a reset): stopped first next time.
 			udpOff(_udp.step == 3, retry);
 			break;
 		}
 		if (++_udp.step > 3) {
+			_alreadyRefused = 0;
 			_udp.st = Udp::Running;
 			_udp.step = 0;
 			udpNext(nowMs);

@@ -106,7 +106,61 @@ static void echo(const HttpRequest& req, HttpResponse& res, void*) {
     res.send("application/octet-stream", req.body(), req.bodyLength());
 }
 
+// A listening socket nobody listens through lingers listenLingerMs. Its
+// idle time was kept as "nowMs | 1", a ms ahead for an even nowMs, so a
+// second poll in the same ms closed it at once and the next connection was
+// refused (seen with the server on real threads, linux_rtos).
+struct NullHost : iNetDeviceHost {
+    void wakeFromIsr() override {}
+    size_t rxSpace(uint8_t) override { return 0; }
+    void rxDeliver(uint8_t, const uint8_t*, size_t) override {}
+    size_t txPending(uint8_t) override { return 0; }
+    size_t txTake(uint8_t, uint8_t*, size_t) override { return 0; }
+    void socketEvent(uint8_t, SocketEvent) override {}
+    void deviceEvent(DeviceEvent) override {}
+    void addressChanged(const NetConfig&) override {}
+    void resolved(bool, const IpAddress&) override {}
+    void timeReceived(bool, uint64_t, uint32_t) override {}
+};
+
+static bool tcpConnects(uint16_t port) {
+    const int fd = ::socket(AF_INET, SOCK_STREAM, 0);
+    sockaddr_in a{};
+    a.sin_family = AF_INET;
+    a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    a.sin_port = htons(port);
+    const bool ok = ::connect(fd, reinterpret_cast<sockaddr*>(&a), sizeof a) == 0;
+    ::close(fd);
+    return ok;
+}
+
+static void testListenLinger() {
+    std::printf("a listening socket lingers, polled twice in one ms\n");
+    SocketNetDevice d;
+    NullHost host;
+    d.attach(host);
+    NetConfig net;
+    net.ip = IpAddress(127, 0, 0, 1);
+    net.subnet = IpAddress(255, 0, 0, 0);
+    d.configure(net);
+    for (uint32_t t = 0; t < 10; ++t) d.poll(t);
+    const uint16_t port = freePort();
+    check(d.listen(0, port), "listen()");
+    d.poll(10);
+    check(tcpConnects(port), "a connection taken");
+    d.poll(11);                  // accepted: nobody listens through it now
+    d.poll(100);                 // idle from here (an even ms)
+    d.poll(100);                 // again in the same ms
+    check(tcpConnects(port), "still listening after two polls in the same ms");
+    d.poll(100 + 1999);
+    check(tcpConnects(port), "still listening a ms before listenLingerMs");
+    d.poll(100 + 2000);
+    check(!tcpConnects(port), "closed after listenLingerMs");
+}
+
 int main() {
+    testListenLinger();
+
     // ---- the interface ----
     SocketNetDevice dev;
     xNetInterface::Config ncfg;
@@ -187,9 +241,10 @@ int main() {
         xHttpClient http(eth);
         uint8_t buf[256];
         xHttpClient::Response res;
-        check(http.get((base + "/hello").c_str(), buf, sizeof buf, res, 3000) == 200 &&
-                  std::strcmp(reinterpret_cast<char*>(buf), "hello") == 0,
-              "GET to our own server");
+        const auto tg = steady_clock::now();
+        const uint16_t st = http.get((base + "/hello").c_str(), buf, sizeof buf, res, 3000);
+        if (st != 200) std::printf("    status %u, error %u, %ld ms; server: active %u, spawn failures %u, accepted %u, requests %u\n", st, static_cast<unsigned>(http.error()), msSince(tg), web.stats().active, (unsigned)web.stats().spawnFailures, (unsigned)web.stats().accepted, (unsigned)web.stats().requests);
+        check(st == 200 && std::strcmp(reinterpret_cast<char*>(buf), "hello") == 0, "GET to our own server");
         std::string big(20000, 0);
         for (size_t i = 0; i < big.size(); ++i) big[i] = static_cast<char>('a' + i % 26);
         std::string back;

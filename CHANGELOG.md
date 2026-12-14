@@ -43,6 +43,17 @@ pull request, newest first.
   7th has no effect a test can see). That P? is what hangs is an inference
   from the logs; not yet run on the board.
 
+- iNetTransport `SocketNetDevice` closed a listening socket at once instead
+  of after `listenLingerMs` (2 s): its idle time was kept as `nowMs | 1`, a
+  millisecond ahead for an even `nowMs`, so a second poll in the same
+  millisecond read the difference as 0xFFFFFFFF. A connection arriving then
+  was refused. Seen as `SocketNetDevice_test_linux` failing about one run in
+  20 (`xHttpClient`'s GET right after the server's three slow requests); the
+  stub's coarse time never polled twice in a millisecond. On lwIP (the F207)
+  or a Pi, polled as often, the same. A flag now marks the idle time; a new
+  check polls twice in one millisecond (fails with the old code). 150 runs
+  of `SocketNetDevice_test_linux` in a row passed after.
+
 - iNetTransport test `SimDnsServer::silent` is atomic: the test thread set
   it while the simulated W5500's thread read it (ThreadSanitizer).
 

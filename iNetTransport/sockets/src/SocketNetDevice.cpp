@@ -68,7 +68,7 @@ void SocketNetDevice::drop(uint8_t s) {
     Sock& k = socks_[s];
     if (k.st == St::Listening && k.listener < kMaxListeners) {
         Listener& l = listeners_[k.listener];
-        if (l.users && --l.users == 0) l.idleSince = 0;   // timed from the next poll
+        if (l.users && --l.users == 0) l.idle = false;   // timed from the next poll
     }
     if (k.fd >= 0) netsock::closeSocket(k.fd);
     k.fd = -1;
@@ -164,7 +164,7 @@ bool SocketNetDevice::listen(uint8_t s, uint16_t port) {
         listeners_[li].users = 0;
     }
     ++listeners_[li].users;
-    listeners_[li].idleSince = 0;
+    listeners_[li].idle = false;
     socks_[s].st = St::Listening;
     socks_[s].listener = li;
     queue(s, SocketEvent::Listening);
@@ -336,8 +336,12 @@ uint32_t SocketNetDevice::poll(uint32_t nowMs) {
         if (l.users) {
             watch(l.fd, rd);
             active = true;
-        } else if (l.idleSince == 0) {
-            l.idleSince = nowMs | 1;
+        } else if (!l.idle) {
+            // A flag, not idleSince 0: the "nowMs | 1" this used was a ms
+            // ahead for an even nowMs, and a second poll in the same ms
+            // read nowMs - idleSince as 0xFFFFFFFF and closed it at once.
+            l.idle = true;
+            l.idleSince = nowMs;
         } else if (nowMs - l.idleSince >= cfg_.listenLingerMs) {
             netsock::closeSocket(l.fd);   // nobody has listened on this port for a while
             l = Listener();
@@ -368,7 +372,7 @@ uint32_t SocketNetDevice::poll(uint32_t nowMs) {
                 for (uint8_t s = 0; s < cfg_.sockets; ++s) {
                     Sock& k = socks_[s];
                     if (k.st != St::Listening || k.listener != li) continue;
-                    if (--l.users == 0) l.idleSince = 0;
+                    if (--l.users == 0) l.idle = false;
                     k.fd = fd;
                     k.st = St::Open;
                     k.listener = 0xFF;

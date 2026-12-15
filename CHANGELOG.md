@@ -7,6 +7,14 @@ pull request, newest first.
 
 ## Unreleased
 
+### 2026-12-15
+
+#### Added
+
+- CLAUDE.md: a "Future projects" list: our own firmware for the ISM43362
+  module (its STM32F205 and BCM43362), and an FPGA I/Q radio leading to a
+  Wi-Fi module of our own. Ideas only.
+
 ### 2026-12-14
 
 #### Added

@@ -3111,3 +3111,24 @@ which records the commit in `SOURCE.txt`; fix bugs here, then sync.
   input/output image or per-pass watchdog yet (the owner's: later).
 - `iTransport/itransport/REMOVED.txt` is left over from the zip import;
   the files it names are already gone.
+
+## Future projects
+
+Ideas the owner has put down for later (not started; nothing here is
+designed or verified):
+
+- Our own firmware for the ISM43362 Wi-Fi module (the owner's, 2026-12-15).
+  The module is an STM32F205 with a Broadcom/Cypress BCM43362 radio on SDIO
+  (general knowledge, not checked against a datasheet), the same pair as the
+  Particle Photon's P0, whose Device OS (open source) drives it; Cypress's
+  WHD (Apache-2.0) is believed to support the 43362. The radio's own
+  firmware stays Broadcom's binary blob; the F205 side would be ours: lwIP,
+  and a host protocol of our own over the SPI link in place of the AT
+  commands (no P? polling to hang on; events on READY), the F205's GPIOs,
+  EXTI and ADC usable. Needs the module's internal wiring (not published
+  that we know of) and reflashing the F205 through ST's passthrough
+  bootloader (`update_Wifi.bat`'s route), keeping Inventek's image to go
+  back. Weeks of work; the stock firmware is stable since the P? change.
+- Our own Wi-Fi radio (the owner's, 2026-12-15): an FPGA generating and
+  receiving I/Q for a digital radio front end, eventually a Wi-Fi module of
+  our own. Far off; nothing scoped yet.

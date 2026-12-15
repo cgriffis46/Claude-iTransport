@@ -196,7 +196,7 @@ void xShell::wifiCommand(char** word, uint8_t words, uint32_t nowMs) {
         if (words == 3) {
             char* end = nullptr;
             n = strtol(word[2], &end, 10);
-            if (end == word[2] || *end || n < 0 || n > kTraceMax) {
+            if (end == word[2] || *end || n < 0 || n > static_cast<long>(kTraceMax)) {
                 char line[48];
                 snprintf(line, sizeof line, "wifi trace [0..%u]", (unsigned)kTraceMax);
                 emitLine(line);

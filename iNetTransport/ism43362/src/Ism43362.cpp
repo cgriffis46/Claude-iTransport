@@ -758,6 +758,11 @@ uint32_t Ism43362::fault(uint32_t nowMs, bool timeout, const char* step) {
 bool Ism43362::startRefused(uint8_t sock, uint32_t nowMs) {
 	if (findBytes(_body, _bodyLen, "Already Connected") == nullptr) return false;
 	++_stAlreadyRefused;
+	// In C6.2.1.11's code (Ghidra) this answer means the selected socket's
+	// slot is in use, and every P5/P6 acts on the socket P0 last selected:
+	// if the module's selection isn't the driver's, the start went to another
+	// socket. The next command sends P0 again.
+	_sel = -1;
 	bool reset = false;
 	if (_p.staleStartResets != 0 && sock < kSockets && ++_alreadyRefused[sock] >= _p.staleStartResets) reset = true;
 	if (_p.staleWindowCount != 0) {

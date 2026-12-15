@@ -11,6 +11,17 @@ pull request, newest first.
 
 #### Fixed
 
+- ISM43362: after a start refused "Already Connected" the next command sends
+  P0 again. Inventek's C6.2.1.11 firmware, decompiled with Ghidra, answers so
+  when the selected socket's slot is in use, and every P5/P6 acts on the
+  socket P0 last selected: a P0 the module didn't take sends a start to
+  another socket's running server. `SimIsm43362`: `ignoreSelects` (made up),
+  `busyAlreadyConnected` (the decompiled rule), and a running server keeps the
+  port it was bound to through a later P2. `Ism43362_test`'s new case: a
+  listen on socket 1 misdirected to socket 0, refused, then sent P0 again and
+  taken, no reset; caught when the re-select is removed. Whether the board's
+  module (C3.5.2.7) mixed up its selection isn't known.
+
 - ISM43362: server starts refused "[TCP  RC] Already Connected" now reset the
   module when 6 come within 30 s on any sockets (`Param::staleWindowCount`,
   `staleWindowMs`), whatever started between them, and the 2-in-a-row rule

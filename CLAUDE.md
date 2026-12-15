@@ -1864,6 +1864,15 @@ then a bring-up firmware (written, not run on the board yet: below).
   responder's P5=1 were refused in turn for minutes, starts working between
   them, and the shared in-a-row count never reached 2
   (`SimIsm43362::staleAlternate`; `stats().alreadyRefused`).
+  Inventek's C6.2.1.11 image decompiled (Ghidra, 2026-12-15; the owner's
+  copy, kept outside the repositories): "Already Connected" means the
+  selected socket's slot holds a handle; P5=0 and P6=0 free it (P5=0 then
+  waits 500 ms before answering); every P5/P6 acts on the socket P0 last
+  selected. So a refusal also makes the driver send P0 again
+  (`SimIsm43362::ignoreSelects`, `busyAlreadyConnected`). The same image's P?
+  in P5=11 mode calls into its lwIP stack (MSG_PEEK recv, SO_ERROR,
+  getpeername) and can close the client: a plausible reason the hangs were
+  always on P?. The board's C3.5.2.7 may differ.
   A peer is seen when P?'s second
   field isn't 0.0.0.0 (ST's test; ST's own code disagrees on what that field
   is, so only that is relied on). Close: P6=0, P5=10 or P5=0. Receive: R1 (room in

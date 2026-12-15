@@ -152,6 +152,14 @@ public:
 	// staleNow refuses each socket's starts in turn: refused, taken, refused...
 	// (made up: the board's log shows only the errors, 2026-12-15).
 	bool staleAlternate = false;
+	// The next ignoreSelects P0s are answered OK but not taken (made up: a
+	// way for the module's selected socket to differ from the driver's).
+	int ignoreSelects = 0;
+	int busyRefusals = 0;
+	// A start (P5=1/11, P6=1) on a socket in use answers "[TCP  RC] Already
+	// Connected", as C6.2.1.11's code does (Ghidra, 2026-12-15); off: the
+	// simulator's own "socket busy" ERROR.
+	bool busyAlreadyConnected = false;
 	bool _staleSkip[4] = {false, false, false, false};
 	std::string hangOn;                  // hang from the first command starting with this
 	// As the board's module (C3.5.2.7, 2026-12-08) with a second browser's
@@ -709,10 +717,16 @@ private:
 			answerIn(procMs, m);
 		} else if (k == "P0") {
 			if (!num(v, n) || n > 3) return error("socket");
+			if (ignoreSelects > 0) { --ignoreSelects; answerIn(procMs, ""); return; }
 			_sel = static_cast<int>(n);
 			answerIn(procMs, "");
 		} else if (k == "P1") { if (!num(v, n) || n > 1) return error("type"); s.type = static_cast<int>(n); answerIn(procMs, "");
-		} else if (k == "P2") { if (!num(v, n) || n > 65535) return error("port"); s.lport = static_cast<uint16_t>(n); answerIn(procMs, "");
+		} else if (k == "P2") {
+			if (!num(v, n) || n > 65535) return error("port");
+			// A running server stays on the port it was bound to (an inference
+			// from C6.2.1.11's code: P2 sets a field, the bind is at the start).
+			if (s.st != MSock::Server && s.st != MSock::ServerConn && s.st != MSock::UdpServer) s.lport = static_cast<uint16_t>(n);
+			answerIn(procMs, "");
 		} else if (k == "P3") { if (!IpAddress::parse(v.c_str(), s.rip)) return error("ip"); answerIn(procMs, "");
 		} else if (k == "P4") { if (!num(v, n) || n == 0 || n > 65535) return error("port"); s.rport = static_cast<uint16_t>(n); answerIn(procMs, "");
 		} else if (k == "P8") { if (!num(v, n)) return error("backlog"); answerIn(procMs, "");
@@ -751,6 +765,10 @@ private:
 				answerIn(procMs, "");
 			} else if (v == "1" || v == "11") {   // Zephyr's 1, ST's 11 ("multi accept"): the same here
 				if (!_linked) return error("not linked");
+				if (s.st != MSock::Idle && busyAlreadyConnected) {
+					++busyRefusals;
+					return answerIn(procMs, "[TCP  RC] Already Connected\r\nERROR: Unknown Error\r\nUsage: P5 ", false);
+				}
 				if (s.st != MSock::Idle) return error("socket busy");
 				if (s.lport == 0) return error("no local port");
 				const MSock::St want = s.type == 1 ? MSock::UdpServer : MSock::Server;

@@ -2069,6 +2069,35 @@ static void testStaleServersReset() {
 	}
 }
 
+// C6.2.1.11's code (Ghidra): "Already Connected" means the selected
+// socket's slot is in use, and P5 acts on the socket P0 last selected. A P0
+// the module didn't take sends a listen on socket 1 to socket 0's running
+// server: refused. The driver sends P0 again, and the listen takes; no reset.
+static void testReselectOnAlreadyConnected() {
+	std::printf("\"Already Connected\": P0 sent again\n");
+	Rig r;
+	r.sim.busyAlreadyConnected = true;
+	check(r.up(), "LinkUp");
+	check(r.chip->listen(0, 80), "listen() 80");
+	check(r.runUntil(1000, [&] { return r.host.has(0, SocketEvent::Listening); }), "80 listening");
+	r.sim.ignoreSelects = 1;
+	const size_t from = r.sim.cmds.size();
+	r.chip->listen(1, 81);
+	check(r.runUntil(2000, [&] { return r.host.has(1, SocketEvent::Failed); }), "81 refused (went to socket 0)");
+	check(r.sim.busyRefusals == 1 && r.chip->stats().alreadyRefused == 1, "refused \"Already Connected\"");
+	for (int i = 0; i < 20 && !r.host.has(1, SocketEvent::Listening); ++i) {
+		r.chip->listen(1, 81);
+		r.run(200);
+	}
+	std::string seq;
+	for (size_t i = from; i < r.sim.cmds.size(); ++i)
+		if (r.sim.cmds[i][0] == 'P' && r.sim.cmds[i][1] != '?') seq += r.sim.cmds[i] + " ";
+	std::printf("  (%s)\n", seq.c_str());
+	check(r.sim.count("P0=1") >= 2, "P0=1 sent again before the retry");
+	check(r.host.has(1, SocketEvent::Listening) && r.sim.listening(1), "81 listening on socket 1");
+	check(r.chip->stats().staleResets == 0 && r.chip->stats().restarts == 0, "no reset");
+}
+
 int main() {
 	testStartup();
 	testJoin();
@@ -2090,6 +2119,7 @@ int main() {
 	testServerRestartsLeak();
 	testServerAfterRejoin();
 	testStaleServersReset();
+	testReselectOnAlreadyConnected();
 	testCleanupFailsOtherServers();
 	testPeerAfterMessages();
 	testServerGoneUnseen();

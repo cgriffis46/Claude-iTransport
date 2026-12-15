@@ -9,6 +9,13 @@ pull request, newest first.
 
 ### 2026-12-15
 
+#### Removed
+
+- The L432KC ATWINC1500 bring-up's CubeIDE `.cproject` no longer passes a
+  Wi-Fi network and passphrase on CMake's command line: they come from the
+  git-ignored `Core/Inc/wifi_secrets.h` (copy `wifi_secrets.h.example`), as
+  `config.h` already allowed.
+
 #### Added
 
 - CLAUDE.md: a "Future projects" list: our own firmware for the ISM43362

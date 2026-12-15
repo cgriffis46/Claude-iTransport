@@ -7,6 +7,20 @@ pull request, newest first.
 
 ## Unreleased
 
+### 2026-12-15
+
+#### Added
+
+- `iAudio/`: `audio::iAudioSource`, `MemoryAudioSource` and `AudioRing<N>`
+  (an SPSC ring a reader thread fills), and the VS1053b codec driver
+  (`vs1053`, `xvs1053`; Adafruit 1381): start-up, MP3 and Ogg played in 32
+  byte chunks on DREQ, the datasheet's end-of-file and cancel sequences,
+  volume, bass, the stream's format/bitrate/time, the sine test. Checked
+  against VLSI's VS1053b datasheet v1.20 and Adafruit's schematic on a
+  simulated chip (`SimVs1053`, byte by byte); `vs1053_test` 167 checks, 16
+  deliberate breaks caught. 4.7 KB code on a Cortex-M4. Not run on a chip;
+  no SD card driver yet.
+
 ### 2026-12-13
 
 #### Added
@@ -28,6 +42,9 @@ pull request, newest first.
   `prog` commands' side). Programs load from a stream. `upy_thread_test`
   (65) and `upy_lfs_test` (42), ASan/UBSan and TSan clean; 12 deliberate
   breaks caught. Not run on a chip or a real RTOS.
+- `HARDWARE.md`: the parts on hand that still need a driver, or a run on
+  the part (VS1053B, SCD30, AS7262, Si5351A, MCP4725, BNO085), with
+  their buses and I2C addresses.
 
 #### Fixed
 
@@ -52,9 +69,6 @@ pull request, newest first.
   load through a reader of our own that raises instead. `upy_test` (97
   checks, ASan/UBSan and TSan clean, 9 deliberate breaks caught); not run on
   a chip.
-- `HARDWARE.md`: the parts on hand that still need a driver, or a run on
-  the part (VS1053B, SCD30, AS7262, Si5351A, MCP4725, BNO085), with
-  their buses and I2C addresses.
 
 ### 2026-12-09
 

@@ -15,7 +15,6 @@ checked.
 
 | Part | Board | What it is | Bus | Driver | Order |
 | --- | --- | --- | --- | --- | --- |
-| VS1053B | Adafruit 1381 (breakout with microSD) | MP3/Ogg/AAC/WMA/MIDI decoder, Ogg/ADPCM encoder | SPI: SCI (registers, XCS), SDI (data, XDCS), DREQ, RESET; the card has its own CS on the same bus | none | 1 |
 | SCD30 | Sensirion module (Adafruit 4867 if it's the breakout) | NDIR CO2 with temperature and humidity | I2C 0x61 (100 kHz at most, stretches the clock) or Modbus RTU (SEL high, 19200) | none (STM32_Static_Lib_Src's `STM32L4xx_SCD30_Static_Lib` has an empty class only) | 2 |
 | AS7262 | Adafruit 3779 | 6-channel visible spectral sensor | I2C 0x49, with a virtual register interface behind 3 physical registers; or UART AT commands | none | |
 | Si5351A | Adafruit 2045 | clock generator, 3 outputs, 25 MHz crystal | I2C 0x60 | none | |
@@ -25,6 +24,7 @@ checked.
 
 | Part | Board | Driver | State |
 | --- | --- | --- | --- |
+| VS1053B | Adafruit 1381 (breakout with microSD) | `iAudio/vs1053` (`vs1053`, `xvs1053`), 2026-12-15 | plays MP3/Ogg from an `iAudioSource`, sine test; checked on a simulated chip against VLSI's datasheet v1.20 and Adafruit's schematic. Needs the L432KC pins (XCS, XDCS, SDCS, DREQ, XRESET) and an SD card driver for files |
 | BNO085 | Adafruit 4754 | `isensor/bno085` (`xBNO085`) | a UART-SHTP framer only: no SHTP header, channel or report parsing, nothing sent |
 
 ## I2C addresses on one bus

@@ -85,6 +85,8 @@ iWeather/                a weather station's own logic: rain/ (the tipping-
 iMicroPython/            MicroPython (v1.24.1's embed port) as the PLC's
                          interpreter: precompiled user programs in an RTOS
                          thread, the tags through the `plc` module
+iAudio/                  audio: `iAudioSource`, `AudioRing`, and the VS1053b
+                         codec (vs1053/) playing MP3 and Ogg files
 ```
 
 safeTransport (the Safe interface, safety devices and zones, the safety
@@ -1342,6 +1344,79 @@ ATWINC1500. `README.md` is the user's side.
 - Not yet: the Feather F405 firmware; nothing run on a chip or under a real
   RTOS.
 
+### iAudio
+The owner's parts list (2026-12-13, `HARDWARE.md`): the VS1053b on Adafruit's
+1381 breakout first, playing MP3 and Ogg files from the breakout's microSD
+card; slow SPI first, the speed later (the owner's choices, 2026-12-15).
+First board: the NUCLEO-L432KC. Checked against VLSI's VS1053b datasheet
+v1.20 and Adafruit's 1381 schematic (the owner's copies).
+- `inc/iAudioSource.h` (`audio::`): `iAudioSource` (`read(buf, max)` never
+  waits, `ended()`, `failed()`) and `MemoryAudioSource`. `inc/AudioRing.h`:
+  `AudioRing<N>`, single producer and consumer, atomic loads and stores
+  only (`write`, `finish`, `fail` on the producer's side). The SD card is to
+  be read by a thread of its own into a ring (FatFs blocks); the player
+  takes from it without waiting. Not written yet: the SD card's driver.
+- The board (Adafruit 1381's schematic): a 12.288 MHz crystal (SC_FREQ 0),
+  GPIO0-7 pulled down (no MIDI mode, no SPI boot), XCS/XDCS/SDCS/XRESET
+  through a 74HC4050 with 100K pull-ups, XRESET also an RC (100K, 0.1 uF),
+  MISO shared by the card and the codec, not buffered.
+- `vs1053/` (`vs1053`, static; namespace `vs10xx` for the registers and
+  pins): `vs1053` on `SensorStateMachine` over `vs10xx::Bus`, two
+  `iBlockTransport`s (SCI on XCS, SDI on XDCS: two `SpiBlockTransport`s on
+  one SPI handle and bus mutex) and `vs10xx::iPins` (DREQ, XRESET if
+  wired). A plain class in a .cpp, not a template.
+  - Start-up (10.2): XRESET 2 ms, then 2 ms ticks before DREQ is believed,
+    DREQ high within 100 ms (a soft reset when XRESET isn't wired);
+    SCI_STATUS version 4 (0 or 0xFFFF: no chip), SCI_MODE SM_SDINEW; MODE,
+    CLOCKF (0x8800 by default, 4.5x, the datasheet's recommendation;
+    section 10.2's 0x9800 is over the maximum, Adafruit uses 0x6000), VOL
+    and BASS written, CLOCKF and VOL read back, the extra parameters'
+    version (X:0x1E02) read.
+  - An op queue (12) for SCI: each operation only with DREQ high, and the
+    slow ones (MODE with SM_RESET, CLOCKF, AUDATA, AIADDR) wait 2 ticks
+    before DREQ is looked at (it falls 16-40 CLKI after an operation; the
+    fast registers' busy time is shorter than the next transfer at 1.75 MHz:
+    the reasoning in vs1053.h, to be done again for a faster clock).
+  - Playing (10.5.1): 32 bytes a DREQ, XDCS raised between; DECODE_TIME
+    written 0 twice at the start; at the end endFillByte (X:0x1E06), 2052 of
+    it, SM_CANCEL, 32 at a time until it clears; after 2048 a soft reset.
+    `stop()` (10.5.2): SM_CANCEL, the file sent on (fill when the source has
+    nothing), checked each 32 bytes, a soft reset after 2048 bytes or 1 s,
+    then 2052 fill bytes. A soft reset writes MODE, CLOCKF, VOL and BASS
+    again. Results: Ended, Stopped, SourceFailed (the source's `failed()`; what it
+    gave is ended as a whole file is), Fault.
+  - `info()` every `infoPeriodMs` (1 s) while playing: HDAT0/1 decoded
+    (format, MPEG bitrate and sample rate from 9.6.9's tables), DECODE_TIME,
+    AUDATA (rate, stereo). `setVolume()` (0xFF refused: analog powerdown),
+    `setBass()`, `sineTest(n)` (10.12.1, from a reset with SM_TESTS) and
+    `endTest()`; `sineTestHz(n)` rounds to the nearest Hz.
+  - Faults: no chip, wrong version, MODE wrong, CLOCKF/VOL not read back,
+    DREQ low over `dreqTimeoutMs` (2 s), the bus; started again after 1 s.
+  - `xvs1053` (CMSIS-RTOS2, flag 0x00080000, ms to kernel ticks;
+    `onDreqFromIsr()` wakes it; a request pending means no sleep).
+  - The SPI clock isn't changed: 1.75 MHz at most (SCI reads at CLKI/7 at
+    1.0x XTALI), 1.25 MHz (80 MHz / 64) on the L432KC, about 150 KB/s.
+  - 4.7 KB code, 388 bytes an instance over the transports (M4F, gnu++14
+    -Os, xPack GCC 14.2.1).
+- `test/sim/SimVs1053.h`: the chip byte by byte in ns, from the datasheet
+  (DREQ's detect delay and busy times, the FIFO, CLOCKF's CLKI, the SPI
+  limits, stream recognition and byte rates, HDAT/AUDATA/DECODE_TIME,
+  SM_CANCEL, WRAM parameters, the sine test) and counters for every misuse
+  (`early`: an operation finished before DREQ rose; SCI with DREQ low;
+  FIFO overflow; too fast; both selected; bursts over 32 bytes; SCI before
+  boot). Made up: reset values beyond MODE/STATUS, a soft reset clearing
+  CLOCKF, scan rate, cancel latency, DREQ high in reset (`dreqGlitch`).
+  Over a bare transport and the real `SpiBlockTransport` (HAL faked).
+  `vs1053_test` (167 checks): start-up variants (no XRESET, absent, wrong
+  version, stuck DREQ, CLOCKF ignored), MP3 and Ogg played with fill bytes
+  0x00 and 0x5A, stop and a cancel that never clears, a bursty ring, a
+  failing source, faults, volume and bass, sine test, a 200 ns driver loop,
+  ms counter wrap, `xvs1053`'s sleeps. 16 deliberate breaks caught.
+- Not run on a chip. Not done: the SD card, SPI speed changes, VLSI's
+  patches and plugins (FLAC, real-time MIDI), recording, seeking,
+  SS_REFERENCE_SEL (the firmware clears it on each volume write, 9.6.2),
+  I2S.
+
 ### iAuth
 The owner's choices (2026-12-07): a terminal login with no password in the
 firmware (a new device, or one after a factory reset, asks at the serial
@@ -2460,13 +2535,16 @@ cmake -S iRadio -B build -DSENSOR_FW_HARDWARE=HOST \
 cmake -S iCan -B build -DSENSOR_FW_HARDWARE=HOST \
       -DITRANSPORT_BUILD_WIRINGPI=OFF -DSENSOR_FW_BUILD_TESTS=ON   # mcp2515_test (+ mcp2515_ref_test, bxcan_test, bxcan_defs_test with their dirs)
 cmake -S iAuth -B build -DSENSOR_FW_BUILD_TESTS=ON                 # auth_test
+cmake -S iAudio -B build -DSENSOR_FW_HARDWARE=HOST \
+      -DITRANSPORT_BUILD_WIRINGPI=OFF -DSENSOR_FW_BUILD_TESTS=ON   # vs1053_test
 cmake -S iMicroPython -B build -DSENSOR_FW_BUILD_TESTS=ON \
       [-DLITTLEFS_DIR=<littlefs v2.9.3>]                          # upy_test, upy_thread_test (+ upy_lfs_test)
 cmake -S iWeather -B build -DSENSOR_FW_BUILD_TESTS=ON \
       [-DLITTLEFS_DIR=<littlefs v2.9.3>]                          # rain and wind tests (wind uses itransport's headers)
 ```
 
-Last known results: iDisplay 30 (2026-12-13: prog_upload_test new, with
+Last known results: iAudio 17 at levels 0 and 3 (2026-12-15: vs1053_test
+and itransport's 16). iDisplay 30 (2026-12-13: prog_upload_test new, with
 MPY_CROSS; shell_auth_test 190), iMicroPython 3 with LITTLEFS_DIR (upy_test,
 upy_thread_test, upy_lfs_test; ASan/UBSan and TSan). iNetTransport 58 with MBEDTLS_DIR, LITTLEFS_DIR,
 STM32L4_HAL_DIR, ISM43362_REF_DIR and L475_EXAMPLES_DIR, at levels 0 and 3
@@ -2814,9 +2892,13 @@ which records the commit in `SOURCE.txt`; fix bugs here, then sync.
     programs precompiled to .mpy, the tags through a `plc` module.
 64. User programs from the console: xShell's `prog` commands and upload
     tool, `xMpThread` (the program's RTOS thread) and `LittleFsProgramStore`.
+65. `iAudio/`: audio sources and rings, and the VS1053b codec (Adafruit 1381)
+    playing MP3 and Ogg files, on a simulated chip.
 
 ## Open items
 
+- `iAudio`: the VS1053b driver has run only on `SimVs1053`; no SD card
+  driver yet (the owner's audio comes from the breakout's microSD).
 - Web security: the captive portal's parts and run-time users exist (see
   above), but none has run on an ESP32 or been compiled with ESP-IDF's
   toolchain. How each OS's sign-in sheet takes a self-signed certificate

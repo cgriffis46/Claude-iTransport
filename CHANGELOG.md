@@ -9,7 +9,17 @@ pull request, newest first.
 
 ### 2026-12-15
 
-#### Fixed
+#### Changed
+
+- ISM43362: a server's set-up is now Inventek's multi-accept recipe (its
+  AT command table and TCP multi-accept flow chart, the owner's copies):
+  P1=0, P2, P8=`Param::backlog` (6, held to the chart's 0..6; was always 1),
+  PK=1,`keepAliveMs` (3000; 0 leaves it out), P5=11. ST's
+  ES_WIFI_StartServerSingleConn sends the same PK=1,3000. With backlog 1
+  the module likely refused a second browser's connection while serving one
+  (general knowledge of listen queues, not seen on the module).
+  `SimIsm43362` records P8 (0..6) and PK per socket. `Ism43362_test`: the
+  order, the settings, a client sends neither. Not run on the board.
 
 - ISM43362: after a start refused "Already Connected" the next command sends
   P0 again. Inventek's C6.2.1.11 firmware, decompiled with Ghidra, answers so

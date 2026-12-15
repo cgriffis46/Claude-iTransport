@@ -1442,14 +1442,23 @@ bool Ism43362::nextSockReq(uint8_t s, uint32_t nowMs) {
 	case 2: put("P1=0\r"); return sockCmd(s, Op::SetType, _p.cmdTimeoutMs, nowMs);   // TCP
 	case 3: put("P2="); putU(k.localPort); put("\r"); return sockCmd(s, Op::SetLocalPort, _p.cmdTimeoutMs, nowMs);
 	case 4:
-		if (server) { put("P8=1\r"); return sockCmd(s, Op::SetBacklog, _p.cmdTimeoutMs, nowMs); }
+		if (server) { put("P8="); putU(_p.backlog > 6 ? 6 : _p.backlog); put("\r"); return sockCmd(s, Op::SetBacklog, _p.cmdTimeoutMs, nowMs); }
 		put("P3="); putIp(k.ip); put("\r");
 		return sockCmd(s, Op::SetRemoteIp, _p.cmdTimeoutMs, nowMs);
 	case 5:
-		if (server) { put(_p.keepListening ? "P5=11\r" : "P5=1\r"); return sockCmd(s, Op::Start, _p.cmdTimeoutMs, nowMs); }
+		if (server) {
+			if (_p.keepAliveMs) {
+				put("PK=1,"); putU(_p.keepAliveMs); put("\r");
+				return sockCmd(s, Op::SetBacklog, _p.cmdTimeoutMs, nowMs);   // a set-up step like P8
+			}
+			k.step = 6;
+			put(_p.keepListening ? "P5=11\r" : "P5=1\r");
+			return sockCmd(s, Op::Start, _p.cmdTimeoutMs, nowMs);
+		}
 		put("P4="); putU(k.port); put("\r");
 		return sockCmd(s, Op::SetRemotePort, _p.cmdTimeoutMs, nowMs);
 	case 6:
+		if (server) { put(_p.keepListening ? "P5=11\r" : "P5=1\r"); return sockCmd(s, Op::Start, _p.cmdTimeoutMs, nowMs); }
 		put("P6=1\r");
 		return sockCmd(s, Op::Start, _p.connectTimeoutMs, nowMs);
 	default:

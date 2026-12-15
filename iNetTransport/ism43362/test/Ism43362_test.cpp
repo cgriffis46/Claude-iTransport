@@ -2098,6 +2098,45 @@ static void testReselectOnAlreadyConnected() {
 	check(r.chip->stats().staleResets == 0 && r.chip->stats().restarts == 0, "no reset");
 }
 
+// Inventek's multi-accept recipe and flow chart: PK=1,3000, P1=0, P2, P8=6,
+// P5=11. The backlog and keep-alive are settings (0..6; 0 ms: no PK).
+static void testServerSetup() {
+	std::printf("server set-up: backlog and keep-alive\n");
+	{
+		Rig r;
+		check(r.up(), "LinkUp");
+		check(r.chip->listen(0, 80), "listen()");
+		check(r.runUntil(1000, [&] { return r.host.has(0, SocketEvent::Listening); }), "Listening");
+		std::string seq;
+		for (auto& c : r.sim.cmds)
+			if (c == "P1=0" || c == "P2=80" || c.compare(0, 2, "P8") == 0 || c.compare(0, 2, "PK") == 0 || c.compare(0, 2, "P5") == 0)
+				seq += c + " ";
+		std::printf("  (%s)\n", seq.c_str());
+		check(seq == "P1=0 P2=80 P8=6 PK=1,3000 P5=11 ", "P8=6 and PK=1,3000 before P5=11");
+		check(r.sim.socketBacklog(0) == 6 && r.sim.socketKeepAlive(0) == 3000, "on the server's socket");
+		check(r.clean(), "no misuse");
+	}
+	{
+		Param p;
+		p.backlog = 9;          // past the module's range: 6
+		p.keepAliveMs = 0;      // no PK
+		Rig r(p);
+		check(r.up(), "LinkUp");
+		check(r.chip->listen(2, 81), "listen()");
+		check(r.runUntil(1000, [&] { return r.host.has(2, SocketEvent::Listening); }), "Listening");
+		check(r.sim.count("P8=6") == 1 && r.sim.count("PK") == 0, "backlog held to 6, no PK");
+		check(r.sim.socketBacklog(2) == 6 && r.sim.socketKeepAlive(2) == 0, "as the module took them");
+	}
+	{
+		// A client connection sends neither.
+		Rig r;
+		check(r.up(), "LinkUp");
+		check(r.chip->connect(1, kEcho, 7, 0), "connect()");
+		check(r.runUntil(3000, [&] { return r.host.has(1, SocketEvent::Connected); }), "Connected");
+		check(r.sim.count("P8") == 0 && r.sim.count("PK") == 0, "no P8 or PK for a client");
+	}
+}
+
 int main() {
 	testStartup();
 	testJoin();
@@ -2111,6 +2150,7 @@ int main() {
 	testClient(true, true);
 	testClientFaults();
 	testServer();
+	testServerSetup();
 	testServerKeptByClients();
 	testServerManyClients();
 	testReleaseSettle();

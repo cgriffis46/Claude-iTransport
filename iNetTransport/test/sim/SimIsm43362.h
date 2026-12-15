@@ -401,6 +401,8 @@ public:
 
 	bool linked() const { return _linked; }
 	bool connected(int s) const { return s >= 0 && s < 4 && (_s[s].st == MSock::Client || _s[s].st == MSock::ServerConn); }
+	int socketBacklog(int s) const { return _s[s].backlog; }
+	int socketKeepAlive(int s) const { return _s[s].keepAliveMs; }
 	bool listening(int s) const { return s >= 0 && s < 4 && _s[s].st == MSock::Server; }
 	bool idleSocket(int s) const { return _s[s].st == MSock::Idle; }
 	size_t pendingMessages() const { return _msgs.size(); }
@@ -421,6 +423,7 @@ private:
 		std::deque<Dgram> dgrams;
 		int type = 0;
 		uint16_t lport = 0, rport = 0;
+		int backlog = 0, keepAliveMs = 0;   // the last P8 and PK on this socket
 		IpAddress rip;
 		IpAddress peer;
 		uint16_t peerPort = 0;
@@ -729,8 +732,17 @@ private:
 			answerIn(procMs, "");
 		} else if (k == "P3") { if (!IpAddress::parse(v.c_str(), s.rip)) return error("ip"); answerIn(procMs, "");
 		} else if (k == "P4") { if (!num(v, n) || n == 0 || n > 65535) return error("port"); s.rport = static_cast<uint16_t>(n); answerIn(procMs, "");
-		} else if (k == "P8") { if (!num(v, n)) return error("backlog"); answerIn(procMs, "");
-		} else if (k == "P9" || k == "PK") { answerIn(procMs, "");   // ST sends them (P9=2, PK=1,3000); meaning not modelled
+		} else if (k == "P8") {   // 0..6, Inventek's flow chart
+			if (!num(v, n) || n > 6) return error("backlog");
+			s.backlog = static_cast<int>(n);
+			answerIn(procMs, "");
+		} else if (k == "PK") {   // keep-alive: "0" or "1,<ms>" (Inventek's PK=1,3000); recorded, not modelled
+			uint32_t ms = 0;
+			if (v == "0") s.keepAliveMs = 0;
+			else if (v.compare(0, 2, "1,") == 0 && num(v.substr(2), ms) && ms > 0 && ms <= 65535) s.keepAliveMs = static_cast<int>(ms);
+			else return error("keep-alive");
+			answerIn(procMs, "");
+		} else if (k == "P9") { answerIn(procMs, "");   // ST sends P9=2; meaning not modelled
 		} else if (k == "P5") {
 			if (!_ap) _sockUsed = true;
 			const bool staleHere = staleNow && (staleSocket < 0 || staleSocket == _sel) && v != "0" && v != "10" &&

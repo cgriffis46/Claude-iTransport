@@ -1806,7 +1806,8 @@ then a bring-up firmware (written, not run on the board yet: below).
   seemed to end the server (port 80 shut): an "Accepted" for a listening
   socket's port with no peer at the next P? makes it listen again. Its web
   connections close after one request (WEB_REQUESTS_PER_CONNECTION).
-  Server: P6=0, P5=0, P1=0, P2, P8=1, P5=11 (P6=0 and P5=0 only when that
+  Server: P6=0, P5=0, P1=0, P2, P8=`backlog` (6; was 1), PK=1,`keepAliveMs`
+  (3000; Inventek's multi-accept recipe and flow chart, ST's too), P5=11 (P6=0 and P5=0 only when that
   socket runs a client or server: on the board's C3.5.2.7, 2026-12-08, P5=0
   on any socket answered "[TCP TSK] Killed" and stopped another socket's
   server). A served connection ends with P5=10 and the module's server

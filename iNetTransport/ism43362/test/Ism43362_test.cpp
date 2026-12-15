@@ -1956,6 +1956,7 @@ static void testStaleServersReset() {
 	// staleStartResets 0: the old way, P5=0 and retry for ever.
 	Param o;
 	o.staleStartResets = 0;
+	o.staleWindowCount = 0;
 	Rig w(o);
 	w.sim.stopsLikeBoard = true;
 	w.sim.messagesAhead = true;
@@ -1968,6 +1969,104 @@ static void testStaleServersReset() {
 	for (int i = 0; i < 20; ++i) { w.chip->listen(0, 80); w.run(200); }
 	check(w.host.count(0, SocketEvent::Listening) == 1 && w.chip->stats().staleResets == 0,
 	      "off: refused for good, as on the board");
+
+	// The board, 2026-12-15, under four web clients: the refusals began with
+	// the link up (no CS 0, no CD, no rejoin), P5=1 (the responder) and P5=11
+	// (the web server) taking turns. A reset must still come.
+	{
+		Seen seen2;
+		Param pb;
+		pb.responder = &resp;
+		pb.responderPort = 7;
+		pb.faultCtx = &seen2;
+		pb.faultTap = p.faultTap;
+		Rig b(pb);
+		b.sim.stopsLikeBoard = true;
+		b.sim.messagesAhead = true;
+		check(b.up(), "LinkUp");
+		check(b.runUntil(3000, [&] { return b.chip->responderRunning(); }), "the responder runs");
+		check(b.chip->listen(0, 80), "listen()");
+		check(b.runUntil(1000, [&] { return b.host.has(0, SocketEvent::Listening); }), "Listening");
+		check(b.sim.remoteConnect(80, IpAddress(192, 168, 1, 216), 50002) == 0, "a browser connects");
+		check(b.runUntil(4000, [&] { return b.host.has(0, SocketEvent::Connected); }), "Connected");
+		b.sim.staleNow = true;
+		// The browser goes; the server's connection fails, xHttpServer closes
+		// and listens again every 200 ms.
+		b.chip->close(0);
+		b.sim.udpSend(7, IpAddress(192, 168, 1, 77), 5353, {'a'});
+		for (int i = 0; i < 60 && b.chip->stats().staleResets == 0; ++i) {
+			b.chip->listen(0, 80);
+			b.run(200);
+		}
+		std::printf("  (refusals %d, staleResets %u, restarts %u)\n", b.sim.staleRefusals,
+		            (unsigned)b.chip->stats().staleResets, (unsigned)b.chip->stats().restarts);
+		check(b.chip->stats().staleResets >= 1, "refused with the link up: the module is reset");
+	}
+	{
+		// Only the responder's socket refused; the web server starts fine in
+		// between (as the board went on serving pages).
+		Param pc;
+		pc.responder = &resp;
+		pc.responderPort = 7;
+		Rig c(pc);
+		c.sim.stopsLikeBoard = true;
+		c.sim.messagesAhead = true;
+		check(c.up(), "LinkUp");
+		check(c.runUntil(3000, [&] { return c.chip->responderRunning(); }), "the responder runs");
+		check(c.chip->listen(0, 80), "listen()");
+		check(c.runUntil(1000, [&] { return c.host.has(0, SocketEvent::Listening); }), "Listening");
+		c.sim.staleNow = true;
+		c.sim.staleSocket = 3;
+		c.sim.udpSend(7, IpAddress(192, 168, 1, 77), 5353, {'a'});
+		c.chip->close(0);
+		for (int i = 0; i < 100 && c.chip->stats().staleResets == 0; ++i) {
+			if (!c.host.has(0, SocketEvent::Listening) || c.host.count(0, SocketEvent::Failed) > 0) c.chip->listen(0, 80);
+			c.run(200);
+		}
+		std::printf("  (responder only: refusals %d, staleResets %u, cleanups %u, listening %d)\n", c.sim.staleRefusals,
+		            (unsigned)c.chip->stats().staleResets, (unsigned)c.chip->stats().cleanups,
+		            c.host.count(0, SocketEvent::Listening));
+		check(c.chip->stats().staleResets >= 1, "the responder refused while the web server starts: still a reset");
+	}
+	// Each socket's starts refused and taken in turn: the in-a-row count never
+	// reaches 2 on any socket, but six refusals within 30 s reset the module.
+	for (int window = 1; window >= 0; --window) {
+		Param pd;
+		pd.responder = &resp;
+		pd.responderPort = 7;
+		if (!window) pd.staleWindowCount = 0;
+		Rig d(pd);
+		d.sim.stopsLikeBoard = true;
+		d.sim.messagesAhead = true;
+		check(d.up(), "LinkUp");
+		check(d.runUntil(3000, [&] { return d.chip->responderRunning(); }), "the responder runs");
+		check(d.chip->listen(0, 80), "listen()");
+		check(d.runUntil(1000, [&] { return d.host.has(0, SocketEvent::Listening); }), "Listening");
+		d.sim.staleNow = true;
+		d.sim.staleAlternate = true;
+		uint32_t firstMs = 0, resetMs = 0;
+		d.sim.udpSend(7, IpAddress(192, 168, 1, 77), 5353, {'a'});
+		d.chip->close(0);
+		for (int i = 0; i < 300 && d.chip->stats().staleResets == 0; ++i) {
+			// xHttpServer listens again every 200 ms once its listen ended.
+			d.chip->listen(0, 80);
+			d.run(200);
+			if (firstMs == 0 && d.chip->stats().alreadyRefused > 0) firstMs = d.now;
+			if (d.chip->stats().staleResets) resetMs = d.now;
+		}
+		std::printf("  (in turn, window %s: refusals %d, alreadyRefused %u, staleResets %u, %u ms after the first)\n",
+		            window ? "on" : "off", d.sim.staleRefusals, (unsigned)d.chip->stats().alreadyRefused,
+		            (unsigned)d.chip->stats().staleResets, resetMs ? resetMs - firstMs : 0);
+		check(d.chip->stats().alreadyRefused >= 2, "refusals counted");
+		if (window) {
+			check(d.chip->stats().staleResets == 1 && resetMs - firstMs <= 30000,
+			      "refused in turn with starts between: a reset within the window");
+			d.sim.staleNow = false;
+			check(d.runUntil(20000, [&] { return d.chip->responderRunning(); }), "the responder back");
+		} else {
+			check(d.chip->stats().staleResets == 0, "window off: no reset (the hole the board fell in)");
+		}
+	}
 }
 
 int main() {

@@ -9,6 +9,27 @@ pull request, newest first.
 
 ### 2026-12-15
 
+#### Fixed
+
+- ISM43362: server starts refused "[TCP  RC] Already Connected" now reset the
+  module when 6 come within 30 s on any sockets (`Param::staleWindowCount`,
+  `staleWindowMs`), whatever started between them, and the 2-in-a-row rule
+  counts each socket apart. On the board, under four web clients with the
+  link up, the web server's P5=11 and the UDP responder's P5=1 were refused
+  in turn for minutes (errors 103 to 315 in 8 min) with no reset: the shared
+  in-a-row count was likely cleared by the starts that worked between them.
+  `stats().alreadyRefused` counts the refusals. `Ism43362_test`: each
+  socket's starts refused and taken in turn (`SimIsm43362::staleAlternate`,
+  made up) reset within the window, and without it 175 refusals go by with
+  none, as on the board; both servers, or the responder alone, refused with
+  the link up. 3 deliberate breaks caught. Not run on the board.
+
+#### Added
+
+- iDisplay's shell: `wifi trace [n]` (admin; 200 by default, 0 stops it,
+  5000 at most) through `iWifiSetup::trace()` (false by default: "no trace
+  here"). `shell_auth_test` 199.
+
 #### Removed
 
 - The L432KC ATWINC1500 bring-up's CubeIDE `.cproject` no longer passes a

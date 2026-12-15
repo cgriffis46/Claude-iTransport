@@ -176,6 +176,7 @@ Stats Ism43362::stats() const {
 	s.relistens = _stRelistens.load(std::memory_order_relaxed);
 	s.cleanups = _stCleanups.load(std::memory_order_relaxed);
 	s.staleResets = _stStaleResets.load(std::memory_order_relaxed);
+	s.alreadyRefused = _stAlreadyRefused.load(std::memory_order_relaxed);
 	s.peerPolls = _stPeerPolls.load(std::memory_order_relaxed);
 	s.peerOnAccept = _stPeerOnAccept.load(std::memory_order_relaxed);
 	s.acceptsInMr = _stAcceptsInMr.load(std::memory_order_relaxed);
@@ -495,7 +496,8 @@ void Ism43362::startReset(uint32_t nowMs) {
 	_op = Op::None;
 	_udp = Udp();   // nothing runs on a module just reset
 	_usedSinceReset = false;
-	_alreadyRefused = 0;
+	memset(_alreadyRefused, 0, sizeof _alreadyRefused);
+	_refusedInWindow = 0;
 }
 
 // --- the command engine ---------------------------------------------------------
@@ -753,11 +755,21 @@ uint32_t Ism43362::fault(uint32_t nowMs, bool timeout, const char* step) {
 // A reset does clear it (the access point's case). The first refusal still
 // gets the P5=0 and a retry; Param::staleStartResets in a row reset the
 // module, reported to faultTap as step "answer (Already Connected)".
-bool Ism43362::startRefused(uint32_t nowMs) {
-	if (_p.staleStartResets == 0) return false;
+bool Ism43362::startRefused(uint8_t sock, uint32_t nowMs) {
 	if (findBytes(_body, _bodyLen, "Already Connected") == nullptr) return false;
-	if (++_alreadyRefused < _p.staleStartResets) return false;
-	_alreadyRefused = 0;
+	++_stAlreadyRefused;
+	bool reset = false;
+	if (_p.staleStartResets != 0 && sock < kSockets && ++_alreadyRefused[sock] >= _p.staleStartResets) reset = true;
+	if (_p.staleWindowCount != 0) {
+		if (_refusedInWindow == 0 || nowMs - _refusedWindowStart >= _p.staleWindowMs) {
+			_refusedWindowStart = nowMs;
+			_refusedInWindow = 0;
+		}
+		if (++_refusedInWindow >= _p.staleWindowCount) reset = true;
+	}
+	if (!reset) return false;
+	memset(_alreadyRefused, 0, sizeof _alreadyRefused);
+	_refusedInWindow = 0;
 	++_stStaleResets;
 	fault(nowMs, false, "answer (Already Connected)");
 	return true;
@@ -1019,14 +1031,14 @@ void Ism43362::finish(Res r, uint32_t nowMs) {
 	case Op::Start: {
 		const bool server = k->want == Sock::Listening;
 		if (r != Res::Ok) {
-			if (server && startRefused(nowMs)) return;
+			if (server && startRefused(static_cast<uint8_t>(si), nowMs)) return;
 			// A refused server start: the module may run one the driver lost
 			// track of on this socket or port; the next set-up stops it first.
 			if (server) _leftoverServer = true;
 			if (sameReq) reqFailed(static_cast<uint8_t>(si));
 			break;
 		}
-		if (server) _alreadyRefused = 0;
+		if (server) _alreadyRefused[si] = 0;
 		// Running on the module even if superseded: a close that follows stops it.
 		k->server = server;
 		k->mode = server ? Sock::Listening : Sock::Established;
@@ -1795,14 +1807,14 @@ void Ism43362::finishUdp(Op op, Res r, uint32_t nowMs) {
 			break;
 		}
 		if (r != Res::Ok) {
-			if (_udp.step == 3 && startRefused(nowMs)) return;
+			if (_udp.step == 3 && startRefused(kUdpSock, nowMs)) return;
 			// P5=1 refused: a server may already run there (a link lost without
 			// a reset): stopped first next time.
 			udpOff(_udp.step == 3, retry);
 			break;
 		}
 		if (++_udp.step > 3) {
-			_alreadyRefused = 0;
+			_alreadyRefused[kUdpSock] = 0;
 			_udp.st = Udp::Running;
 			_udp.step = 0;
 			udpNext(nowMs);

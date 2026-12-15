@@ -499,6 +499,13 @@ struct FakeWifi : iWifiSetup {
     void status(xWifiStatus& out) override { out = st; }
     bool refuseAp = false;
     int aps = 0;
+    bool traceHere = true;
+    int traced = -1;             // the last trace() count
+    bool trace(unsigned n) override {
+        if (!traceHere) return false;
+        traced = (int)n;
+        return true;
+    }
     bool startAccessPoint(char* s, char* p) override {
         ++aps;
         if (refuseAp) return false;
@@ -647,6 +654,19 @@ static void wifi() {
     w.refuseAp = false;
     w.st = xWifiStatus();
 
+    // the trace
+    check(has(r.cmd("help"), "wifi trace [n]"), "wifi trace in help");
+    check(has(r.cmd("wifi trace"), "tracing the next 200 socket answers") && w.traced == 200, "wifi trace: 200");
+    check(has(r.cmd("wifi trace 1000"), "the next 1000") && w.traced == 1000, "wifi trace 1000");
+    check(has(r.cmd("wifi trace 0"), "trace off") && w.traced == 0, "wifi trace 0: off");
+    w.traced = -1;
+    check(has(r.cmd("wifi trace 5001"), "wifi trace [0..5000]") && w.traced == -1, "too many: refused");
+    check(has(r.cmd("wifi trace x"), "wifi trace [0..5000]") && w.traced == -1, "not a number: refused");
+    check(has(r.cmd("wifi trace -1"), "wifi trace [0..5000]") && w.traced == -1, "negative: refused");
+    w.traceHere = false;
+    check(has(r.cmd("wifi trace"), "no trace here"), "none: said so");
+    w.traceHere = true;
+
     // roles
     r.cmd("logout");
     login(r, "op", "oppass123");
@@ -655,6 +675,7 @@ static void wifi() {
     login(r, "view", "viewpass1");
     check(has(r.cmd("wifi forget"), "needs admin") && w.forgets == 2, "viewer: refused");
     check(has(r.cmd("wifi ap"), "needs admin") && w.aps == 2, "viewer: no access point");
+    check(has(r.cmd("wifi trace"), "needs admin") && w.traced == -1, "viewer: no trace");
     r.cmd("logout");
     login(r, "root", "rootpass1");
 

@@ -190,8 +190,18 @@ struct Param {
 	// many times in a row reset the module. On the board (C3.5.2.7,
 	// 2026-12-14, after C0 "Already connected!", CD, C0) every start was
 	// refused so for good, P5=0 between them or not: the web server never
-	// came back. 0: never (the old way, P5=0 and retry).
+	// came back. 0: never (the old way, P5=0 and retry). Counted per socket
+	// (the web server's and the UDP responder's apart), cleared only by that
+	// socket's own successful start.
 	uint8_t  staleStartResets = 2;
+	// And staleWindowCount such refusals on any sockets within staleWindowMs
+	// reset it too, whatever started between them. On the board (2026-12-15,
+	// four browsers' load, no link lost) P5=1 and P5=11 were refused in turn
+	// about every 1.2 s for minutes (errors 103 to 315 in 8 min), the web
+	// server still taking connections between, and no reset came: a shared
+	// in-a-row count was likely cleared by the starts that worked. 0: off.
+	uint8_t  staleWindowCount = 6;
+	uint32_t staleWindowMs = 30000;
 	// A0's own setup page (Inventek's manual DOC-UM-20035-4.3): once a network
 	// is picked there the module joins it as a station and A0 answers with
 	// its "[JOIN   ]" line (an SSID other than the access point's). The
@@ -220,7 +230,8 @@ struct Stats {
 	uint32_t udpIn, udpOut, udpDropped;   // responder datagrams read, replies sent, given up
 	uint32_t udpStarts;   // its UDP server started
 	uint32_t provisioned; // networks joined from A0's setup page, passphrase read (Param::provisioned)
-	uint32_t staleResets; // module resets for servers refused "Already Connected" (Param::staleStartResets)
+	uint32_t staleResets; // module resets for servers refused "Already Connected" (Param::staleStartResets, staleWindowCount)
+	uint32_t alreadyRefused; // server starts refused "Already Connected"
 	uint32_t peerPolls;   // P? sent on listening sockets
 	uint32_t peerOnAccept;// of them, after an "Accepted" message
 	uint32_t acceptsInMr; // "Accepted" messages read in MR's answers
@@ -320,7 +331,7 @@ private:
 	uint32_t fault(uint32_t nowMs, bool timeout, const char* step = nullptr);
 	// A server start refused: "Already Connected" counted toward a reset
 	// (true: the module was reset, the caller returns).
-	bool startRefused(uint32_t nowMs);
+	bool startRefused(uint8_t sock, uint32_t nowMs);
 
 	uint32_t idle(uint32_t nowMs);
 	bool nextJoin(uint32_t nowMs);
@@ -465,7 +476,9 @@ private:
 	// Param::provisioned.
 	bool _fromPage = false;
 	bool _staleJoin = false;      // C0 said "Already connected!": leave (CD) first, then join
-	uint8_t _alreadyRefused = 0;  // server starts refused "Already Connected" in a row
+	uint8_t _alreadyRefused[kSockets] = {};  // server starts refused "Already Connected" in a row, per socket
+	uint8_t _refusedInWindow = 0;            // such refusals since _refusedWindowStart
+	uint32_t _refusedWindowStart = 0;
 	// The module may still run a server the driver no longer knows of (the
 	// link was lost without a reset, or a server start was refused): the next
 	// set-up sends P5=0 first. On the board P5=0 stopped every socket's
@@ -477,7 +490,7 @@ private:
 	std::atomic<uint32_t> _stCommands{0}, _stErrors{0}, _stTimeouts{0}, _stRestarts{0},
 		_stJoins{0}, _stLinkLosses{0}, _stRx{0}, _stTx{0}, _stRelistens{0}, _stCleanups{0},
 		_stApAssigned{0}, _stUdpIn{0}, _stUdpOut{0}, _stUdpDropped{0}, _stUdpStarts{0}, _stProvisioned{0},
-		_stStaleResets{0}, _stPeerPolls{0}, _stPeerOnAccept{0},
+		_stStaleResets{0}, _stAlreadyRefused{0}, _stPeerPolls{0}, _stPeerOnAccept{0},
 		_stAcceptsInMr{0}, _stAcceptsAhead{0};
 };
 

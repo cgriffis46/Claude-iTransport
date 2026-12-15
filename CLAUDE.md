@@ -1858,6 +1858,12 @@ then a bring-up firmware (written, not run on the board yet: below).
   module (`stats().staleResets`, faultTap step "answer (Already
   Connected)"); a single refusal still gets the P5=0 and a retry.
   `SimIsm43362::rejoinStaleSockets` models it (off by default).
+  The in-a-row count is per socket now, and `staleWindowCount` (6) such
+  refusals within `staleWindowMs` (30 s) on any sockets reset it too: on
+  the board (2026-12-15, four web clients, link up) P5=11 and the
+  responder's P5=1 were refused in turn for minutes, starts working between
+  them, and the shared in-a-row count never reached 2
+  (`SimIsm43362::staleAlternate`; `stats().alreadyRefused`).
   A peer is seen when P?'s second
   field isn't 0.0.0.0 (ST's test; ST's own code disagrees on what that field
   is, so only that is relied on). Close: P6=0, P5=10 or P5=0. Receive: R1 (room in
@@ -2374,8 +2380,10 @@ safeTransport isn't run against it):
   application's `iWifiSetup::startAccessPoint()`, which hands back the name
   and password shown; the status line says "access point"), `wifi setup` (a VT100
   screen in the shell's own thread: xScreen gets only arrow keys, the screen
-  needs typing; a lone Esc after 50 ms, status every 2 s, scan timeout 20 s).
-  `shell_auth_test` 145.
+  needs typing; a lone Esc after 50 ms, status every 2 s, scan timeout 20 s),
+  `wifi trace [n]` (`iWifiSetup::trace()`, false by default; 200 lines, 0
+  stops, 5000 at most; the bring-up logs the socket commands' answers and
+  keeps them in its reset log's file). `shell_auth_test` 199.
 - The bring-up (STM32_L475_Examples' `b_l475e_iot01a_bringup`, `TERMINAL_SHELL`, on with
   LittleFS and WEB_HMI): `console.cpp` (`xShell` on USART1, interrupt-driven
   now; users from `/etc/users`, the first admin at the terminal; salts from

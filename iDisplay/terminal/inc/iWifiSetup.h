@@ -57,6 +57,13 @@ public:
         return false;
     }
 
+    // Logs the next `lines` answers to the module's socket commands (a
+    // trace for finding faults; 0 stops it). false: no trace here (the
+    // default). Nothing a trace logs may carry a passphrase.
+    virtual bool trace(unsigned lines) {
+        (void)lines;
+        return false;
+    }
     // WPA2's passphrase rule (IEEE 802.11i, general knowledge): 8..63
     // printable ASCII, or 64 hex digits; empty for an open network.
     static bool passOk(const char* p) {

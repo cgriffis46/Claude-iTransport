@@ -145,6 +145,14 @@ public:
 	// the guess that P5=0 clears it). Counted in staleRefusals.
 	bool rejoinStaleSockets = false;
 	int staleRefusals = 0;
+	// The same refusals with the link up and no rejoin (the board, 2026-12-15,
+	// under four web clients: made up as to why). Set by the test.
+	bool staleNow = false;
+	int staleSocket = -1;   // staleNow on this socket only (-1: every socket)
+	// staleNow refuses each socket's starts in turn: refused, taken, refused...
+	// (made up: the board's log shows only the errors, 2026-12-15).
+	bool staleAlternate = false;
+	bool _staleSkip[4] = {false, false, false, false};
 	std::string hangOn;                  // hang from the first command starting with this
 	// As the board's module (C3.5.2.7, 2026-12-08) with a second browser's
 	// connection waiting: a command taken within this many ms of P5=10's
@@ -711,7 +719,9 @@ private:
 		} else if (k == "P9" || k == "PK") { answerIn(procMs, "");   // ST sends them (P9=2, PK=1,3000); meaning not modelled
 		} else if (k == "P5") {
 			if (!_ap) _sockUsed = true;
-			if (!_ap && _staleForAp && rejoinStaleSockets && _linked && v != "0" && v != "10") {
+			const bool staleHere = staleNow && (staleSocket < 0 || staleSocket == _sel) && v != "0" && v != "10" &&
+				!(staleAlternate && (_staleSkip[_sel] = !_staleSkip[_sel]) == false);
+			if (!_ap && ((_staleForAp && rejoinStaleSockets) || staleHere) && _linked && v != "0" && v != "10") {
 				++staleRefusals;
 				return answerIn(procMs, "[TCP  RC] Already Connected\r\nERROR: Unknown Error\r\nUsage: P5 ", false);
 			}

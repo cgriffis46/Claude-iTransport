@@ -63,6 +63,7 @@ iNetTransport/           network interfaces (W5500 Ethernet, ESP-AT Wi-Fi,
                          storage/ for them (SPI and QSPI flash + LittleFS, FatFs);
                          HTTPS and logins, a captive portal's parts, provision/
                          (the setup AP's rules) and hw/esp32 (ESP-IDF's Wi-Fi, NVS)
+                         and a Modbus TCP server (reads only, modbus/)
 iDisplay/                displays (SSD1306) and a GUI: screens, menus,
                          fields, buttons, a CMSIS-RTOS2 GUI task
 iRadio/                  radios: the Davis ISS receiver on an RFM69 or an
@@ -1719,6 +1720,38 @@ the AP back only by a gesture at the box).
     Not run on a board; the bring-up's WebAuth (HTTPS) and the store are
     phase 4.
 
+### iNetTransport: Modbus TCP server (reads only)
+The owner's choices (2026-12-15): our own server on the MCU (the L475 first),
+not on the Wi-Fi module; reads only for now, because Modbus TCP has no
+authentication. Modbus/TCP Security (TLS on port 802, mutual X.509, the role
+in a certificate extension) is the way to writes later; from general
+knowledge, not read here. Never map a safety output.
+- `modbus/ModbusTcp` (`mbtcp::`, `inet_modbus`): `aduLength()` frames the
+  stream (MBAP: transaction, protocol 0, length 2..254, unit; -1 is a frame
+  nothing can follow), `handleAdu()` answers one ADU into a 260 byte buffer.
+  01/02 bits (1..2000, LSB first), 03/04 registers (1..125); any other
+  function 01; a quantity out of range or a PDU not 5 bytes 03; past 65535
+  02. Big-endian (Modbus's order, not CIP's). The unit is echoed, not
+  checked. Numbers general knowledge of the Modbus specs (not read here),
+  checked against pymodbus.
+- `ModbusTagMap` (an `iModbusData` over an `idisplay::iTagSource`):
+  `TagEntry{table, address, type, tag, scale}`, at most 64; `check()`
+  (names, scale, overlap, past 65535). Handles found on first use and cached
+  (atomics). A read with any unmapped address in it is 02 before a tag is
+  read; a tag that can't be read 04; integers value x scale, rounded half
+  away from zero, 04 if out of range; Float32 NaN passed, infinity 04; a Bool
+  in a register 0/1, a number in a bit nonzero. 32-bit values high word
+  first (`highWordFirst` false swaps); half of one may be read.
+- `hw/freertos/xModbusTcpServer` (compiled by the application): one
+  connection a thread (run several for several clients); `Config{port 502,
+  idleTimeoutMs 60000, writeTimeoutMs 2000}`; a bad frame closes the
+  connection; an ended listen pauses 200 ms. Stats: accepted, requests,
+  exceptions, badFrames, timeouts, listenEnded. Stack 1.5 KB.
+- Cortex-M4F gnu++14 -Os: 2.6 KB code, 272 bytes a map, 56 a server.
+- Tests: `modbus_tcp_test` (60) and `xModbusTcpServer_test_linux` (36,
+  `linux_rtos` + SocketNetDevice; pymodbus via `modbus/test/modbus_client.py`
+  when importable, else skipped). Not run on a board.
+
 ### iNetTransport: UDP responder and NTP server
 - `iUdpResponder` (`iNetTransport/inc`): `respond(from, port, buf, len, cap,
   nowMs)` answers a request in place, in the driver thread; one reply at most.
@@ -2876,6 +2909,8 @@ which records the commit in `SOURCE.txt`; fix bugs here, then sync.
     programs precompiled to .mpy, the tags through a `plc` module.
 64. User programs from the console: xShell's `prog` commands and upload
     tool, `xMpThread` (the program's RTOS thread) and `LittleFsProgramStore`.
+65. A Modbus TCP server, reads only (`iNetTransport/modbus`), over the HMI's
+    tags, checked with pymodbus over real sockets.
 
 ## Open items
 

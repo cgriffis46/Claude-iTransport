@@ -127,6 +127,7 @@ add_subdirectory(winc1500)
 add_subdirectory(ism43362)
 add_subdirectory(sockets)
 add_subdirectory(storage)
+add_subdirectory(modbus)
 
 # HTTPS (tls/), when mbedTLS's source is given.
 set(MBEDTLS_DIR "" CACHE PATH "An mbedTLS 3.6 source tree, for HTTPS (tls/)")
@@ -244,6 +245,20 @@ if(SENSOR_FW_BUILD_TESTS)
             )
             target_link_libraries(SocketNetDevice_test_linux PRIVATE linux_rtos inet_sockets inet_mqtt inet_http)
             add_test(NAME SocketNetDevice_test_linux COMMAND SocketNetDevice_test_linux)
+            # The Modbus TCP server over real sockets, a raw client and
+            # pymodbus (skipped when python3 can't import it).
+            add_executable(xModbusTcpServer_test_linux modbus/test/xModbusTcpServer_test.cpp
+                modbus/hw/freertos/src/xModbusTcpServer.cpp ${XNET_SOURCES}
+                ${IDISPLAY_DIR}/hmi/src/xTagTable.cpp)
+            target_include_directories(xModbusTcpServer_test_linux PRIVATE
+                ${CMAKE_CURRENT_SOURCE_DIR}/hw/freertos/inc
+                ${CMAKE_CURRENT_SOURCE_DIR}/modbus/hw/freertos/inc
+            )
+            target_compile_definitions(xModbusTcpServer_test_linux PRIVATE
+                MODBUS_TEST_DIR="${CMAKE_CURRENT_SOURCE_DIR}/modbus/test")
+            target_link_libraries(xModbusTcpServer_test_linux PRIVATE linux_rtos inet_sockets inet_mqtt inet_http inet_modbus)
+            add_test(NAME xModbusTcpServer_test_linux COMMAND xModbusTcpServer_test_linux)
+            set_tests_properties(xModbusTcpServer_test_linux PROPERTIES TIMEOUT 120)
         endif()
     endif()
 

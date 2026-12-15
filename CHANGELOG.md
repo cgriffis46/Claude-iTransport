@@ -18,6 +18,19 @@ pull request, newest first.
 
 #### Added
 
+- iNetTransport `modbus/`: a Modbus TCP server, reads only (function codes
+  01-04; every other one answered exception 01, so nothing can be written).
+  `ModbusTcp` (the MBAP and PDU codec, pure logic), `ModbusTagMap` (coils,
+  discrete inputs and registers over an iDisplay `iTagSource`, the HMI's
+  tags: Bool, Int16, UInt16, Int32, UInt32, Float32, a scale, high word
+  first by default; an unmapped address is exception 02, a value that
+  doesn't fit 04, never clamped) and `hw/freertos/xModbusTcpServer` (one
+  connection on an `xNetInterface`, port 502, pipelined requests, an idle
+  timeout, never spinning when its listen ends). Tests: `modbus_tcp_test`
+  (60 checks, ASan/UBSan) and `xModbusTcpServer_test_linux` (36: a raw
+  client and pymodbus 3.16.3 over real sockets on `linux_rtos`; TSan clean);
+  7 deliberate breaks caught. Not run on a board; not in the L475 bring-up
+  yet.
 - CLAUDE.md: a "Future projects" list: our own firmware for the ISM43362
   module (its STM32F205 and BCM43362), and an FPGA I/Q radio leading to a
   Wi-Fi module of our own. Ideas only.

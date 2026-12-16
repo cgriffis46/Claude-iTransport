@@ -127,6 +127,7 @@ add_subdirectory(winc1500)
 add_subdirectory(ism43362)
 add_subdirectory(sockets)
 add_subdirectory(storage)
+add_subdirectory(modbus)
 
 # HTTPS (tls/), when mbedTLS's source is given.
 set(MBEDTLS_DIR "" CACHE PATH "An mbedTLS 3.6 source tree, for HTTPS (tls/)")
@@ -220,6 +221,47 @@ if(SENSOR_FW_BUILD_TESTS)
         add_test(NAME SocketUdpServer_test COMMAND SocketUdpServer_test)
     endif()
 
+    # The same tests again on itransport's Linux RTOS layer (hw/linux/rtos:
+    # FreeRTOS's and CMSIS-RTOS2's calls on pthreads, as a Raspberry Pi runs
+    # them) instead of test/stub: the xNet classes as the Pi's own build
+    # would compile them. Tests that use test/stub's simrtos hooks
+    # (xHttp_test, the bring-up tests) stay on the stub.
+    if(TARGET linux_rtos)
+        foreach(t xNet_test xMqtt_test xHttpClient_test)
+            add_executable(${t}_linux test/${t}.cpp ${XNET_SOURCES})
+            target_include_directories(${t}_linux PRIVATE
+                ${CMAKE_CURRENT_SOURCE_DIR}/test/sim
+                ${CMAKE_CURRENT_SOURCE_DIR}/hw/freertos/inc
+            )
+            target_link_libraries(${t}_linux PRIVATE linux_rtos w5500_driver espat_driver winc1500_driver
+                inet_mqtt inet_http)
+            add_test(NAME ${t}_linux COMMAND ${t}_linux)
+        endforeach()
+        if(UNIX AND NOT INET_SOCKETS_LWIP)
+            add_executable(SocketNetDevice_test_linux sockets/test/SocketNetDevice_test.cpp ${XNET_SOURCES})
+            target_include_directories(SocketNetDevice_test_linux PRIVATE
+                ${CMAKE_CURRENT_SOURCE_DIR}/test/sim
+                ${CMAKE_CURRENT_SOURCE_DIR}/hw/freertos/inc
+            )
+            target_link_libraries(SocketNetDevice_test_linux PRIVATE linux_rtos inet_sockets inet_mqtt inet_http)
+            add_test(NAME SocketNetDevice_test_linux COMMAND SocketNetDevice_test_linux)
+            # The Modbus TCP server over real sockets, a raw client and
+            # pymodbus (skipped when python3 can't import it).
+            add_executable(xModbusTcpServer_test_linux modbus/test/xModbusTcpServer_test.cpp
+                modbus/hw/freertos/src/xModbusTcpServer.cpp ${XNET_SOURCES}
+                ${IDISPLAY_DIR}/hmi/src/xTagTable.cpp)
+            target_include_directories(xModbusTcpServer_test_linux PRIVATE
+                ${CMAKE_CURRENT_SOURCE_DIR}/hw/freertos/inc
+                ${CMAKE_CURRENT_SOURCE_DIR}/modbus/hw/freertos/inc
+            )
+            target_compile_definitions(xModbusTcpServer_test_linux PRIVATE
+                MODBUS_TEST_DIR="${CMAKE_CURRENT_SOURCE_DIR}/modbus/test")
+            target_link_libraries(xModbusTcpServer_test_linux PRIVATE linux_rtos inet_sockets inet_mqtt inet_http inet_modbus)
+            add_test(NAME xModbusTcpServer_test_linux COMMAND xModbusTcpServer_test_linux)
+            set_tests_properties(xModbusTcpServer_test_linux PROPERTIES TIMEOUT 120)
+        endif()
+    endif()
+
     # HTTPS with logins, over the host's sockets, checked with curl and openssl.
     if(UNIX AND NOT INET_SOCKETS_LWIP AND TARGET inet_tls)
         add_executable(Tls_test tls/test/Tls_test.cpp ${XNET_SOURCES})
@@ -279,6 +321,12 @@ if(SENSOR_FW_BUILD_TESTS)
     set(L475_EXAMPLES_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../STM32_L475_Examples" CACHE PATH
         "A cgriffis46/STM32_L475_Examples checkout, for BringupWeb_test")
     find_package(Python3 COMPONENTS Interpreter)
+    # tools/web_load.py (several web clients against a board) on a local stand-in.
+    if(Python3_Interpreter_FOUND)
+        add_test(NAME web_load_selftest
+                 COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/tools/web_load.py --self-test)
+        set_tests_properties(web_load_selftest PROPERTIES TIMEOUT 120)
+    endif()
     if(UNIX AND NOT INET_SOCKETS_LWIP AND TARGET inet_littlefs AND Python3_Interpreter_FOUND
        AND EXISTS "${L475_EXAMPLES_DIR}/b_l475e_iot01a_bringup/Core/Src/web.cpp")
         set(L475_DIR ${L475_EXAMPLES_DIR}/b_l475e_iot01a_bringup)

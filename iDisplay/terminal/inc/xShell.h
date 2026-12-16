@@ -155,6 +155,8 @@ public:
     static constexpr uint8_t kLogDefault = 10;
     static constexpr uint8_t kMaxNets = 10;
     static constexpr uint32_t kScanTimeoutMs = 20000;
+    static constexpr unsigned kTraceLines = 200;   // wifi trace with no count
+    static constexpr unsigned kTraceMax = 5000;
     static constexpr uint32_t kEscMs = 50;
     static constexpr uint32_t kStatusMs = 2000;
     static constexpr uint32_t kUploadIdleMs = 30000;

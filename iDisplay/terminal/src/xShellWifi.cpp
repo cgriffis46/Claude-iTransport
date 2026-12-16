@@ -191,7 +191,26 @@ void xShell::wifiCommand(char** word, uint8_t words, uint32_t nowMs) {
         auth::wipe(line, sizeof line);
         return;
     }
-    emitLine("wifi: status, scan, join [n], forget, setup or ap");
+    if (strcmp(sub, "trace") == 0 && (words == 2 || words == 3)) {
+        long n = kTraceLines;
+        if (words == 3) {
+            char* end = nullptr;
+            n = strtol(word[2], &end, 10);
+            if (end == word[2] || *end || n < 0 || n > static_cast<long>(kTraceMax)) {
+                char line[48];
+                snprintf(line, sizeof line, "wifi trace [0..%u]", (unsigned)kTraceMax);
+                emitLine(line);
+                return;
+            }
+        }
+        if (!wifi_->trace((unsigned)n)) { emitLine("no trace here"); return; }
+        char line[64];
+        if (n == 0) snprintf(line, sizeof line, "trace off");
+        else snprintf(line, sizeof line, "tracing the next %ld socket answers (see log)", n);
+        emitLine(line);
+        return;
+    }
+    emitLine("wifi: status, scan, join [n], forget, setup, ap or trace [n]");
 }
 
 void xShell::wifiAnswer(char* line) {

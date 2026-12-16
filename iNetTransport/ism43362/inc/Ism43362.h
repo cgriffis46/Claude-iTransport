@@ -98,6 +98,11 @@ struct Answer {
 	uint16_t    bodyLen;
 	uint8_t     result;              // 0 OK, 1 ERROR, 2 neither
 	bool        scan;
+	// The module's messages ("[SOMA]...[EOMA]") that came ahead of this
+	// answer and were taken off its body (never MR's or a scan's, whose
+	// answers are made of them; empty for C2/A2).
+	const char* msg = "";
+	uint16_t    msgLen = 0;
 };
 
 // A command the module didn't finish: the driver resets it.
@@ -126,7 +131,14 @@ struct Param {
 	uint32_t readWaitMs = 30;        // R2: how long R0 waits for data (Zephyr's 30)
 	uint32_t sendTimeoutMs = 2000;   // S2
 	uint32_t rxPollMs = 50;          // R0 on an idle connection
-	uint32_t acceptPollMs = 250;     // P? on a listening socket
+	uint32_t acceptPollMs = 250;     // MR while a server listens (P? too when peerBackstopMs is 0)
+	// P? on a listening socket only after MR (or a message ahead of another
+	// answer) says "Accepted" for its port, or once this long after its last
+	// P?. On the board every hang in the reset logs outside the access point
+	// (16, 2026-12-08..14) was a P? left unanswered, never an MR or an R0,
+	// sent as often or more; its module says "[TCP SVR] Accepted <ip>:80".
+	// 0: P? every acceptPollMs, as before.
+	uint32_t peerBackstopMs = 2000;
 	uint32_t msgPollMs = 1000;       // MR (Zephyr polls it every second)
 	// MR before every P?, as ST's ES_WIFI_WaitServerConnection ("mandatory
 	// to flush MR async messages"): on the board (2026-12-08) a P? with no MR
@@ -144,6 +156,17 @@ struct Param {
 	// false: P5=1 to listen, P5=0 to end a connection (Zephyr's); on the board
 	// (C3.5.2.7, 2026-12-08) that took no connection after the third start.
 	bool     keepListening = true;
+	// A server's set-up: P8=backlog (connections the module queues while one
+	// is served, 0..6 in Inventek's flow chart), then, when keepAliveMs isn't
+	// 0, PK=1,keepAliveMs (TCP keep-alive). Inventek's multi-connection recipe
+	// is 6 and 3000; on the board (C3.5.2.7, 2026-12-16), under four clients'
+	// load, its server stopped taking connections with it after "[TCP SVR]
+	// Error getting IP address of connected TCP client" until a module reset
+	// (P? still saying it ran; CR took 1.5 s meanwhile), while 1 and no PK
+	// served 125 a minute for 5 minutes and recovered. The module announced
+	// connections ("Accepted") either way.
+	uint8_t  backlog = 1;
+	uint16_t keepAliveMs = 0;
 	// After a P5=10 no command goes to the module for this long. On the board
 	// (C3.5.2.7, 2026-12-08) a P? 1 ms after P5=10, with a second browser's
 	// connection waiting, was never answered (READY held low): the module
@@ -174,6 +197,22 @@ struct Param {
 	iUdpResponder* responder = nullptr;
 	uint16_t responderPort = 53;
 	uint32_t responderRetryMs = 1000; // its set-up failed: tried again after this
+	// Server starts (P5=1, P5=11) refused "[TCP  RC] Already Connected" this
+	// many times in a row reset the module. On the board (C3.5.2.7,
+	// 2026-12-14, after C0 "Already connected!", CD, C0) every start was
+	// refused so for good, P5=0 between them or not: the web server never
+	// came back. 0: never (the old way, P5=0 and retry). Counted per socket
+	// (the web server's and the UDP responder's apart), cleared only by that
+	// socket's own successful start.
+	uint8_t  staleStartResets = 2;
+	// And staleWindowCount such refusals on any sockets within staleWindowMs
+	// reset it too, whatever started between them. On the board (2026-12-15,
+	// four browsers' load, no link lost) P5=1 and P5=11 were refused in turn
+	// about every 1.2 s for minutes (errors 103 to 315 in 8 min), the web
+	// server still taking connections between, and no reset came: a shared
+	// in-a-row count was likely cleared by the starts that worked. 0: off.
+	uint8_t  staleWindowCount = 6;
+	uint32_t staleWindowMs = 30000;
 	// A0's own setup page (Inventek's manual DOC-UM-20035-4.3): once a network
 	// is picked there the module joins it as a station and A0 answers with
 	// its "[JOIN   ]" line (an SSID other than the access point's). The
@@ -202,6 +241,12 @@ struct Stats {
 	uint32_t udpIn, udpOut, udpDropped;   // responder datagrams read, replies sent, given up
 	uint32_t udpStarts;   // its UDP server started
 	uint32_t provisioned; // networks joined from A0's setup page, passphrase read (Param::provisioned)
+	uint32_t staleResets; // module resets for servers refused "Already Connected" (Param::staleStartResets, staleWindowCount)
+	uint32_t alreadyRefused; // server starts refused "Already Connected"
+	uint32_t peerPolls;   // P? sent on listening sockets
+	uint32_t peerOnAccept;// of them, after an "Accepted" message
+	uint32_t acceptsInMr; // "Accepted" messages read in MR's answers
+	uint32_t acceptsAhead;// "Accepted" messages found ahead of another command's answer
 };
 
 enum class State : uint8_t {
@@ -274,6 +319,8 @@ private:
 		uint32_t  gen = 0;               // bumped by each request: an older one's answers are ignored
 		SocketEvent closeEv = SocketEvent::Closed;   // what the close in progress ends with
 		bool      acceptSeen = false;    // the module said "Accepted" for this socket's port; P? to show the peer
+		bool      acceptWaiting = false; // an "Accepted" for its port came while it served a connection: P? at the next listen
+		bool      acceptForPort = false; // that "Accepted" named this socket's port (not a client's): no peer at P? means it went
 		bool      kept = false;          // Closed here, but the module's server listens on (P5=10)
 		uint16_t  keptPort = 0;          // on this port
 		bool      leftoverClient = false; // a client the module may still run (link lost, no reset): P6=0 first
@@ -292,7 +339,11 @@ private:
 	void finish(Res r, uint32_t nowMs);
 	void cleanedUp(uint8_t s);
 	void clearLeftovers();
-	uint32_t fault(uint32_t nowMs, bool timeout);
+	// step: what faultTap reports (nullptr: the command's phase).
+	uint32_t fault(uint32_t nowMs, bool timeout, const char* step = nullptr);
+	// A server start refused: "Already Connected" counted toward a reset
+	// (true: the module was reset, the caller returns).
+	bool startRefused(uint8_t sock, uint32_t nowMs);
 
 	uint32_t idle(uint32_t nowMs);
 	bool nextJoin(uint32_t nowMs);
@@ -316,7 +367,9 @@ private:
 	void startReset(uint32_t nowMs);
 	void loseLink(bool lost);
 	void dropSockets(SocketEvent ev);
-	void markAccepted(const char* text, size_t n, uint32_t nowMs);
+	uint32_t markAccepted(const char* text, size_t n, uint32_t nowMs);
+	bool anyListening() const;
+	uint32_t peerGap() const { return _p.peerBackstopMs ? _p.peerBackstopMs : _p.acceptPollMs; }
 	void joinFailed(uint32_t nowMs);
 	void reqFailed(uint8_t s);
 	void sockFail(uint8_t s, uint32_t nowMs);
@@ -366,6 +419,8 @@ private:
 	uint32_t _nextLink = 0;
 	uint8_t  _linkStep = 0;
 	uint32_t _nextMsg = 0;
+	uint32_t _lastMsg = 0;        // ms: the last MR answered (the accept cadence)
+	bool     _msgSeen = false;    // _lastMsg is set
 	bool     _msgFresh = false;   // an MR answered, nothing but P0 since: P? may go
 
 	// Scan.
@@ -433,6 +488,9 @@ private:
 	// Param::provisioned.
 	bool _fromPage = false;
 	bool _staleJoin = false;      // C0 said "Already connected!": leave (CD) first, then join
+	uint8_t _alreadyRefused[kSockets] = {};  // server starts refused "Already Connected" in a row, per socket
+	uint8_t _refusedInWindow = 0;            // such refusals since _refusedWindowStart
+	uint32_t _refusedWindowStart = 0;
 	// The module may still run a server the driver no longer knows of (the
 	// link was lost without a reset, or a server start was refused): the next
 	// set-up sends P5=0 first. On the board P5=0 stopped every socket's
@@ -443,7 +501,9 @@ private:
 
 	std::atomic<uint32_t> _stCommands{0}, _stErrors{0}, _stTimeouts{0}, _stRestarts{0},
 		_stJoins{0}, _stLinkLosses{0}, _stRx{0}, _stTx{0}, _stRelistens{0}, _stCleanups{0},
-		_stApAssigned{0}, _stUdpIn{0}, _stUdpOut{0}, _stUdpDropped{0}, _stUdpStarts{0}, _stProvisioned{0};
+		_stApAssigned{0}, _stUdpIn{0}, _stUdpOut{0}, _stUdpDropped{0}, _stUdpStarts{0}, _stProvisioned{0},
+		_stStaleResets{0}, _stAlreadyRefused{0}, _stPeerPolls{0}, _stPeerOnAccept{0},
+		_stAcceptsInMr{0}, _stAcceptsAhead{0};
 };
 
 } // namespace eswifi

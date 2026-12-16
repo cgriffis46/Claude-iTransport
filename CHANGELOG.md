@@ -7,11 +7,191 @@ pull request, newest first.
 
 ## Unreleased
 
+### 2026-12-16
+
+#### Changed
+
+- ISM43362 ([#106](https://github.com/cgriffis46/Claude-iTransport/pull/106)): a server's set-up defaults to P8=1 and no PK again
+  (`Param::backlog` 1, `Param::keepAliveMs` 0; 2026-12-15 made them
+  Inventek's 6 and 3000). On the board, under four web_load clients, the
+  module's server with 6 and 3000 stopped taking connections after "[TCP SVR]
+  Error getting IP address of connected TCP client" and stayed so until a
+  module reset, P? still saying it ran; with 1 and no PK it served about 125
+  a minute for 5 minutes and recovered. Both stay settings. Checked:
+  `Ism43362_test` (the default sequence and Inventek's), iNetTransport 55/55.
+
+#### Fixed
+
+- ISM43362 ([#106](https://github.com/cgriffis46/Claude-iTransport/pull/106)): an "Accepted" message whose port is none of the driver's servers'
+  ports now sends a P? to every listening server. On the board with P8=6 and
+  PK=1 (2026-12-16) the module announced every connection (76 of 77) as
+  "Accepted 192.168.1.216:61127", the browser's own port, where on
+  2026-12-08 it gave ":80"; the driver matched that against port 80, so no P?
+  followed an announcement ("0 after an Accepted") and each accept waited for
+  the 2 s fallback. Such an announcement doesn't start a listen again when P?
+  shows no peer (only one naming the socket's port does).
+  `SimIsm43362::acceptPeerPort`. Checked: `Ism43362_test` (the minute of
+  browsers with the client's port: 20 of 20 P?s after an Accepted, the
+  slowest accept 256 ms; with the fix taken out 0 and 1815 ms, as on the
+  board), iNetTransport 55/55. Not run on the board.
+
+### 2026-12-15
+
+#### Changed
+
+- ISM43362 ([#106](https://github.com/cgriffis46/Claude-iTransport/pull/106)): a server's set-up is now Inventek's multi-accept recipe (its
+  AT command table and TCP multi-accept flow chart, the owner's copies):
+  P1=0, P2, P8=`Param::backlog` (6, held to the chart's 0..6; was always 1),
+  PK=1,`keepAliveMs` (3000; 0 leaves it out), P5=11. ST's
+  ES_WIFI_StartServerSingleConn sends the same PK=1,3000. With backlog 1
+  the module likely refused a second browser's connection while serving one
+  (general knowledge of listen queues, not seen on the module).
+  `SimIsm43362` records P8 (0..6) and PK per socket. `Ism43362_test`: the
+  order, the settings, a client sends neither. Not run on the board.
+
+- ISM43362 ([#106](https://github.com/cgriffis46/Claude-iTransport/pull/106)): after a start refused "Already Connected" the next command sends
+  P0 again. Inventek's C6.2.1.11 firmware, decompiled with Ghidra, answers so
+  when the selected socket's slot is in use, and every P5/P6 acts on the
+  socket P0 last selected: a P0 the module didn't take sends a start to
+  another socket's running server. `SimIsm43362`: `ignoreSelects` (made up),
+  `busyAlreadyConnected` (the decompiled rule), and a running server keeps the
+  port it was bound to through a later P2. `Ism43362_test`'s new case: a
+  listen on socket 1 misdirected to socket 0, refused, then sent P0 again and
+  taken, no reset; caught when the re-select is removed. Whether the board's
+  module (C3.5.2.7) mixed up its selection isn't known.
+
+- ISM43362 ([#106](https://github.com/cgriffis46/Claude-iTransport/pull/106)): server starts refused "[TCP  RC] Already Connected" now reset the
+  module when 6 come within 30 s on any sockets (`Param::staleWindowCount`,
+  `staleWindowMs`), whatever started between them, and the 2-in-a-row rule
+  counts each socket apart. On the board, under four web clients with the
+  link up, the web server's P5=11 and the UDP responder's P5=1 were refused
+  in turn for minutes (errors 103 to 315 in 8 min) with no reset: the shared
+  in-a-row count was likely cleared by the starts that worked between them.
+  `stats().alreadyRefused` counts the refusals. `Ism43362_test`: each
+  socket's starts refused and taken in turn (`SimIsm43362::staleAlternate`,
+  made up) reset within the window, and without it 175 refusals go by with
+  none, as on the board; both servers, or the responder alone, refused with
+  the link up. 3 deliberate breaks caught. Not run on the board.
+
+#### Added
+
+- iDisplay's shell ([#106](https://github.com/cgriffis46/Claude-iTransport/pull/106)): `wifi trace [n]` (admin; 200 by default, 0 stops it,
+  5000 at most) through `iWifiSetup::trace()` (false by default: "no trace
+  here"). `shell_auth_test` 199.
+
+#### Removed
+
+- ([#106](https://github.com/cgriffis46/Claude-iTransport/pull/106)) The L432KC ATWINC1500 bring-up's CubeIDE `.cproject` no longer passes a
+  Wi-Fi network and passphrase on CMake's command line: they come from the
+  git-ignored `Core/Inc/wifi_secrets.h` (copy `wifi_secrets.h.example`), as
+  `config.h` already allowed.
+
+#### Added
+
+- iNetTransport `modbus/` ([#106](https://github.com/cgriffis46/Claude-iTransport/pull/106)): a Modbus TCP server, reads only (function codes
+  01-04; every other one answered exception 01, so nothing can be written).
+  `ModbusTcp` (the MBAP and PDU codec, pure logic), `ModbusTagMap` (coils,
+  discrete inputs and registers over an iDisplay `iTagSource`, the HMI's
+  tags: Bool, Int16, UInt16, Int32, UInt32, Float32, a scale, high word
+  first by default; an unmapped address is exception 02, a value that
+  doesn't fit 04, never clamped) and `hw/freertos/xModbusTcpServer` (one
+  connection on an `xNetInterface`, port 502, pipelined requests, an idle
+  timeout, never spinning when its listen ends). Tests: `modbus_tcp_test`
+  (60 checks, ASan/UBSan) and `xModbusTcpServer_test_linux` (36: a raw
+  client and pymodbus 3.16.3 over real sockets on `linux_rtos`; TSan clean);
+  7 deliberate breaks caught. Not run on a board; not in the L475 bring-up
+  yet.
+- CLAUDE.md ([#106](https://github.com/cgriffis46/Claude-iTransport/pull/106)): a "Future projects" list: our own firmware for the ISM43362
+  module (its STM32F205 and BCM43362), and an FPGA I/Q radio leading to a
+  Wi-Fi module of our own. Ideas only.
+
+### 2026-12-14
+
+#### Added
+
+- itransport `hw/linux/rtos` (`linux_rtos`) ([#106](https://github.com/cgriffis46/Claude-iTransport/pull/106)): FreeRTOS's API and CMSIS-RTOS2
+  on pthreads, so the MCU classes and drivers run unchanged on a Raspberry
+  Pi or any Linux machine (the first step of the Pi as the central SCADA).
+  A thread per task on every core, a lock per object, 1 ms ticks wrapping at
+  32 bits, FreeRTOS V10.5.1's rules for stream and message buffers and event
+  groups, mutex holders checked, threads gated until the kernel's start,
+  `osKernelStart()` returning on SIGTERM, a bounded heap that zeroes what's
+  freed, and stack high-water marks from `mincore()`. `linux_rtos_test` (276
+  checks, also under ThreadSanitizer); iNetTransport's `xNet_test`,
+  `xMqtt_test`, `xHttpClient_test` and `SocketNetDevice_test` built again on
+  it (`*_linux`), clean under TSan; all of them also cross-compiled for
+  aarch64 and run under qemu. Not run on a Pi. `README.md` beside it says
+  what differs from an MCU (priorities ignored, critical sections, ending
+  another thread).
+
+- ([#106](https://github.com/cgriffis46/Claude-iTransport/pull/106)) iNetTransport `eswifi::Ism43362` counts the module's "Accepted" messages by
+  where they came: in MR's answer (`stats().acceptsInMr`) or ahead of another
+  command's answer (`acceptsAhead`), and hands the messages taken off an
+  answer's front to `Param::answerTap` (`Answer::msg`, never for C2/A2). On
+  the board (2026-12-14) no P? followed an "Accepted" (`peerOnAccept` 0 after
+  111 P?s): every accept waited for the 2 s backstop, so a web page updated
+  every 2 s. These show where the module's "Accepted" goes. `Ism43362_test`:
+  every Accepted counted once, two in one MR, the tap's matching the count, a
+  500 ms backstop (each client seen within 446 ms, 92 P?s a minute against the
+  old 170); 3 deliberate breaks caught. Not yet run on the board.
+
+#### Fixed
+
+- ([#106](https://github.com/cgriffis46/Claude-iTransport/pull/106)) iNetTransport `eswifi::Ism43362` polls the module with P? about a sixth
+  as often while its web server listens. Every module hang in the
+  B-L475E-IOT01A's reset logs outside the access point (16, 2026-12-08 to
+  12-14) was a P? left unanswered, never an MR or an R0, which went as often
+  or more. While a server listens the driver now reads MR every 250 ms and
+  sends P? only when the module says "[TCP SVR] Accepted" for that port, or
+  2 s after the last P? (`Param::peerBackstopMs`; 0 is the old P? every
+  250 ms). An "Accepted" read while the socket served a connection sends a
+  P? as soon as it listens again. `stats().peerPolls` and `peerOnAccept`
+  count them. In `Ism43362_test`'s minute of browsers: 31 P?s instead of
+  170, each connection seen within about 250 ms, and within the backstop on
+  a module that never says "Accepted". 7 deliberate breaks, 6 caught (the
+  7th has no effect a test can see). That P? is what hangs is an inference
+  from the logs; not yet run on the board.
+
+- ([#106](https://github.com/cgriffis46/Claude-iTransport/pull/106)) iNetTransport `SocketNetDevice` closed a listening socket at once instead
+  of after `listenLingerMs` (2 s): its idle time was kept as `nowMs | 1`, a
+  millisecond ahead for an even `nowMs`, so a second poll in the same
+  millisecond read the difference as 0xFFFFFFFF. A connection arriving then
+  was refused. Seen as `SocketNetDevice_test_linux` failing about one run in
+  20 (`xHttpClient`'s GET right after the server's three slow requests); the
+  stub's coarse time never polled twice in a millisecond. On lwIP (the F207)
+  or a Pi, polled as often, the same. A flag now marks the idle time; a new
+  check polls twice in one millisecond (fails with the old code). 150 runs
+  of `SocketNetDevice_test_linux` in a row passed after.
+
+- iNetTransport test `SimDnsServer::silent` is atomic ([#106](https://github.com/cgriffis46/Claude-iTransport/pull/106)): the test thread set
+  it while the simulated W5500's thread read it (ThreadSanitizer).
+
+- iNetTransport `eswifi::Ism43362` ([#106](https://github.com/cgriffis46/Claude-iTransport/pull/106)): the web server never came back after a
+  rejoin without a module reset. On the B-L475E-IOT01A (up 27.7 h) a CS
+  misread led to C0 "Already connected!", CD and C0, and from then on the
+  module refused every server start (P5=1 for the UDP responder, P5=11 for
+  the web server) with "[TCP  RC] Already Connected"; the P5=0 the driver
+  sent between them didn't clear it. Two such refusals in a row now reset
+  the module (`Param::staleStartResets`, `stats().staleResets`, reported to
+  `faultTap`), which does clear it. `SimIsm43362::rejoinStaleSockets`
+  models the board's behaviour; `Ism43362_test` replays the board's log.
+
+#### Added
+
+- iNetTransport `tools/web_load.py` ([#106](https://github.com/cgriffis46/Claude-iTransport/pull/106)): several web clients at once against a
+  board's HMI server, as the page's Live mode asks (all the tags each
+  second, one connection a request, 4 s timeout, page reloads, optional
+  bursts of connections), with a report line every 10 s (answers, failures
+  by kind, latency, the board's own web and heap figures) and DOWN/BACK
+  when the board stops answering and comes back. For the B-L475E-IOT01A's
+  freeze after about 20 hours with a phone and a PC on the page.
+  `web_load_selftest` runs it against a local stand-in that freezes.
+
 ### 2026-12-13
 
 #### Added
 
-- iDisplay `xShell`: user programs at the serial console (`setPrograms()`,
+- iDisplay `xShell` ([#105](https://github.com/cgriffis46/Claude-iTransport/pull/105)): user programs at the serial console (`setPrograms()`,
   `iPrograms`): `prog list`, `prog status`, `prog run <name>`, `prog stop`,
   `prog put <name> <bytes> <crc32>` (base64 lines, each acknowledged, saved
   only if the length and CRC-32 match; Ctrl-C or 30 s idle cancels) and
@@ -20,7 +200,7 @@ pull request, newest first.
   uploads and runs a program over a serial port; the password is asked for
   and never stored or printed. `shell_auth_test` 190 checks;
   `prog_upload_test` runs the tool against the shell on a pty.
-- iMicroPython: `xMpThread` (the program's CMSIS-RTOS2 thread: start and
+- iMicroPython ([#105](https://github.com/cgriffis46/Claude-iTransport/pull/105)): `xMpThread` (the program's CMSIS-RTOS2 thread: start and
   stop from any thread, a stop never lost, the program's file closed once
   loaded so it can be replaced while running, an idle check-in for a
   watchdog), `iProgramStore` and `LittleFsProgramStore` (uploads committed
@@ -31,18 +211,18 @@ pull request, newest first.
 
 #### Fixed
 
-- `upy::Runner`'s stats (reads, writes, refused, heap) carried over from the
+- `upy::Runner`'s stats ([#105](https://github.com/cgriffis46/Claude-iTransport/pull/105)) (reads, writes, refused, heap) carried over from the
   previous run; they are per run now.
 
 #### Changed
 
-- `xShell` commands take up to five words (was four).
+- `xShell` commands take up to five words (was four) ([#105](https://github.com/cgriffis46/Claude-iTransport/pull/105)).
 
 ### 2026-12-12
 
 #### Added
 
-- `iMicroPython`: MicroPython v1.24.1's embed port as the PLC's interpreter.
+- `iMicroPython` ([#105](https://github.com/cgriffis46/Claude-iTransport/pull/105)): MicroPython v1.24.1's embed port as the PLC's interpreter.
   User programs are precompiled with mpy-cross 1.24.1 and run by `upy::Runner`
   in the caller's thread on a heap of their own; the `plc` module reaches the
   tags through `idisplay::iTagSource` (`Tag`, `get`, `set`, `read`, `write`,

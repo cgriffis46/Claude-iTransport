@@ -175,6 +175,12 @@ Stats Ism43362::stats() const {
 	s.txBytes = _stTx.load(std::memory_order_relaxed);
 	s.relistens = _stRelistens.load(std::memory_order_relaxed);
 	s.cleanups = _stCleanups.load(std::memory_order_relaxed);
+	s.staleResets = _stStaleResets.load(std::memory_order_relaxed);
+	s.alreadyRefused = _stAlreadyRefused.load(std::memory_order_relaxed);
+	s.peerPolls = _stPeerPolls.load(std::memory_order_relaxed);
+	s.peerOnAccept = _stPeerOnAccept.load(std::memory_order_relaxed);
+	s.acceptsInMr = _stAcceptsInMr.load(std::memory_order_relaxed);
+	s.acceptsAhead = _stAcceptsAhead.load(std::memory_order_relaxed);
 	s.apAssigned = _stApAssigned.load(std::memory_order_relaxed);
 	s.udpIn = _stUdpIn.load(std::memory_order_relaxed);
 	s.udpOut = _stUdpOut.load(std::memory_order_relaxed);
@@ -490,6 +496,8 @@ void Ism43362::startReset(uint32_t nowMs) {
 	_op = Op::None;
 	_udp = Udp();   // nothing runs on a module just reset
 	_usedSinceReset = false;
+	memset(_alreadyRefused, 0, sizeof _alreadyRefused);
+	_refusedInWindow = 0;
 }
 
 // --- the command engine ---------------------------------------------------------
@@ -622,6 +630,10 @@ uint32_t Ism43362::runCommand(uint32_t nowMs) {
 			a.bodyLen = secret ? 0 : _bodyLen;
 			a.result = r == Res::Ok ? 0 : r == Res::Error ? 1 : 2;
 			a.scan = _op == Op::ScanAll || _op == Op::ScanFirst || _op == Op::ScanNext;
+			if (!secret && _msg != nullptr) {
+				a.msg = _msg;
+				a.msgLen = _msgLen;
+			}
 			_p.answerTap(_p.answerCtx, a);
 		}
 		_state = State::Idle;
@@ -690,7 +702,7 @@ Ism43362::Res Ism43362::classify() {
 	return Res::Other;
 }
 
-uint32_t Ism43362::fault(uint32_t nowMs, bool timeout) {
+uint32_t Ism43362::fault(uint32_t nowMs, bool timeout, const char* step) {
 	if (_p.faultTap) {
 		uint16_t n = 0;
 		while (n < _txLen && _tx[n] != '\r') ++n;   // the prompt has none (_txLen 0)
@@ -698,7 +710,8 @@ uint32_t Ism43362::fault(uint32_t nowMs, bool timeout) {
 		Fault f;
 		f.cmd = reinterpret_cast<const char*>(_tx);
 		f.cmdLen = n;
-		f.step = _phase == Phase::WaitReady ? "ready" : _phase == Phase::Writing ? "write"
+		f.step = step != nullptr ? step
+		       : _phase == Phase::WaitReady ? "ready" : _phase == Phase::Writing ? "write"
 		       : _phase == Phase::WaitAnswer ? "answer" : "read";
 		f.timeout = timeout;
 		f.ms = nowMs - _cmdStart;
@@ -713,6 +726,7 @@ uint32_t Ism43362::fault(uint32_t nowMs, bool timeout) {
 	_joining = false;
 	_settling = false;
 	_msgFresh = false;
+	_msgSeen = false;
 	loseLink(false);
 	dropSockets(SocketEvent::Failed);
 	clearLeftovers();   // the reset clears the module
@@ -734,6 +748,38 @@ uint32_t Ism43362::fault(uint32_t nowMs, bool timeout) {
 	return _p.restartBackoffMs;
 }
 
+// The board (C3.5.2.7, 2026-12-14): after a CS misread, C0 "Already
+// connected!", CD and C0, every P5=1 and P5=11 was answered "[TCP  RC]
+// Already Connected" for good; the P5=0 sent between them didn't clear it,
+// as on the access point (2026-12-08), and the web server never came back.
+// A reset does clear it (the access point's case). The first refusal still
+// gets the P5=0 and a retry; Param::staleStartResets in a row reset the
+// module, reported to faultTap as step "answer (Already Connected)".
+bool Ism43362::startRefused(uint8_t sock, uint32_t nowMs) {
+	if (findBytes(_body, _bodyLen, "Already Connected") == nullptr) return false;
+	++_stAlreadyRefused;
+	// In C6.2.1.11's code (Ghidra) this answer means the selected socket's
+	// slot is in use, and every P5/P6 acts on the socket P0 last selected:
+	// if the module's selection isn't the driver's, the start went to another
+	// socket. The next command sends P0 again.
+	_sel = -1;
+	bool reset = false;
+	if (_p.staleStartResets != 0 && sock < kSockets && ++_alreadyRefused[sock] >= _p.staleStartResets) reset = true;
+	if (_p.staleWindowCount != 0) {
+		if (_refusedInWindow == 0 || nowMs - _refusedWindowStart >= _p.staleWindowMs) {
+			_refusedWindowStart = nowMs;
+			_refusedInWindow = 0;
+		}
+		if (++_refusedInWindow >= _p.staleWindowCount) reset = true;
+	}
+	if (!reset) return false;
+	memset(_alreadyRefused, 0, sizeof _alreadyRefused);
+	_refusedInWindow = 0;
+	++_stStaleResets;
+	fault(nowMs, false, "answer (Already Connected)");
+	return true;
+}
+
 // --- answers ------------------------------------------------------------------------
 
 void Ism43362::finish(Res r, uint32_t nowMs) {
@@ -744,7 +790,7 @@ void Ism43362::finish(Res r, uint32_t nowMs) {
 	Sock* k = si >= 0 ? &_s[si] : nullptr;
 	const bool sameReq = k && k->gen == _opGen;
 	if (_msg != nullptr) {
-		markAccepted(_msg, _msgLen, nowMs);
+		_stAcceptsAhead.fetch_add(markAccepted(_msg, _msgLen, nowMs), std::memory_order_relaxed);
 		_stApAssigned += countApDhcp(_msg, _msgLen);
 	}
 	if (_p.responder && si == static_cast<int8_t>(kUdpSock)) {   // the responder's socket: never the host's
@@ -937,9 +983,11 @@ void Ism43362::finish(Res r, uint32_t nowMs) {
 		// "[SOMA]...[EOMA]": a peer accepted (Zephyr's "[TCP SVR] Accepted
 		// ip:port") makes every listening socket look at once.
 		_nextMsg = nowMs + _p.msgPollMs;
+		_lastMsg = nowMs;
+		_msgSeen = true;
 		_msgFresh = true;   // answered (ERROR too): the P? may follow
 		if (r == Res::Ok) {
-			markAccepted(_body, _bodyLen, nowMs);
+			_stAcceptsInMr.fetch_add(markAccepted(_body, _bodyLen, nowMs), std::memory_order_relaxed);
 			_stApAssigned += countApDhcp(_body, _bodyLen);
 		}
 		break;
@@ -988,20 +1036,23 @@ void Ism43362::finish(Res r, uint32_t nowMs) {
 	case Op::Start: {
 		const bool server = k->want == Sock::Listening;
 		if (r != Res::Ok) {
+			if (server && startRefused(static_cast<uint8_t>(si), nowMs)) return;
 			// A refused server start: the module may run one the driver lost
 			// track of on this socket or port; the next set-up stops it first.
 			if (server) _leftoverServer = true;
 			if (sameReq) reqFailed(static_cast<uint8_t>(si));
 			break;
 		}
+		if (server) _alreadyRefused[si] = 0;
 		// Running on the module even if superseded: a close that follows stops it.
 		k->server = server;
 		k->mode = server ? Sock::Listening : Sock::Established;
 		k->acceptSeen = false;
+		k->acceptWaiting = false;
 		if (!sameReq) break;
 		k->req = false;
 		if (server) {
-			k->nextPeer = nowMs + _p.acceptPollMs;
+			k->nextPeer = nowMs + peerGap();
 			emitSock(static_cast<uint8_t>(si), SocketEvent::Listening);
 		} else {
 			k->nextRx = nowMs;
@@ -1031,7 +1082,7 @@ void Ism43362::finish(Res r, uint32_t nowMs) {
 			k->ip = ip;
 			k->nextRx = nowMs;
 			emitSock(static_cast<uint8_t>(si), SocketEvent::Connected);
-		} else if (k->acceptSeen) {
+		} else if (k->acceptSeen && k->acceptForPort) {
 			// The module took a connection for this port and P? shows no peer:
 			// it went before it was seen, and on the board (2026-12-08) the
 			// server ended with it (no connection was taken after). Listen
@@ -1043,7 +1094,10 @@ void Ism43362::finish(Res r, uint32_t nowMs) {
 			++k->gen;
 			_stRelistens.fetch_add(1, std::memory_order_relaxed);
 		} else {
-			k->nextPeer = nowMs + _p.acceptPollMs;
+			// No peer, and either nothing was announced or the announcement
+			// named a client's port (another server's, or one gone already).
+			k->acceptSeen = false;
+			k->nextPeer = nowMs + peerGap();
 		}
 		break;
 	}
@@ -1176,12 +1230,15 @@ void Ism43362::loseLink(bool lost) {
 // "[TCP SVR] Accepted ip:port" (MR's answer, or ahead of P?'s fields): the
 // port is the listening one (the board's said ":80" for browsers). Those
 // sockets look with P? at once; with no port read, every listening one.
-void Ism43362::markAccepted(const char* text, size_t n, uint32_t nowMs) {
+// Returns how many it found.
+uint32_t Ism43362::markAccepted(const char* text, size_t n, uint32_t nowMs) {
 	const char* p = text;
 	const char* end = text + n;
+	uint32_t found = 0;
 	while (p < end) {
 		const char* a = static_cast<const char*>(findBytes(p, static_cast<size_t>(end - p), "Accepted"));
-		if (a == nullptr) return;
+		if (a == nullptr) break;
+		++found;
 		p = a + 8;
 		uint32_t port = 0;
 		bool digits = false;
@@ -1193,14 +1250,38 @@ void Ism43362::markAccepted(const char* text, size_t n, uint32_t nowMs) {
 				port = port * 10 + static_cast<uint32_t>(*q - '0');
 				digits = true;
 			}
+		// The port is the server's on some firmware (":80", the board's on
+		// 2026-12-08) and the client's on others (the same board with P8=6
+		// and PK=1, 2026-12-16: "Accepted 192.168.1.216:61127"). One that is
+		// none of our servers' ports says nothing about which: every server.
+		if (digits) {
+			bool ours = false;
+			for (uint8_t i = 0; i < kSockets && !ours; ++i) {
+				const Sock& k = _s[i];
+				ours = ((k.server || k.mode == Sock::Listening) && k.localPort == port) || (k.kept && k.keptPort == port);
+			}
+			if (!ours) digits = false;
+		}
 		for (uint8_t i = 0; i < kSockets; ++i) {
 			Sock& k = _s[i];
+			// Its server busy with a connection (or kept by P5=10): another
+			// may be waiting in the module; P? once it listens again.
+			if (k.server && k.mode == Sock::Established && (!digits || k.localPort == port)) k.acceptWaiting = true;
+			if (k.mode == Sock::Closed && k.kept && (!digits || k.keptPort == port)) k.acceptWaiting = true;
 			if (k.mode != Sock::Listening || k.req) continue;
 			if (digits && k.localPort != port) continue;
 			k.acceptSeen = true;
+			k.acceptForPort = digits;
 			k.nextPeer = nowMs;
 		}
 	}
+	return found;
+}
+
+bool Ism43362::anyListening() const {
+	for (uint8_t i = 0; i < kSockets; ++i)
+		if (!_s[i].req && _s[i].mode == Sock::Listening) return true;
+	return false;
 }
 
 // P5=0 for a server the module may have kept went out on socket s. On the
@@ -1346,7 +1427,10 @@ bool Ism43362::nextSockReq(uint8_t s, uint32_t nowMs) {
 		k.mode = Sock::Listening;
 		k.req = false;
 		k.acceptSeen = false;
-		k.nextPeer = nowMs;   // a client may be waiting already
+		// A client may be waiting already: P? at once if an "Accepted" came
+		// while the last connection was served (or always, peerBackstopMs 0).
+		k.nextPeer = k.acceptWaiting || !_p.peerBackstopMs ? nowMs : nowMs + peerGap();
+		k.acceptWaiting = false;
 		emitSock(s, SocketEvent::Listening);
 		return false;
 	}
@@ -1374,14 +1458,23 @@ bool Ism43362::nextSockReq(uint8_t s, uint32_t nowMs) {
 	case 2: put("P1=0\r"); return sockCmd(s, Op::SetType, _p.cmdTimeoutMs, nowMs);   // TCP
 	case 3: put("P2="); putU(k.localPort); put("\r"); return sockCmd(s, Op::SetLocalPort, _p.cmdTimeoutMs, nowMs);
 	case 4:
-		if (server) { put("P8=1\r"); return sockCmd(s, Op::SetBacklog, _p.cmdTimeoutMs, nowMs); }
+		if (server) { put("P8="); putU(_p.backlog > 6 ? 6 : _p.backlog); put("\r"); return sockCmd(s, Op::SetBacklog, _p.cmdTimeoutMs, nowMs); }
 		put("P3="); putIp(k.ip); put("\r");
 		return sockCmd(s, Op::SetRemoteIp, _p.cmdTimeoutMs, nowMs);
 	case 5:
-		if (server) { put(_p.keepListening ? "P5=11\r" : "P5=1\r"); return sockCmd(s, Op::Start, _p.cmdTimeoutMs, nowMs); }
+		if (server) {
+			if (_p.keepAliveMs) {
+				put("PK=1,"); putU(_p.keepAliveMs); put("\r");
+				return sockCmd(s, Op::SetBacklog, _p.cmdTimeoutMs, nowMs);   // a set-up step like P8
+			}
+			k.step = 6;
+			put(_p.keepListening ? "P5=11\r" : "P5=1\r");
+			return sockCmd(s, Op::Start, _p.cmdTimeoutMs, nowMs);
+		}
 		put("P4="); putU(k.port); put("\r");
 		return sockCmd(s, Op::SetRemotePort, _p.cmdTimeoutMs, nowMs);
 	case 6:
+		if (server) { put(_p.keepListening ? "P5=11\r" : "P5=1\r"); return sockCmd(s, Op::Start, _p.cmdTimeoutMs, nowMs); }
 		put("P6=1\r");
 		return sockCmd(s, Op::Start, _p.connectTimeoutMs, nowMs);
 	default:
@@ -1446,6 +1539,8 @@ bool Ism43362::nextPeer(uint8_t s, uint32_t nowMs) {
 	}
 	_txLen = 0;
 	put("P?\r");
+	_stPeerPolls.fetch_add(1, std::memory_order_relaxed);
+	if (_s[s].acceptSeen) _stPeerOnAccept.fetch_add(1, std::memory_order_relaxed);
 	return sockCmd(s, Op::Peer, _p.cmdTimeoutMs, nowMs);
 }
 
@@ -1606,13 +1701,18 @@ uint32_t Ism43362::idle(uint32_t nowMs) {
 		text(_linkStep == 1 ? Op::Rssi : Op::LinkState, _p.cmdTimeoutMs, nowMs, _linkStep == 1 ? "CR\r" : "CS\r");
 		return 0;
 	}
-	if (due(nowMs, _nextMsg)) {
+	// While a server listens, MR at the accept cadence: its "Accepted" is
+	// what sends a P? (peerBackstopMs).
+	const bool acceptMr = _p.peerBackstopMs && anyListening();
+	const uint32_t msgAt = acceptMr && _msgSeen && static_cast<int32_t>(_lastMsg + _p.acceptPollMs - _nextMsg) < 0
+	                     ? _lastMsg + _p.acceptPollMs : _nextMsg;
+	if (due(nowMs, msgAt) || (acceptMr && !_msgSeen)) {
 		text(Op::Messages, _p.cmdTimeoutMs, nowMs, "MR\r");
 		return 0;
 	}
 
 	// Nothing now: how long until something is due.
-	uint32_t wait = until(nowMs, _nextMsg);
+	uint32_t wait = until(nowMs, msgAt);
 	if (_linkUp && !_apUp) wait = wait < until(nowMs, _nextLink) ? wait : until(nowMs, _nextLink);
 	if (_p.responder && _linkUp) {
 		const uint32_t w = _udp.st == Udp::Running ? until(nowMs, _udp.nextRx) : until(nowMs, _udp.retryAt);
@@ -1737,12 +1837,14 @@ void Ism43362::finishUdp(Op op, Res r, uint32_t nowMs) {
 			break;
 		}
 		if (r != Res::Ok) {
+			if (_udp.step == 3 && startRefused(kUdpSock, nowMs)) return;
 			// P5=1 refused: a server may already run there (a link lost without
 			// a reset): stopped first next time.
 			udpOff(_udp.step == 3, retry);
 			break;
 		}
 		if (++_udp.step > 3) {
+			_alreadyRefused[kUdpSock] = 0;
 			_udp.st = Udp::Running;
 			_udp.step = 0;
 			udpNext(nowMs);

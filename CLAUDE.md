@@ -63,6 +63,7 @@ iNetTransport/           network interfaces (W5500 Ethernet, ESP-AT Wi-Fi,
                          storage/ for them (SPI and QSPI flash + LittleFS, FatFs);
                          HTTPS and logins, a captive portal's parts, provision/
                          (the setup AP's rules) and hw/esp32 (ESP-IDF's Wi-Fi, NVS)
+                         and a Modbus TCP server (reads only, modbus/)
 iDisplay/                displays (SSD1306) and a GUI: screens, menus,
                          fields, buttons, a CMSIS-RTOS2 GUI task
 iRadio/                  radios: the Davis ISS receiver on an RFM69 or an
@@ -161,6 +162,31 @@ arduino, linux, rp2040, zephyr and esp32. Sources use flat `#include "Foo.h"`; e
   behind stand-in Zephyr headers (`test/zephyr/sim/`). No Zephyr I2C,
   UART or `ISensorTransport` SPI yet.
 
+- `hw/linux/rtos/` (`linux_rtos`, Linux only; the owner's plan,
+  2026-12-14: a Raspberry Pi as the central SCADA pulling data off many MCU
+  nodes, with the MCUs' code): FreeRTOS's API (tasks, notifications, queues,
+  semaphores, mutexes, stream and message buffers, event groups, heap,
+  critical sections) and CMSIS-RTOS2 (ARM's `cmsis_os2.h` V2.1.3, as
+  `hw/esp32`'s shim covers it) on pthreads, a thread per task on every core,
+  a mutex and condition variable per object. FreeRTOS V10.5.1's rules
+  (stream buffer trigger levels and partial sends, a reset refused while a
+  task waits, 4 bytes a message, event bits cleared after every satisfied
+  waiter wakes, a mutex given only by its holder); 1 ms ticks of
+  CLOCK_MONOTONIC wrapping at 32 bits; threads made after
+  `osKernelInitialize()` wait for the start; `osKernelStart()` returns after
+  `linuxrtos_request_stop()` (SIGTERM). Differences (`README.md`):
+  priorities ignored, "FromISR" calls are the non-blocking ones, a critical
+  section is one process-wide recursive mutex, ending another thread takes
+  effect at its next blocking call (pthread_exit, unwinding), stacks
+  max(64 KiB, 4x asked) and at least PTHREAD_STACK_MIN (128 KiB on aarch64),
+  high-water marks in whole pages by `mincore()` (each thread drops the
+  reused pages below it at start), a bounded heap (64 MiB unless
+  `linuxrtos_set_heap_size()`) zeroing what's freed. `linux_rtos_test` (276;
+  12 breaks tried, 11 caught, 1 didn't build) and `linux_rtos_tsan_test`;
+  iNetTransport's `*_linux` tests (xNet, xMqtt, xHttpClient,
+  SocketNetDevice on this layer instead of `test/stub`), TSan clean.
+  Cross-built with Ubuntu's `g++-aarch64-linux-gnu` and run under
+  `qemu-aarch64 -L /usr/aarch64-linux-gnu`: all pass. Not run on a Pi.
 - `hw/esp32/` (ESP-IDF, checked against v5.3.2): `EspIdfUartTransport`,
   an `iTransport` on ESP-IDF's UART driver for any ESP32 (C6, S3, C3...).
   Installed without a TX ring buffer (`uart_write_bytes()` with one can
@@ -1694,6 +1720,38 @@ the AP back only by a gesture at the box).
     Not run on a board; the bring-up's WebAuth (HTTPS) and the store are
     phase 4.
 
+### iNetTransport: Modbus TCP server (reads only)
+The owner's choices (2026-12-15): our own server on the MCU (the L475 first),
+not on the Wi-Fi module; reads only for now, because Modbus TCP has no
+authentication. Modbus/TCP Security (TLS on port 802, mutual X.509, the role
+in a certificate extension) is the way to writes later; from general
+knowledge, not read here. Never map a safety output.
+- `modbus/ModbusTcp` (`mbtcp::`, `inet_modbus`): `aduLength()` frames the
+  stream (MBAP: transaction, protocol 0, length 2..254, unit; -1 is a frame
+  nothing can follow), `handleAdu()` answers one ADU into a 260 byte buffer.
+  01/02 bits (1..2000, LSB first), 03/04 registers (1..125); any other
+  function 01; a quantity out of range or a PDU not 5 bytes 03; past 65535
+  02. Big-endian (Modbus's order, not CIP's). The unit is echoed, not
+  checked. Numbers general knowledge of the Modbus specs (not read here),
+  checked against pymodbus.
+- `ModbusTagMap` (an `iModbusData` over an `idisplay::iTagSource`):
+  `TagEntry{table, address, type, tag, scale}`, at most 64; `check()`
+  (names, scale, overlap, past 65535). Handles found on first use and cached
+  (atomics). A read with any unmapped address in it is 02 before a tag is
+  read; a tag that can't be read 04; integers value x scale, rounded half
+  away from zero, 04 if out of range; Float32 NaN passed, infinity 04; a Bool
+  in a register 0/1, a number in a bit nonzero. 32-bit values high word
+  first (`highWordFirst` false swaps); half of one may be read.
+- `hw/freertos/xModbusTcpServer` (compiled by the application): one
+  connection a thread (run several for several clients); `Config{port 502,
+  idleTimeoutMs 60000, writeTimeoutMs 2000}`; a bad frame closes the
+  connection; an ended listen pauses 200 ms. Stats: accepted, requests,
+  exceptions, badFrames, timeouts, listenEnded. Stack 1.5 KB.
+- Cortex-M4F gnu++14 -Os: 2.6 KB code, 272 bytes a map, 56 a server.
+- Tests: `modbus_tcp_test` (60) and `xModbusTcpServer_test_linux` (36,
+  `linux_rtos` + SocketNetDevice; pymodbus via `modbus/test/modbus_client.py`
+  when importable, else skipped). Not run on a board.
+
 ### iNetTransport: UDP responder and NTP server
 - `iUdpResponder` (`iNetTransport/inc`): `respond(from, port, buf, len, cap,
   nowMs)` answers a request in place, in the driver thread; one reply at most.
@@ -1748,7 +1806,14 @@ then a bring-up firmware (written, not run on the board yet: below).
   seemed to end the server (port 80 shut): an "Accepted" for a listening
   socket's port with no peer at the next P? makes it listen again. Its web
   connections close after one request (WEB_REQUESTS_PER_CONNECTION).
-  Server: P6=0, P5=0, P1=0, P2, P8=1, P5=11 (P6=0 and P5=0 only when that
+  Server: P6=0, P5=0, P1=0, P2, P8=`backlog` (1), PK=1,`keepAliveMs` only when
+  not 0 (default 0), P5=11. Inventek's multi-accept recipe (6 and 3000; ST's
+  too) was the default for a day: on the board (2026-12-16, four web_load
+  clients) its server then stopped taking connections after "[TCP SVR] Error
+  getting IP address of connected TCP client" until a module reset (P? still
+  said it ran, CR took 1.5 s; a rejoin set it up the same way and didn't
+  help), while 1 and no PK served 125 a minute and recovered. The module
+  announces connections ("Accepted <ip>:<the client's port>") either way (P6=0 and P5=0 only when that
   socket runs a client or server: on the board's C3.5.2.7, 2026-12-08, P5=0
   on any socket answered "[TCP TSK] Killed" and stopped another socket's
   server). A served connection ends with P5=10 and the module's server
@@ -1771,11 +1836,53 @@ then a bring-up firmware (written, not run on the board yet: below).
   on the board now and then (2026-12-08). That an unread "Accepted" is the
   cause is a guess (`SimIsm43362::peerFreezeWithMsg` models it, made up).
   One more command a poll (every 250 ms while listening).
+  P? only after an "Accepted" for the socket's port (or naming a port of
+  none of our servers: with P8=6 and PK=1 the board, 2026-12-16, gave the
+  client's own port; such one never starts a listen again) (MR every
+  `acceptPollMs`, 250, while a server listens; the board's module says
+  "[TCP SVR] Accepted <ip>:80"), or `peerBackstopMs` (2000) after the last
+  (0: every 250 ms, as before). One that came while the socket served a
+  connection, or after its P5=10, sends a P? when it listens again. Why: the
+  board's reset logs (2026-12-08..14) held 16 hangs outside the access
+  point, every one a P? left unanswered (READY low), never an MR or an R0
+  though both went as often or more, with or without the UDP echo's socket
+  switch (P0=3, R0, P0=0, MR) before it. About a sixth of the P?s in the
+  test's minute of browsers (31 against 170), accepts within ~250 ms
+  (`stats().peerPolls`, `peerOnAccept`). That P? itself is the risk is an
+  inference from those logs; the module's rate isn't known
+  (`SimIsm43362::peerFreezeEvery` hangs every Nth, made up). On the board
+  (2026-12-14) no P? followed an "Accepted" (0 of 111): accepts all waited
+  for the backstop, so the bring-up sets it to 500 ms (92 P?s a minute in the
+  test, against 170). `acceptsInMr`/`acceptsAhead` and `Answer::msg` (the
+  messages taken off an answer's front, to the tap) show where they go.
   After a lost link without a module reset (CS 0, C0's "Already connected!",
   CD), or a refused server start, the next set-up sends one P5=0 first (the
   module may keep a server the driver forgot; a guess from the board's error
   flood after a rejoin) and fails the other server sockets with it
-  (`stats().cleanups`). A peer is seen when P?'s second
+  (`stats().cleanups`). That P5=0 turned out not to be enough (the board,
+  2026-12-14, up 27.7 h: an R0 error, a CS misread, C0 "Already connected!",
+  CD, C0, then every P5=1 and P5=11 answered "[TCP  RC] Already Connected"
+  for good, P5=0 between them, the web server never back; as on the access
+  point): `Param::staleStartResets` (2) such refusals in a row reset the
+  module (`stats().staleResets`, faultTap step "answer (Already
+  Connected)"); a single refusal still gets the P5=0 and a retry.
+  `SimIsm43362::rejoinStaleSockets` models it (off by default).
+  The in-a-row count is per socket now, and `staleWindowCount` (6) such
+  refusals within `staleWindowMs` (30 s) on any sockets reset it too: on
+  the board (2026-12-15, four web clients, link up) P5=11 and the
+  responder's P5=1 were refused in turn for minutes, starts working between
+  them, and the shared in-a-row count never reached 2
+  (`SimIsm43362::staleAlternate`; `stats().alreadyRefused`).
+  Inventek's C6.2.1.11 image decompiled (Ghidra, 2026-12-15; the owner's
+  copy, kept outside the repositories): "Already Connected" means the
+  selected socket's slot holds a handle; P5=0 and P6=0 free it (P5=0 then
+  waits 500 ms before answering); every P5/P6 acts on the socket P0 last
+  selected. So a refusal also makes the driver send P0 again
+  (`SimIsm43362::ignoreSelects`, `busyAlreadyConnected`). The same image's P?
+  in P5=11 mode calls into its lwIP stack (MSG_PEEK recv, SO_ERROR,
+  getpeername) and can close the client: a plausible reason the hangs were
+  always on P?. The board's C3.5.2.7 may differ.
+  A peer is seen when P?'s second
   field isn't 0.0.0.0 (ST's test; ST's own code disagrees on what that field
   is, so only that is relied on). Close: P6=0, P5=10 or P5=0. Receive: R1 (room in
   the host, at most 1460), R2 (`readWaitMs`), R0; data delivered and R0
@@ -2109,6 +2216,15 @@ The owner's plan's next step (2026-12-07), in STM32_L475_Examples' `b_l475e_iot0
   refusing programs, and every tag the JSON reads found in bringup.cpp's table.
   Built with `--gc-sections` (xHmi.cpp is there for `formatNumber()` only).
   10 deliberate breaks caught. Not run on the board.
+- `iNetTransport/tools/web_load.py` (stdlib Python; 2026-12-14): N clients
+  asking `/api/tags` as the page's Live mode does (every `--interval`, +-20 %,
+  a connection a request, 4 s timeout; page reloads, `--burst` connections at
+  once), a report line every `--report` s with the board's `web.*`,
+  `sys.heap_min` and `wifi.lost`, DOWN after `--down-after` s without an
+  answer and BACK; `--csv` logs every request. Written for the board's web
+  freeze of 2026-12-09 (a P? reset at 20.4 h, the server not back after it,
+  ping still answered by the module). `web_load_selftest` (ctest) runs it on
+  a local stand-in that freezes. Not yet run against the board.
 
 ### iNetTransport: the data log, sensors and time (B-L475E-IOT01A)
 The owner's plan's next step (2026-12-07; their choices: the HTS221 and
@@ -2282,8 +2398,10 @@ safeTransport isn't run against it):
   application's `iWifiSetup::startAccessPoint()`, which hands back the name
   and password shown; the status line says "access point"), `wifi setup` (a VT100
   screen in the shell's own thread: xScreen gets only arrow keys, the screen
-  needs typing; a lone Esc after 50 ms, status every 2 s, scan timeout 20 s).
-  `shell_auth_test` 145.
+  needs typing; a lone Esc after 50 ms, status every 2 s, scan timeout 20 s),
+  `wifi trace [n]` (`iWifiSetup::trace()`, false by default; 200 lines, 0
+  stops, 5000 at most; the bring-up logs the socket commands' answers and
+  keeps them in its reset log's file). `shell_auth_test` 199.
 - The bring-up (STM32_L475_Examples' `b_l475e_iot01a_bringup`, `TERMINAL_SHELL`, on with
   LittleFS and WEB_HMI): `console.cpp` (`xShell` on USART1, interrupt-driven
   now; users from `/etc/users`, the first admin at the terminal; salts from
@@ -2466,7 +2584,10 @@ cmake -S iWeather -B build -DSENSOR_FW_BUILD_TESTS=ON \
       [-DLITTLEFS_DIR=<littlefs v2.9.3>]                          # rain and wind tests (wind uses itransport's headers)
 ```
 
-Last known results: iDisplay 30 (2026-12-13: prog_upload_test new, with
+Last known results: iTransport 18 and iNetTransport 52 (2026-12-14:
+linux_rtos_test and linux_rtos_tsan_test new, and iNetTransport's four
+`*_linux` tests; no optional dirs; the `*_linux` tests and linux_rtos_test
+also for aarch64 under qemu). Last known results: iDisplay 30 (2026-12-13: prog_upload_test new, with
 MPY_CROSS; shell_auth_test 190), iMicroPython 3 with LITTLEFS_DIR (upy_test,
 upy_thread_test, upy_lfs_test; ASan/UBSan and TSan). iNetTransport 58 with MBEDTLS_DIR, LITTLEFS_DIR,
 STM32L4_HAL_DIR, ISM43362_REF_DIR and L475_EXAMPLES_DIR, at levels 0 and 3
@@ -2814,6 +2935,8 @@ which records the commit in `SOURCE.txt`; fix bugs here, then sync.
     programs precompiled to .mpy, the tags through a `plc` module.
 64. User programs from the console: xShell's `prog` commands and upload
     tool, `xMpThread` (the program's RTOS thread) and `LittleFsProgramStore`.
+65. A Modbus TCP server, reads only (`iNetTransport/modbus`), over the HMI's
+    tags, checked with pymodbus over real sockets.
 
 ## Open items
 
@@ -3049,3 +3172,24 @@ which records the commit in `SOURCE.txt`; fix bugs here, then sync.
   input/output image or per-pass watchdog yet (the owner's: later).
 - `iTransport/itransport/REMOVED.txt` is left over from the zip import;
   the files it names are already gone.
+
+## Future projects
+
+Ideas the owner has put down for later (not started; nothing here is
+designed or verified):
+
+- Our own firmware for the ISM43362 Wi-Fi module (the owner's, 2026-12-15).
+  The module is an STM32F205 with a Broadcom/Cypress BCM43362 radio on SDIO
+  (general knowledge, not checked against a datasheet), the same pair as the
+  Particle Photon's P0, whose Device OS (open source) drives it; Cypress's
+  WHD (Apache-2.0) is believed to support the 43362. The radio's own
+  firmware stays Broadcom's binary blob; the F205 side would be ours: lwIP,
+  and a host protocol of our own over the SPI link in place of the AT
+  commands (no P? polling to hang on; events on READY), the F205's GPIOs,
+  EXTI and ADC usable. Needs the module's internal wiring (not published
+  that we know of) and reflashing the F205 through ST's passthrough
+  bootloader (`update_Wifi.bat`'s route), keeping Inventek's image to go
+  back. Weeks of work; the stock firmware is stable since the P? change.
+- Our own Wi-Fi radio (the owner's, 2026-12-15): an FPGA generating and
+  receiving I/Q for a digital radio front end, eventually a Wi-Fi module of
+  our own. Far off; nothing scoped yet.

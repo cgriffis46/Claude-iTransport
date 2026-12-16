@@ -139,6 +139,28 @@ public:
 	// doesn't help). Counted in apStaleRefusals.
 	bool apStaleSockets = true;
 	int apStaleRefusals = 0;
+	// The board (C3.5.2.7, 2026-12-14): the same after CD and a rejoin as a
+	// station: every P5=1 and P5=11 refused "[TCP  RC] Already Connected", P5=0
+	// between them or not, until a reset. Off by default (older tests model
+	// the guess that P5=0 clears it). Counted in staleRefusals.
+	bool rejoinStaleSockets = false;
+	int staleRefusals = 0;
+	// The same refusals with the link up and no rejoin (the board, 2026-12-15,
+	// under four web clients: made up as to why). Set by the test.
+	bool staleNow = false;
+	int staleSocket = -1;   // staleNow on this socket only (-1: every socket)
+	// staleNow refuses each socket's starts in turn: refused, taken, refused...
+	// (made up: the board's log shows only the errors, 2026-12-15).
+	bool staleAlternate = false;
+	// The next ignoreSelects P0s are answered OK but not taken (made up: a
+	// way for the module's selected socket to differ from the driver's).
+	int ignoreSelects = 0;
+	int busyRefusals = 0;
+	// A start (P5=1/11, P6=1) on a socket in use answers "[TCP  RC] Already
+	// Connected", as C6.2.1.11's code does (Ghidra, 2026-12-15); off: the
+	// simulator's own "socket busy" ERROR.
+	bool busyAlreadyConnected = false;
+	bool _staleSkip[4] = {false, false, false, false};
 	std::string hangOn;                  // hang from the first command starting with this
 	// As the board's module (C3.5.2.7, 2026-12-08) with a second browser's
 	// connection waiting: a command taken within this many ms of P5=10's
@@ -152,6 +174,14 @@ public:
 	// to flush MR async messages", es_wifi.c). Made up; false: no such fault.
 	bool peerFreezeWithMsg = false;
 	int peerFreezes = 0;                 // hung that way
+	// The board's later hangs (2026-12-08..14): now and then a P? is never
+	// answered, with or without a socket switch or a message before it. Every
+	// peerFreezeEvery-th P? hangs (the board's rate isn't known: roughly one
+	// in 10^4..10^5). 0: none. Counted in peerFreezes.
+	int peerFreezeEvery = 0;
+	int peerCount = 0;                   // P? taken
+	bool acceptMessages = true;          // "[TCP SVR] Accepted" for each connection (the board's)
+	bool acceptPeerPort = false;         // its port is the client's, not the server's
 	bool stuffForever = false;           // READY stays high through a read
 
 	// --- what was seen ---------------------------------------------------------------
@@ -276,9 +306,11 @@ public:
 				s.rx.clear();
 				s.toPeer.clear();
 				char b[16], m[64];
-				// The board's said ":80" for browsers: the listening port, not theirs.
-				std::snprintf(m, sizeof m, "[TCP SVR] Accepted %s:%u", from.format(b), port);
-				_msgs.push_back(m);
+				// The board's said ":80" for browsers on 2026-12-08 (the listening
+				// port), the browser's own port on 2026-12-16 (with P8=6, PK=1).
+				std::snprintf(m, sizeof m, "[TCP SVR] Accepted %s:%u", from.format(b),
+				              acceptPeerPort ? static_cast<unsigned>(fromPort) : static_cast<unsigned>(port));
+				if (acceptMessages) _msgs.push_back(m);
 				return i;
 			}
 		}
@@ -372,6 +404,8 @@ public:
 
 	bool linked() const { return _linked; }
 	bool connected(int s) const { return s >= 0 && s < 4 && (_s[s].st == MSock::Client || _s[s].st == MSock::ServerConn); }
+	int socketBacklog(int s) const { return _s[s].backlog; }
+	int socketKeepAlive(int s) const { return _s[s].keepAliveMs; }
 	bool listening(int s) const { return s >= 0 && s < 4 && _s[s].st == MSock::Server; }
 	bool idleSocket(int s) const { return _s[s].st == MSock::Idle; }
 	size_t pendingMessages() const { return _msgs.size(); }
@@ -392,6 +426,7 @@ private:
 		std::deque<Dgram> dgrams;
 		int type = 0;
 		uint16_t lport = 0, rport = 0;
+		int backlog = 0, keepAliveMs = 0;   // the last P8 and PK on this socket
 		IpAddress rip;
 		IpAddress peer;
 		uint16_t peerPort = 0;
@@ -560,6 +595,10 @@ private:
 			hang = true;
 			++peerFreezes;
 		}
+		if (c == "P?" && ++peerCount && peerFreezeEvery && peerCount % peerFreezeEvery == 0) {
+			hang = true;
+			++peerFreezes;
+		}
 		// after "\r": S3's data, else padding ("\n", ST's 0x0A)
 		std::vector<uint8_t> rest(w.begin() + static_cast<long>(cr) + 1, w.end());
 		if (c.compare(0, 3, "S3=") != 0) {
@@ -684,16 +723,37 @@ private:
 			answerIn(procMs, m);
 		} else if (k == "P0") {
 			if (!num(v, n) || n > 3) return error("socket");
+			if (ignoreSelects > 0) { --ignoreSelects; answerIn(procMs, ""); return; }
 			_sel = static_cast<int>(n);
 			answerIn(procMs, "");
 		} else if (k == "P1") { if (!num(v, n) || n > 1) return error("type"); s.type = static_cast<int>(n); answerIn(procMs, "");
-		} else if (k == "P2") { if (!num(v, n) || n > 65535) return error("port"); s.lport = static_cast<uint16_t>(n); answerIn(procMs, "");
+		} else if (k == "P2") {
+			if (!num(v, n) || n > 65535) return error("port");
+			// A running server stays on the port it was bound to (an inference
+			// from C6.2.1.11's code: P2 sets a field, the bind is at the start).
+			if (s.st != MSock::Server && s.st != MSock::ServerConn && s.st != MSock::UdpServer) s.lport = static_cast<uint16_t>(n);
+			answerIn(procMs, "");
 		} else if (k == "P3") { if (!IpAddress::parse(v.c_str(), s.rip)) return error("ip"); answerIn(procMs, "");
 		} else if (k == "P4") { if (!num(v, n) || n == 0 || n > 65535) return error("port"); s.rport = static_cast<uint16_t>(n); answerIn(procMs, "");
-		} else if (k == "P8") { if (!num(v, n)) return error("backlog"); answerIn(procMs, "");
-		} else if (k == "P9" || k == "PK") { answerIn(procMs, "");   // ST sends them (P9=2, PK=1,3000); meaning not modelled
+		} else if (k == "P8") {   // 0..6, Inventek's flow chart
+			if (!num(v, n) || n > 6) return error("backlog");
+			s.backlog = static_cast<int>(n);
+			answerIn(procMs, "");
+		} else if (k == "PK") {   // keep-alive: "0" or "1,<ms>" (Inventek's PK=1,3000); recorded, not modelled
+			uint32_t ms = 0;
+			if (v == "0") s.keepAliveMs = 0;
+			else if (v.compare(0, 2, "1,") == 0 && num(v.substr(2), ms) && ms > 0 && ms <= 65535) s.keepAliveMs = static_cast<int>(ms);
+			else return error("keep-alive");
+			answerIn(procMs, "");
+		} else if (k == "P9") { answerIn(procMs, "");   // ST sends P9=2; meaning not modelled
 		} else if (k == "P5") {
 			if (!_ap) _sockUsed = true;
+			const bool staleHere = staleNow && (staleSocket < 0 || staleSocket == _sel) && v != "0" && v != "10" &&
+				!(staleAlternate && (_staleSkip[_sel] = !_staleSkip[_sel]) == false);
+			if (!_ap && ((_staleForAp && rejoinStaleSockets) || staleHere) && _linked && v != "0" && v != "10") {
+				++staleRefusals;
+				return answerIn(procMs, "[TCP  RC] Already Connected\r\nERROR: Unknown Error\r\nUsage: P5 ", false);
+			}
 			if (_ap && _staleForAp && apStaleSockets && v != "0" && v != "10") {
 				++apStaleRefusals;
 				return answerIn(procMs, "[TCP  RC] Already Connected\r\nERROR: Unknown Error\r\nUsage: P5 ", false);
@@ -720,6 +780,10 @@ private:
 				answerIn(procMs, "");
 			} else if (v == "1" || v == "11") {   // Zephyr's 1, ST's 11 ("multi accept"): the same here
 				if (!_linked) return error("not linked");
+				if (s.st != MSock::Idle && busyAlreadyConnected) {
+					++busyRefusals;
+					return answerIn(procMs, "[TCP  RC] Already Connected\r\nERROR: Unknown Error\r\nUsage: P5 ", false);
+				}
 				if (s.st != MSock::Idle) return error("socket busy");
 				if (s.lport == 0) return error("no local port");
 				const MSock::St want = s.type == 1 ? MSock::UdpServer : MSock::Server;

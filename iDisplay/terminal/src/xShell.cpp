@@ -39,6 +39,7 @@ static const char* const kHelpAuth[] = {
     "wifi forget           remove the stored network (admin)",
     "wifi setup            a screen to pick or type one (admin)",
     "wifi ap               start the setup access point (admin)",
+    "wifi trace [n]        log the next n socket answers, 0 stops (admin)",
     // The rest only with setPrograms().
     "prog                  the stored programs",
     "prog status           the running program, its passes and heap",

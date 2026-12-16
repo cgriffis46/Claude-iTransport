@@ -2113,12 +2113,30 @@ static void testReselectOnAlreadyConnected() {
 	check(r.chip->stats().staleResets == 0 && r.chip->stats().restarts == 0, "no reset");
 }
 
-// Inventek's multi-accept recipe and flow chart: PK=1,3000, P1=0, P2, P8=6,
-// P5=11. The backlog and keep-alive are settings (0..6; 0 ms: no PK).
+// The default set-up: P8=1, no PK (Inventek's multi-accept recipe, P8=6 and
+// PK=1,3000, wedged the board's server under load, 2026-12-16). The backlog
+// and keep-alive are settings (0..6; 0 ms: no PK).
 static void testServerSetup() {
 	std::printf("server set-up: backlog and keep-alive\n");
 	{
 		Rig r;
+		check(r.up(), "LinkUp");
+		check(r.chip->listen(0, 80), "listen()");
+		check(r.runUntil(1000, [&] { return r.host.has(0, SocketEvent::Listening); }), "Listening");
+		std::string seq;
+		for (auto& c : r.sim.cmds)
+			if (c == "P1=0" || c == "P2=80" || c.compare(0, 2, "P8") == 0 || c.compare(0, 2, "PK") == 0 || c.compare(0, 2, "P5") == 0)
+				seq += c + " ";
+		std::printf("  default (%s)\n", seq.c_str());
+		check(seq == "P1=0 P2=80 P8=1 P5=11 ", "default: P8=1, no PK, before P5=11");
+		check(r.sim.socketBacklog(0) == 1 && r.sim.socketKeepAlive(0) == 0, "default: on the server's socket");
+		check(r.clean(), "no misuse");
+	}
+	{
+		Param p;   // Inventek's recipe, still possible
+		p.backlog = 6;
+		p.keepAliveMs = 3000;
+		Rig r(p);
 		check(r.up(), "LinkUp");
 		check(r.chip->listen(0, 80), "listen()");
 		check(r.runUntil(1000, [&] { return r.host.has(0, SocketEvent::Listening); }), "Listening");

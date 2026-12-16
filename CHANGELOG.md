@@ -9,6 +9,17 @@ pull request, newest first.
 
 ### 2026-12-16
 
+#### Changed
+
+- ISM43362: a server's set-up defaults to P8=1 and no PK again
+  (`Param::backlog` 1, `Param::keepAliveMs` 0; 2026-12-15 made them
+  Inventek's 6 and 3000). On the board, under four web_load clients, the
+  module's server with 6 and 3000 stopped taking connections after "[TCP SVR]
+  Error getting IP address of connected TCP client" and stayed so until a
+  module reset, P? still saying it ran; with 1 and no PK it served about 125
+  a minute for 5 minutes and recovered. Both stay settings. Checked:
+  `Ism43362_test` (the default sequence and Inventek's), iNetTransport 55/55.
+
 #### Fixed
 
 - ISM43362: an "Accepted" message whose port is none of the driver's servers'

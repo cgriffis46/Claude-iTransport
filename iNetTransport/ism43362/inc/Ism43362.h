@@ -156,15 +156,17 @@ struct Param {
 	// false: P5=1 to listen, P5=0 to end a connection (Zephyr's); on the board
 	// (C3.5.2.7, 2026-12-08) that took no connection after the third start.
 	bool     keepListening = true;
-	// A server's set-up, as Inventek's multi-connection recipe (and ST's
-	// ES_WIFI_StartServerSingleConn): P8=backlog (connections the module
-	// queues while one is served; Inventek's 6, 0..6 in its flow chart; ours
-	// was 1), then
-	// PK=1,keepAliveMs (TCP keep-alive, so a client that vanished ends with
-	// R0/S3 -1; 0: not sent). What the module does with either isn't known
-	// beyond Inventek's comments.
-	uint8_t  backlog = 6;
-	uint16_t keepAliveMs = 3000;
+	// A server's set-up: P8=backlog (connections the module queues while one
+	// is served, 0..6 in Inventek's flow chart), then, when keepAliveMs isn't
+	// 0, PK=1,keepAliveMs (TCP keep-alive). Inventek's multi-connection recipe
+	// is 6 and 3000; on the board (C3.5.2.7, 2026-12-16), under four clients'
+	// load, its server stopped taking connections with it after "[TCP SVR]
+	// Error getting IP address of connected TCP client" until a module reset
+	// (P? still saying it ran; CR took 1.5 s meanwhile), while 1 and no PK
+	// served 125 a minute for 5 minutes and recovered. The module announced
+	// connections ("Accepted") either way.
+	uint8_t  backlog = 1;
+	uint16_t keepAliveMs = 0;
 	// After a P5=10 no command goes to the module for this long. On the board
 	// (C3.5.2.7, 2026-12-08) a P? 1 ms after P5=10, with a second browser's
 	// connection waiting, was never answered (READY held low): the module

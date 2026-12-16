@@ -11,7 +11,7 @@ pull request, newest first.
 
 #### Changed
 
-- ISM43362: a server's set-up defaults to P8=1 and no PK again
+- ISM43362 ([#106](https://github.com/cgriffis46/Claude-iTransport/pull/106)): a server's set-up defaults to P8=1 and no PK again
   (`Param::backlog` 1, `Param::keepAliveMs` 0; 2026-12-15 made them
   Inventek's 6 and 3000). On the board, under four web_load clients, the
   module's server with 6 and 3000 stopped taking connections after "[TCP SVR]
@@ -22,7 +22,7 @@ pull request, newest first.
 
 #### Fixed
 
-- ISM43362: an "Accepted" message whose port is none of the driver's servers'
+- ISM43362 ([#106](https://github.com/cgriffis46/Claude-iTransport/pull/106)): an "Accepted" message whose port is none of the driver's servers'
   ports now sends a P? to every listening server. On the board with P8=6 and
   PK=1 (2026-12-16) the module announced every connection (76 of 77) as
   "Accepted 192.168.1.216:61127", the browser's own port, where on
@@ -39,7 +39,7 @@ pull request, newest first.
 
 #### Changed
 
-- ISM43362: a server's set-up is now Inventek's multi-accept recipe (its
+- ISM43362 ([#106](https://github.com/cgriffis46/Claude-iTransport/pull/106)): a server's set-up is now Inventek's multi-accept recipe (its
   AT command table and TCP multi-accept flow chart, the owner's copies):
   P1=0, P2, P8=`Param::backlog` (6, held to the chart's 0..6; was always 1),
   PK=1,`keepAliveMs` (3000; 0 leaves it out), P5=11. ST's
@@ -49,7 +49,7 @@ pull request, newest first.
   `SimIsm43362` records P8 (0..6) and PK per socket. `Ism43362_test`: the
   order, the settings, a client sends neither. Not run on the board.
 
-- ISM43362: after a start refused "Already Connected" the next command sends
+- ISM43362 ([#106](https://github.com/cgriffis46/Claude-iTransport/pull/106)): after a start refused "Already Connected" the next command sends
   P0 again. Inventek's C6.2.1.11 firmware, decompiled with Ghidra, answers so
   when the selected socket's slot is in use, and every P5/P6 acts on the
   socket P0 last selected: a P0 the module didn't take sends a start to
@@ -60,7 +60,7 @@ pull request, newest first.
   taken, no reset; caught when the re-select is removed. Whether the board's
   module (C3.5.2.7) mixed up its selection isn't known.
 
-- ISM43362: server starts refused "[TCP  RC] Already Connected" now reset the
+- ISM43362 ([#106](https://github.com/cgriffis46/Claude-iTransport/pull/106)): server starts refused "[TCP  RC] Already Connected" now reset the
   module when 6 come within 30 s on any sockets (`Param::staleWindowCount`,
   `staleWindowMs`), whatever started between them, and the 2-in-a-row rule
   counts each socket apart. On the board, under four web clients with the
@@ -75,20 +75,20 @@ pull request, newest first.
 
 #### Added
 
-- iDisplay's shell: `wifi trace [n]` (admin; 200 by default, 0 stops it,
+- iDisplay's shell ([#106](https://github.com/cgriffis46/Claude-iTransport/pull/106)): `wifi trace [n]` (admin; 200 by default, 0 stops it,
   5000 at most) through `iWifiSetup::trace()` (false by default: "no trace
   here"). `shell_auth_test` 199.
 
 #### Removed
 
-- The L432KC ATWINC1500 bring-up's CubeIDE `.cproject` no longer passes a
+- ([#106](https://github.com/cgriffis46/Claude-iTransport/pull/106)) The L432KC ATWINC1500 bring-up's CubeIDE `.cproject` no longer passes a
   Wi-Fi network and passphrase on CMake's command line: they come from the
   git-ignored `Core/Inc/wifi_secrets.h` (copy `wifi_secrets.h.example`), as
   `config.h` already allowed.
 
 #### Added
 
-- iNetTransport `modbus/`: a Modbus TCP server, reads only (function codes
+- iNetTransport `modbus/` ([#106](https://github.com/cgriffis46/Claude-iTransport/pull/106)): a Modbus TCP server, reads only (function codes
   01-04; every other one answered exception 01, so nothing can be written).
   `ModbusTcp` (the MBAP and PDU codec, pure logic), `ModbusTagMap` (coils,
   discrete inputs and registers over an iDisplay `iTagSource`, the HMI's
@@ -101,7 +101,7 @@ pull request, newest first.
   client and pymodbus 3.16.3 over real sockets on `linux_rtos`; TSan clean);
   7 deliberate breaks caught. Not run on a board; not in the L475 bring-up
   yet.
-- CLAUDE.md: a "Future projects" list: our own firmware for the ISM43362
+- CLAUDE.md ([#106](https://github.com/cgriffis46/Claude-iTransport/pull/106)): a "Future projects" list: our own firmware for the ISM43362
   module (its STM32F205 and BCM43362), and an FPGA I/Q radio leading to a
   Wi-Fi module of our own. Ideas only.
 
@@ -109,7 +109,7 @@ pull request, newest first.
 
 #### Added
 
-- itransport `hw/linux/rtos` (`linux_rtos`): FreeRTOS's API and CMSIS-RTOS2
+- itransport `hw/linux/rtos` (`linux_rtos`) ([#106](https://github.com/cgriffis46/Claude-iTransport/pull/106)): FreeRTOS's API and CMSIS-RTOS2
   on pthreads, so the MCU classes and drivers run unchanged on a Raspberry
   Pi or any Linux machine (the first step of the Pi as the central SCADA).
   A thread per task on every core, a lock per object, 1 ms ticks wrapping at
@@ -124,7 +124,7 @@ pull request, newest first.
   what differs from an MCU (priorities ignored, critical sections, ending
   another thread).
 
-- iNetTransport `eswifi::Ism43362` counts the module's "Accepted" messages by
+- ([#106](https://github.com/cgriffis46/Claude-iTransport/pull/106)) iNetTransport `eswifi::Ism43362` counts the module's "Accepted" messages by
   where they came: in MR's answer (`stats().acceptsInMr`) or ahead of another
   command's answer (`acceptsAhead`), and hands the messages taken off an
   answer's front to `Param::answerTap` (`Answer::msg`, never for C2/A2). On
@@ -137,7 +137,7 @@ pull request, newest first.
 
 #### Fixed
 
-- iNetTransport `eswifi::Ism43362` polls the module with P? about a sixth
+- ([#106](https://github.com/cgriffis46/Claude-iTransport/pull/106)) iNetTransport `eswifi::Ism43362` polls the module with P? about a sixth
   as often while its web server listens. Every module hang in the
   B-L475E-IOT01A's reset logs outside the access point (16, 2026-12-08 to
   12-14) was a P? left unanswered, never an MR or an R0, which went as often
@@ -152,7 +152,7 @@ pull request, newest first.
   7th has no effect a test can see). That P? is what hangs is an inference
   from the logs; not yet run on the board.
 
-- iNetTransport `SocketNetDevice` closed a listening socket at once instead
+- ([#106](https://github.com/cgriffis46/Claude-iTransport/pull/106)) iNetTransport `SocketNetDevice` closed a listening socket at once instead
   of after `listenLingerMs` (2 s): its idle time was kept as `nowMs | 1`, a
   millisecond ahead for an even `nowMs`, so a second poll in the same
   millisecond read the difference as 0xFFFFFFFF. A connection arriving then
@@ -163,10 +163,10 @@ pull request, newest first.
   check polls twice in one millisecond (fails with the old code). 150 runs
   of `SocketNetDevice_test_linux` in a row passed after.
 
-- iNetTransport test `SimDnsServer::silent` is atomic: the test thread set
+- iNetTransport test `SimDnsServer::silent` is atomic ([#106](https://github.com/cgriffis46/Claude-iTransport/pull/106)): the test thread set
   it while the simulated W5500's thread read it (ThreadSanitizer).
 
-- iNetTransport `eswifi::Ism43362`: the web server never came back after a
+- iNetTransport `eswifi::Ism43362` ([#106](https://github.com/cgriffis46/Claude-iTransport/pull/106)): the web server never came back after a
   rejoin without a module reset. On the B-L475E-IOT01A (up 27.7 h) a CS
   misread led to C0 "Already connected!", CD and C0, and from then on the
   module refused every server start (P5=1 for the UDP responder, P5=11 for
@@ -178,7 +178,7 @@ pull request, newest first.
 
 #### Added
 
-- iNetTransport `tools/web_load.py`: several web clients at once against a
+- iNetTransport `tools/web_load.py` ([#106](https://github.com/cgriffis46/Claude-iTransport/pull/106)): several web clients at once against a
   board's HMI server, as the page's Live mode asks (all the tags each
   second, one connection a request, 4 s timeout, page reloads, optional
   bursts of connections), with a report line every 10 s (answers, failures

@@ -181,6 +181,7 @@ public:
 	int peerFreezeEvery = 0;
 	int peerCount = 0;                   // P? taken
 	bool acceptMessages = true;          // "[TCP SVR] Accepted" for each connection (the board's)
+	bool acceptPeerPort = false;         // its port is the client's, not the server's
 	bool stuffForever = false;           // READY stays high through a read
 
 	// --- what was seen ---------------------------------------------------------------
@@ -305,8 +306,10 @@ public:
 				s.rx.clear();
 				s.toPeer.clear();
 				char b[16], m[64];
-				// The board's said ":80" for browsers: the listening port, not theirs.
-				std::snprintf(m, sizeof m, "[TCP SVR] Accepted %s:%u", from.format(b), port);
+				// The board's said ":80" for browsers on 2026-12-08 (the listening
+				// port), the browser's own port on 2026-12-16 (with P8=6, PK=1).
+				std::snprintf(m, sizeof m, "[TCP SVR] Accepted %s:%u", from.format(b),
+				              acceptPeerPort ? static_cast<unsigned>(fromPort) : static_cast<unsigned>(port));
 				if (acceptMessages) _msgs.push_back(m);
 				return i;
 			}

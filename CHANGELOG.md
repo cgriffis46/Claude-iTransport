@@ -7,6 +7,23 @@ pull request, newest first.
 
 ## Unreleased
 
+### 2026-12-16
+
+#### Fixed
+
+- ISM43362: an "Accepted" message whose port is none of the driver's servers'
+  ports now sends a P? to every listening server. On the board with P8=6 and
+  PK=1 (2026-12-16) the module announced every connection (76 of 77) as
+  "Accepted 192.168.1.216:61127", the browser's own port, where on
+  2026-12-08 it gave ":80"; the driver matched that against port 80, so no P?
+  followed an announcement ("0 after an Accepted") and each accept waited for
+  the 2 s fallback. Such an announcement doesn't start a listen again when P?
+  shows no peer (only one naming the socket's port does).
+  `SimIsm43362::acceptPeerPort`. Checked: `Ism43362_test` (the minute of
+  browsers with the client's port: 20 of 20 P?s after an Accepted, the
+  slowest accept 256 ms; with the fix taken out 0 and 1815 ms, as on the
+  board), iNetTransport 55/55. Not run on the board.
+
 ### 2026-12-15
 
 #### Changed

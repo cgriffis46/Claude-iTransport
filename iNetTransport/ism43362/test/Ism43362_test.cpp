@@ -778,6 +778,21 @@ static void testPeerOnAccept() {
 		check(st.acceptsInMr + st.acceptsAhead == 20, "every Accepted counted once, by where it came");
 	}
 	{
+		// The board with P8=6 and PK=1 (2026-12-16): "Accepted <ip>:<the
+		// browser's port>", none of our servers' ports. 76 announced, 0 P?
+		// after one: the driver had matched that port against port 80.
+		Rig r;
+		r.sim.acceptPeerPort = true;
+		int served = 0;
+		const int slowest = serveForAMinute(r, &served);
+		const Stats st = r.chip->stats();
+		std::printf("    Accepted with the client's port: %u P? (%u after Accepted), slowest accept %d ms\n",
+		            static_cast<unsigned>(st.peerPolls), static_cast<unsigned>(st.peerOnAccept), slowest);
+		check(served == 20 && slowest >= 0 && slowest <= 300, "the client's port: each seen within 300 ms");
+		check(st.peerOnAccept >= 15, "the client's port: most P?s after an Accepted");
+		check(st.restarts == 0 && r.clean(), "the client's port: no reset, no misuse");
+	}
+	{
 		// The tap: messages taken off the front of an answer are handed over
 		// with it (a.msg), so the board's log can show where "Accepted" came.
 		struct Seen { int inMr = 0, ahead = 0; bool bodyClean = true; } seen;

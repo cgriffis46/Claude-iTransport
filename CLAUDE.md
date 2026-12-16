@@ -1830,7 +1830,9 @@ then a bring-up firmware (written, not run on the board yet: below).
   on the board now and then (2026-12-08). That an unread "Accepted" is the
   cause is a guess (`SimIsm43362::peerFreezeWithMsg` models it, made up).
   One more command a poll (every 250 ms while listening).
-  P? only after an "Accepted" for the socket's port (MR every
+  P? only after an "Accepted" for the socket's port (or naming a port of
+  none of our servers: with P8=6 and PK=1 the board, 2026-12-16, gave the
+  client's own port; such one never starts a listen again) (MR every
   `acceptPollMs`, 250, while a server listens; the board's module says
   "[TCP SVR] Accepted <ip>:80"), or `peerBackstopMs` (2000) after the last
   (0: every 250 ms, as before). One that came while the socket served a

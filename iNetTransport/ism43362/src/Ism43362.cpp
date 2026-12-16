@@ -1082,7 +1082,7 @@ void Ism43362::finish(Res r, uint32_t nowMs) {
 			k->ip = ip;
 			k->nextRx = nowMs;
 			emitSock(static_cast<uint8_t>(si), SocketEvent::Connected);
-		} else if (k->acceptSeen) {
+		} else if (k->acceptSeen && k->acceptForPort) {
 			// The module took a connection for this port and P? shows no peer:
 			// it went before it was seen, and on the board (2026-12-08) the
 			// server ended with it (no connection was taken after). Listen
@@ -1094,6 +1094,9 @@ void Ism43362::finish(Res r, uint32_t nowMs) {
 			++k->gen;
 			_stRelistens.fetch_add(1, std::memory_order_relaxed);
 		} else {
+			// No peer, and either nothing was announced or the announcement
+			// named a client's port (another server's, or one gone already).
+			k->acceptSeen = false;
 			k->nextPeer = nowMs + peerGap();
 		}
 		break;
@@ -1247,6 +1250,18 @@ uint32_t Ism43362::markAccepted(const char* text, size_t n, uint32_t nowMs) {
 				port = port * 10 + static_cast<uint32_t>(*q - '0');
 				digits = true;
 			}
+		// The port is the server's on some firmware (":80", the board's on
+		// 2026-12-08) and the client's on others (the same board with P8=6
+		// and PK=1, 2026-12-16: "Accepted 192.168.1.216:61127"). One that is
+		// none of our servers' ports says nothing about which: every server.
+		if (digits) {
+			bool ours = false;
+			for (uint8_t i = 0; i < kSockets && !ours; ++i) {
+				const Sock& k = _s[i];
+				ours = ((k.server || k.mode == Sock::Listening) && k.localPort == port) || (k.kept && k.keptPort == port);
+			}
+			if (!ours) digits = false;
+		}
 		for (uint8_t i = 0; i < kSockets; ++i) {
 			Sock& k = _s[i];
 			// Its server busy with a connection (or kept by P5=10): another
@@ -1256,6 +1271,7 @@ uint32_t Ism43362::markAccepted(const char* text, size_t n, uint32_t nowMs) {
 			if (k.mode != Sock::Listening || k.req) continue;
 			if (digits && k.localPort != port) continue;
 			k.acceptSeen = true;
+			k.acceptForPort = digits;
 			k.nextPeer = nowMs;
 		}
 	}

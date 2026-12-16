@@ -318,6 +318,7 @@ private:
 		SocketEvent closeEv = SocketEvent::Closed;   // what the close in progress ends with
 		bool      acceptSeen = false;    // the module said "Accepted" for this socket's port; P? to show the peer
 		bool      acceptWaiting = false; // an "Accepted" for its port came while it served a connection: P? at the next listen
+		bool      acceptForPort = false; // that "Accepted" named this socket's port (not a client's): no peer at P? means it went
 		bool      kept = false;          // Closed here, but the module's server listens on (P5=10)
 		uint16_t  keptPort = 0;          // on this port
 		bool      leftoverClient = false; // a client the module may still run (link lost, no reset): P6=0 first

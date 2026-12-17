@@ -11,7 +11,7 @@ pull request, newest first.
 
 #### Added
 
-- `I2cBlockTransport` (itransport): an `iBlockTransport` over I2C for chips
+- `I2cBlockTransport` (itransport) ([#107](https://github.com/cgriffis46/Claude-iTransport/pull/107)): an `iBlockTransport` over I2C for chips
   with a 16-bit (or 8-bit) index and auto-increment. A write is one transfer
   (the index, then the data straight from the caller's buffer); a read is the
   index, a STOP, then the data, as ST's VL53L7CX datasheet (DS13865 Rev 8,
@@ -19,7 +19,7 @@ pull request, newest first.
   HAL (`HAL_I2C_Mem_Write_IT`, `Master_Transmit_IT`, `Master_Receive_IT`,
   finished by the existing `Stm32I2CItCallbacks.cpp`).
   `i2c_block_transport_test`.
-- `vl53l7cx<TTransport, N>` (isensor/vl53l7cx): ST's VL53L7CX (Adafruit's
+- `vl53l7cx<TTransport, N>` (isensor/vl53l7cx) ([#107](https://github.com/cgriffis46/Claude-iTransport/pull/107)): ST's VL53L7CX (Adafruit's
   breakout) on I2C, following ST's ULD "VL53L7CX_1.2.3" (stm32duino's
   VL53L7CX 1.0.3) step for step; ST's firmware and tables vendored unchanged
   in `third_party/st`. `xvl53l7cx` for CMSIS-RTOS2. `vl53l7cx_test` on the
@@ -32,7 +32,7 @@ pull request, newest first.
 
 #### Changed
 
-- `vl53l8cx` is now `vl53lmz<TTransport, TChip, N>` (`vl53lmz.h`) with the
+- `vl53l8cx` ([#107](https://github.com/cgriffis46/Claude-iTransport/pull/107)) is now `vl53lmz<TTransport, TChip, N>` (`vl53lmz.h`) with the
   VL53L8CX's traits (`vl53l8cx.h`), the engine `vl53l7cx` shares; the names
   `vl53l8cx<TTransport, N>` and `xvl53l8cx` stay. It reads the ID first
   (0xF0 and the chip's revision, as ST's `is_alive()`; another chip fails,

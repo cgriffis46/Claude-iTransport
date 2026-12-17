@@ -1,0 +1,12 @@
+ean13.pgm|EAN-13|4006381333931
+upca.pgm|UPC-A|036000291452
+ean8.pgm|EAN-8|96385074
+code128.pgm|Code128|BOX-0001/Lot 7
+code39.pgm|Code39|VISION-39
+itf.pgm|ITF|00012345678905
+qr.pgm|QRCode|iVision QR test 0123456789
+qr_utf8.pgm|QRCode|Größe 42 € ✓
+scene_ean13.jpg|EAN-13|4006381333931
+scene_two.jpg|Code128|PALLET-77
+scene_two.jpg|QRCode|LOT 2026-12-17 A
+scene_none.jpg|-|-

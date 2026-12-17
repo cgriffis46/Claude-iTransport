@@ -7,6 +7,30 @@ pull request, newest first.
 
 ## Unreleased
 
+### 2026-12-17
+
+#### Added
+
+- `iVision`, a Raspberry Pi vision node, phase 0: 1D barcodes and QR codes
+  read with ZXing-C++ v2.3.0, each read sent as JSON to AWS IoT Core over
+  MQTT and mutual TLS. The MQTT and TLS code is iNetTransport's, on
+  `linux_rtos`. No Modbus.
+  - The core: `FrameSlot` (one frame deep, newest wins), `BarcodeNode`
+    (continuous or triggered with NoReads), `BarcodeFilter`, `BarcodeJson`
+    and `MqttBarcodeSink` (an outbox).
+  - `ZXingDecoder`, with GS1 DataBar left out of "1d" (it read codes out of
+    noise) and a length and check-digit guard on ITF (a partial read was
+    seen).
+  - `LibcameraCamera`.
+  - The `barcode_node` program: certificate dates are checked on the Pi;
+    the will and the last status say "offline".
+  - Checked by `vision_core_test` (110), `zxing_decoder_test` (96),
+    `libcamera_virtual_test` (19, on libcamera's virtual camera, with a
+    stand-in for /dev/udmabuf in containers) and `barcode_node_mqtt_test`
+    (30, against mosquitto requiring client certificates). The MQTT test
+    also passed with ASan/UBSan, and built for aarch64 under qemu.
+  - Not run on a Pi, with a real camera or against AWS.
+
 ### 2026-12-16
 
 #### Changed

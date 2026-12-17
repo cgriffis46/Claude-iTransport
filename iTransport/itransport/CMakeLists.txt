@@ -91,6 +91,8 @@ add_library(sensor_transport STATIC
     inc/iBlockTransport.h
     inc/SpiBlockTransport.h
     src/SpiBlockTransport.cpp
+    inc/I2cBlockTransport.h
+    src/I2cBlockTransport.cpp
     inc/DebugLog.h
     src/DebugLog.cpp
     inc/ModbusRtu.h
@@ -190,6 +192,8 @@ if(SENSOR_FW_HARDWARE STREQUAL "STM32")
         hw/stm32/src/Stm32HalSPITransport.cpp
         hw/stm32/inc/Stm32HalSpiBlockTransport.h
         hw/stm32/src/Stm32HalSpiBlockTransport.cpp
+        hw/stm32/inc/Stm32HalI2cBlockTransport.h
+        hw/stm32/src/Stm32HalI2cBlockTransport.cpp
         hw/stm32/src/Stm32I2CItCallbacks.cpp
         hw/stm32/src/Stm32SpiItCallbacks.cpp
         hw/stm32/inc/Stm32HalOneWireTransport.h
@@ -435,6 +439,14 @@ if(SENSOR_FW_BUILD_TESTS)
     )
     target_link_libraries(spi_block_transport_test PRIVATE sensor_transport)
     add_test(NAME spi_block_transport_test COMMAND spi_block_transport_test)
+
+    add_executable(i2c_block_transport_test test/i2c_block_transport_test.cpp)
+    target_include_directories(i2c_block_transport_test PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/hw/freertos/inc
+        ${CMAKE_CURRENT_SOURCE_DIR}/test/stub
+    )
+    target_link_libraries(i2c_block_transport_test PRIVATE sensor_transport)
+    add_test(NAME i2c_block_transport_test COMMAND i2c_block_transport_test)
 
     add_executable(freertos_transport_test test/freertos_transport_test.cpp)
     target_include_directories(freertos_transport_test PRIVATE

@@ -243,6 +243,8 @@ struct Stats {
 	uint32_t provisioned; // networks joined from A0's setup page, passphrase read (Param::provisioned)
 	uint32_t staleResets; // module resets for servers refused "Already Connected" (Param::staleStartResets, staleWindowCount)
 	uint32_t alreadyRefused; // server starts refused "Already Connected"
+	uint32_t joinsKept;      // join() of the network already joined: nothing sent
+	uint32_t joinResets;     // join() of another network: the module reset first
 	uint32_t peerPolls;   // P? sent on listening sockets
 	uint32_t peerOnAccept;// of them, after an "Accepted" message
 	uint32_t acceptsInMr; // "Accepted" messages read in MR's answers
@@ -487,6 +489,9 @@ private:
 	// A0's page joined a network: C? next gives its passphrase for
 	// Param::provisioned.
 	bool _fromPage = false;
+	// join() of another network on a module that has joined or run sockets:
+	// leave by a module reset, not CD (nextStep).
+	bool _resetToJoin = false;
 	bool _staleJoin = false;      // C0 said "Already connected!": leave (CD) first, then join
 	uint8_t _alreadyRefused[kSockets] = {};  // server starts refused "Already Connected" in a row, per socket
 	uint8_t _refusedInWindow = 0;            // such refusals since _refusedWindowStart
@@ -503,7 +508,7 @@ private:
 		_stJoins{0}, _stLinkLosses{0}, _stRx{0}, _stTx{0}, _stRelistens{0}, _stCleanups{0},
 		_stApAssigned{0}, _stUdpIn{0}, _stUdpOut{0}, _stUdpDropped{0}, _stUdpStarts{0}, _stProvisioned{0},
 		_stStaleResets{0}, _stAlreadyRefused{0}, _stPeerPolls{0}, _stPeerOnAccept{0},
-		_stAcceptsInMr{0}, _stAcceptsAhead{0};
+		_stAcceptsInMr{0}, _stAcceptsAhead{0}, _stJoinsKept{0}, _stJoinResets{0};
 };
 
 } // namespace eswifi

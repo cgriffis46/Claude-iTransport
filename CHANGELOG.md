@@ -15,6 +15,7 @@ pull request, newest first.
   read with ZXing-C++ v2.3.0, each read sent as JSON to AWS IoT Core over
   MQTT and mutual TLS. The MQTT and TLS code is iNetTransport's, on
   `linux_rtos`. No Modbus.
+  ([#108](https://github.com/cgriffis46/Claude-iTransport/pull/108))
   - The core: `FrameSlot` (one frame deep, newest wins), `BarcodeNode`
     (continuous or triggered with NoReads), `BarcodeFilter`, `BarcodeJson`
     and `MqttBarcodeSink` (an outbox).

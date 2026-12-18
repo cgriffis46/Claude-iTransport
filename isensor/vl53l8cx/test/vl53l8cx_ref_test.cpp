@@ -129,6 +129,14 @@ static int compareChips(const SimVl53l8cx& a, const SimVl53l8cx& b, char* where,
 		if (diffs == 0) note("DCI (extra index)");
 	}
 	if (a.dciWrites != b.dciWrites) note("DCI writes' order");
+	if (a.regWrites != b.regWrites) {
+		size_t i = 0;
+		while (i < a.regWrites.size() && i < b.regWrites.size() && a.regWrites[i] == b.regWrites[i]) ++i;
+		static char s[96];
+		std::snprintf(s, sizeof s, "register write %zu of %zu/%zu: ST %08X, driver %08X", i, a.regWrites.size(), b.regWrites.size(),
+			i < a.regWrites.size() ? a.regWrites[i] : 0u, i < b.regWrites.size() ? b.regWrites[i] : 0u);
+		note(s);
+	}
 	if (a.offsets != b.offsets) note("offset data");
 	if (a.xtalks != b.xtalks) note("crosstalk data");
 	if (a.configs != b.configs) note("default configuration");
@@ -182,7 +190,10 @@ int main() {
 		g_chip = &st;
 		memset(&g_dev, 0, sizeof g_dev);
 		g_dev.platform.Write = stWrite; g_dev.platform.Read = stRead; g_dev.platform.Wait = stWait;
-		uint8_t s = vl53l8cx_init(&g_dev);
+		uint8_t alive = 0;
+		uint8_t s = vl53l8cx_is_alive(&g_dev, &alive);	// as ST's examples do before init
+		if (!alive) s |= 0x80;
+		s |= vl53l8cx_init(&g_dev);
 		s |= stConfigure(p);
 		if (s) { if (stStatus++ == 0) std::printf("        ST's status %u (run %d)\n", s, run); continue; }
 

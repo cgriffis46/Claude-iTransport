@@ -1,23 +1,27 @@
 /*
- * vl53l8cx.tpp
+ * vl53lmz.tpp
  *
- *  vl53l8cx's member definitions and its start-up script. vl53l8cx.h
- *  includes this file at its end: include vl53l8cx.h, not this file.
+ *  vl53lmz's member definitions. vl53lmz.h includes this file at its end:
+ *  include vl53l8cx.h or vl53l7cx.h, not this file.
  *
- *  Everything here follows ST's ULD 1.3.0 (vl53l8cx_api.c, stm32duino's
- *  VL53L8CX library 2.1.0, BSD-3, Copyright (c) 2021 STMicroelectronics):
- *  the register writes, polls, DCI commands and data layouts are its, in
- *  its order.
+ *  Everything here follows ST's ULDs: 1.3.0 for the VL53L8CX
+ *  (vl53l8cx_api.c, stm32duino's VL53L8CX library 2.1.0) and 1.2.3 for the
+ *  VL53L7CX (vl53l7cx_api.cpp, stm32duino's VL53L7CX library 1.0.3), both
+ *  BSD-3, Copyright (c) 2021 STMicroelectronics: the register writes,
+ *  polls, DCI commands and data layouts are theirs, in their order. Past
+ *  init() the two are the same code (compared function by function), but
+ *  for the traits (vl53lmz.h).
  */
 
-#ifndef VL53L8CX_TPP_
-#define VL53L8CX_TPP_
+#ifndef VL53LMZ_TPP_
+#define VL53LMZ_TPP_
 
-#include "../inc/vl53l8cx.h"
+#include "../inc/vl53lmz.h"
 
 namespace VL53 {
 
-// ---- ST's DCI indices and block headers (vl53l8cx_api.h) ----
+// ---- ST's DCI indices and block headers (the same in both ULDs' _api.h
+// but for those in the traits) ----
 
 const uint16_t vl53l8cx_dci_zone_config = 0x5450;
 const uint16_t vl53l8cx_dci_freq_hz = 0x5458;
@@ -27,23 +31,16 @@ const uint16_t vl53l8cx_dci_ranging_mode = 0xAD30;
 const uint16_t vl53l8cx_dci_dss_config = 0xAD38;
 const uint16_t vl53l8cx_dci_target_order = 0xAE64;
 const uint16_t vl53l8cx_dci_sharpener = 0xAED8;
-const uint16_t vl53l8cx_dci_single_range = 0xD964;
-const uint16_t vl53l8cx_dci_output_config = 0xD968;
-const uint16_t vl53l8cx_dci_output_enables = 0xD970;
-const uint16_t vl53l8cx_dci_output_list = 0xD980;
-const uint16_t vl53l8cx_dci_pipe_control = 0xDB80;
 const uint16_t vl53l8cx_dci_ui_range = 0x5440;		// start_ranging() reads the frame size here
-const uint16_t vl53l8cx_dci_laser = 0xE0C4;		// and the laser safety flag here
+const uint16_t vl53l8cx_dci_laser = 0xE0C4;		// and the laser safety flag here (VL53L8CX)
 const uint16_t vl53l8cx_ui_cmd_status = 0x2C00;
 const uint16_t vl53l8cx_ui_cmd_start = 0x2C04;
 const uint16_t vl53l8cx_ui_cmd_end = 0x2FFF;
 
-// Output block headers: start, metadata, common data, ambient, SPADs,
-// targets detected, signal, sigma, distance, reflectance, status, motion.
-// One set for one target per zone, another for more (ST's #if).
-static const uint32_t vl53l8cx_bh_one[12] = {0x0000000Du, 0x54B400C0u, 0x54C00040u, 0x54D00104u, 0x55D00404u,
-	0xDB840401u, 0xDBC40404u, 0xDEC40402u, 0xDF440402u, 0xE0440401u, 0xE0840401u, 0xD85808C0u};
-static const uint32_t vl53l8cx_bh_multi[12] = {0x0000000Du, 0x54B400C0u, 0x54C00040u, 0x54D00104u, 0x55D00404u,
+// Output block headers for more than one target a zone (the traits have
+// those for one): start, metadata, common data, ambient, SPADs, targets
+// detected, signal, sigma, distance, reflectance, status, motion.
+static const uint32_t vl53lmz_bh_multi[12] = {0x0000000Du, 0x54B400C0u, 0x54C00040u, 0x54D00104u, 0x55D00404u,
 	0x57D00401u, 0x58900404u, 0x64900402u, 0x66900402u, 0x6A900401u, 0x6B900401u, 0xCC5008C0u};
 // Every output but the motion indicator (bit 11): 7 + 8 + 16 + ... + 1024
 const uint32_t vl53l8cx_output_enables0 = 0x7FFu;
@@ -63,71 +60,15 @@ static inline void vl53l8cx_put_le32(uint8_t *b, uint32_t v){
 	b[0] = (uint8_t)v; b[1] = (uint8_t)(v >> 8); b[2] = (uint8_t)(v >> 16); b[3] = (uint8_t)(v >> 24);
 }
 
-// ---- vl53l8cx_init(), up to the firmware's checksum ----
-
-#define VL8_W(r, v)            {vl53l8cx_k_w8, (uint8_t)(v), 0, 0, (uint16_t)(r), 0}
-#define VL8_RD(r, n)           {vl53l8cx_k_rd, 0, 0, 0, (uint16_t)(r), (uint16_t)(n)}
-#define VL8_WB(r, s, n)        {vl53l8cx_k_wblk, (uint8_t)(s), 0, 0, (uint16_t)(r), (uint16_t)(n)}
-#define VL8_POLL(r, n, p, m, e) {vl53l8cx_k_poll, (uint8_t)(p), (uint8_t)(m), (uint8_t)(e), (uint16_t)(r), (uint16_t)(n)}
-#define VL8_WAIT(ms)           {vl53l8cx_k_wait, 0, 0, 0, 0, (uint16_t)(ms)}
-#define VL8_HOOK(h)            {vl53l8cx_k_hook, (uint8_t)(h), 0, 0, 0, 0}
-
-static const vl53l8cx_op_t vl53l8cx_init_script[] = {
-	// SW reboot sequence
-	VL8_W(0x7FFF, 0x00), VL8_W(0x0009, 0x04), VL8_W(0x000F, 0x40), VL8_W(0x000A, 0x03),
-	VL8_RD(0x7FFF, 1), VL8_W(0x000C, 0x01),
-	VL8_W(0x0101, 0x00), VL8_W(0x0102, 0x00), VL8_W(0x010A, 0x01), VL8_W(0x4002, 0x01),
-	VL8_W(0x4002, 0x00), VL8_W(0x010A, 0x03), VL8_W(0x0103, 0x01), VL8_W(0x000C, 0x00),
-	VL8_W(0x000F, 0x43), VL8_WAIT(1), VL8_W(0x000F, 0x40), VL8_W(0x000A, 0x01), VL8_WAIT(100),
-	// Wait for the sensor to boot
-	VL8_W(0x7FFF, 0x00), VL8_POLL(0x0006, 1, 0, 0xFF, 1),
-	VL8_W(0x000E, 0x01), VL8_W(0x7FFF, 0x02),
-	// Enable FW access
-	VL8_W(0x7FFF, 0x01), VL8_W(0x0006, 0x01), VL8_POLL(0x0021, 1, 0, 0xFF, 0x04),
-	VL8_W(0x7FFF, 0x00),
-	// Enable host access to GO1
-	VL8_RD(0x7FFF, 1), VL8_W(0x000C, 0x01),
-	// Power ON status
-	VL8_W(0x7FFF, 0x00), VL8_W(0x0101, 0x00), VL8_W(0x0102, 0x00), VL8_W(0x010A, 0x01),
-	VL8_W(0x4002, 0x01), VL8_W(0x4002, 0x00), VL8_W(0x010A, 0x03), VL8_W(0x0103, 0x01),
-	VL8_W(0x400F, 0x00), VL8_W(0x021A, 0x43), VL8_W(0x021A, 0x03), VL8_W(0x021A, 0x01),
-	VL8_W(0x021A, 0x00), VL8_W(0x0219, 0x00), VL8_W(0x021B, 0x00),
-	// Wake up MCU
-	VL8_W(0x7FFF, 0x00), VL8_RD(0x7FFF, 1), VL8_W(0x7FFF, 0x01),
-	// Download FW into the VL53L8CX
-	VL8_W(0x7FFF, 0x09), VL8_WB(0x0000, vl53l8cx_src_fw0, 0x8000),
-	VL8_W(0x7FFF, 0x0A), VL8_WB(0x0000, vl53l8cx_src_fw1, 0x8000),
-	VL8_W(0x7FFF, 0x0B), VL8_WB(0x0000, vl53l8cx_src_fw2, 0x5000),
-	VL8_W(0x7FFF, 0x01),
-	// Check if FW correctly downloaded
-	VL8_W(0x7FFF, 0x01), VL8_W(0x0006, 0x03), VL8_WAIT(5),
-	VL8_W(0x7FFF, 0x00), VL8_RD(0x7FFF, 1), VL8_W(0x000C, 0x01),
-	// Reset MCU and wait boot
-	VL8_W(0x7FFF, 0x00), VL8_W(0x0114, 0x00), VL8_W(0x0115, 0x00), VL8_W(0x0116, 0x42),
-	VL8_W(0x0117, 0x00), VL8_W(0x000B, 0x00), VL8_RD(0x7FFF, 1), VL8_W(0x000C, 0x00),
-	VL8_W(0x000B, 0x01),
-	{vl53l8cx_k_poll_boot, 0, 0, 0, 0, 0},
-	VL8_W(0x7FFF, 0x02),
-	// Firmware checksum (0x812FFC & 0xFFFF)
-	VL8_RD(0x2FFC, 4), VL8_HOOK(vl53l8cx_h_checksum),
-	VL8_HOOK(vl53l8cx_h_init_tail)
-};
-
-#undef VL8_W
-#undef VL8_RD
-#undef VL8_WB
-#undef VL8_POLL
-#undef VL8_WAIT
-#undef VL8_HOOK
-
 static const uint8_t vl53l8cx_start_cmd[4] = {0x00, 0x03, 0x00, 0x00};
 
 // ---- the driver ----
 
-template <typename TTransport, uint8_t N>
+template <typename TTransport, typename TChip, uint8_t N>
 template <typename... TArgs>
-vl53l8cx<TTransport, N>::vl53l8cx(const vl53l8cx_param_t &param, TArgs&&... transportArgs)
-	: base(vl53l8cx_init_state, vl53l8cx_error_state, vl53l8cx_bus_timeout_ms, std::forward<TArgs>(transportArgs)...) {
+vl53lmz<TTransport, TChip, N>::vl53lmz(const vl53l8cx_param_t &param, TArgs&&... transportArgs)
+	: base(vl53l8cx_init_state, vl53l8cx_error_state, kI2c ? vl53lmz_i2c_timeout_ms : vl53l8cx_bus_timeout_ms,
+			std::forward<TArgs>(transportArgs)...) {
 	applyParam(param);
 	_next = _param;
 	_reconfigure = false;
@@ -139,9 +80,10 @@ vl53l8cx<TTransport, N>::vl53l8cx(const vl53l8cx_param_t &param, TArgs&&... tran
 	_period = 0;
 	_frameSize = 0;
 	_phaseStart = _pollAt = _pollStart = 0;
-	_corrupt = _late = 0;
+	_corrupt = _late = _wrongChip = 0;
+	_deviceId = 0;
 	_forRes = 16;
-	_script = vl53l8cx_init_script;
+	_script = TChip::initScript();
 	_step = _sub = 0;
 	_sent = 0;
 	_polling = false;
@@ -156,8 +98,8 @@ vl53l8cx<TTransport, N>::vl53l8cx(const vl53l8cx_param_t &param, TArgs&&... tran
 	onFail();
 }
 
-template <typename TTransport, uint8_t N>
-void vl53l8cx<TTransport, N>::applyParam(const vl53l8cx_param_t &p){
+template <typename TTransport, typename TChip, uint8_t N>
+void vl53lmz<TTransport, TChip, N>::applyParam(const vl53l8cx_param_t &p){
 	_param = p;
 	if(_param.resolution != 64) _param.resolution = 16;
 	const uint8_t maxHz = _param.resolution == 64 ? 15 : 60;	// general knowledge of ST's documentation
@@ -173,20 +115,20 @@ void vl53l8cx<TTransport, N>::applyParam(const vl53l8cx_param_t &p){
 	if(_param.poll_ms == 0) _param.poll_ms = 2;
 }
 
-template <typename TTransport, uint8_t N>
-void vl53l8cx<TTransport, N>::reconfigure(const vl53l8cx_param_t &param){
+template <typename TTransport, typename TChip, uint8_t N>
+void vl53lmz<TTransport, TChip, N>::reconfigure(const vl53l8cx_param_t &param){
 	_next = param;
 	_reconfigure = true;
 	wake();
 }
 
-template <typename TTransport, uint8_t N>
-uint32_t vl53l8cx<TTransport, N>::nextPollAt() const{
+template <typename TTransport, typename TChip, uint8_t N>
+uint32_t vl53lmz<TTransport, TChip, N>::nextPollAt() const{
 	return _param.use_interrupt ? _phaseStart + _period + _period / 2u : _phaseStart + (_period * 3u) / 4u;
 }
 
-template <typename TTransport, uint8_t N>
-float vl53l8cx<TTransport, N>::getRange() const{
+template <typename TTransport, typename TChip, uint8_t N>
+float vl53lmz<TTransport, TChip, N>::getRange() const{
 	int32_t best = -1;
 	for(uint32_t k = 0; k < (uint32_t)_results.zones * N; ++k){
 		if(!vl53l8cx_status_valid(_results.target_status[k])) continue;
@@ -198,23 +140,23 @@ float vl53l8cx<TTransport, N>::getRange() const{
 
 // ---- building the steps ----
 
-template <typename TTransport, uint8_t N>
-void vl53l8cx<TTransport, N>::dyn(uint8_t kind, uint16_t addr, uint16_t len, uint8_t a, uint8_t b, uint8_t c){
+template <typename TTransport, typename TChip, uint8_t N>
+void vl53lmz<TTransport, TChip, N>::dyn(uint8_t kind, uint16_t addr, uint16_t len, uint8_t a, uint8_t b, uint8_t c){
 	if(_dynCount >= kMaxDyn){ _dynFull = true; return; }	// can't happen: the most built is 67
 	_dyn[_dynCount++] = Op{kind, a, b, c, addr, len};
 }
 
 // ST's dci_replace_data(): read, one byte changed, written.
-template <typename TTransport, uint8_t N>
-void vl53l8cx<TTransport, N>::dynDciReplace(uint16_t index, uint16_t size, uint8_t pos, uint8_t value){
+template <typename TTransport, typename TChip, uint8_t N>
+void vl53lmz<TTransport, TChip, N>::dynDciReplace(uint16_t index, uint16_t size, uint8_t pos, uint8_t value){
 	dyn(vl53l8cx_k_dci_rd, index, size);
 	dyn(vl53l8cx_k_setb, 0, 0, pos, value);
 	dyn(vl53l8cx_k_dci_wr, index, size);
 }
 
 // The rest of vl53l8cx_init(), after the checksum.
-template <typename TTransport, uint8_t N>
-void vl53l8cx<TTransport, N>::buildInitTail(){
+template <typename TTransport, typename TChip, uint8_t N>
+void vl53lmz<TTransport, TChip, N>::buildInitTail(){
 	_dynCount = 0;
 	// The offset data from NVM
 	dyn(vl53l8cx_k_wblk, 0x2FD8, 40, vl53l8cx_src_nvm_cmd);
@@ -234,16 +176,16 @@ void vl53l8cx<TTransport, N>::buildInitTail(){
 	dyn(vl53l8cx_k_poll, vl53l8cx_ui_cmd_status, 4, 1, 0xFF, 3);
 	// Pipe control, the targets per zone, single range
 	dyn(vl53l8cx_k_hook, 0, 0, vl53l8cx_h_pipe);
-	dyn(vl53l8cx_k_dci_wr, vl53l8cx_dci_pipe_control, 4);
+	dyn(vl53l8cx_k_dci_wr, TChip::dciPipeControl, 4);
 	if(N != 1) dynDciReplace(vl53l8cx_dci_fw_nb_target, 16, 0x0C, N);
 	dyn(vl53l8cx_k_hook, 0, 0, vl53l8cx_h_single_one);
-	dyn(vl53l8cx_k_dci_wr, vl53l8cx_dci_single_range, 4);
+	dyn(vl53l8cx_k_dci_wr, TChip::dciSingleRange, 4);
 	dyn(vl53l8cx_k_hook, 0, 0, vl53l8cx_h_configure);
 }
 
 // The parameters, as ST's set_...() calls in this order, then start_ranging().
-template <typename TTransport, uint8_t N>
-void vl53l8cx<TTransport, N>::buildConfigure(){
+template <typename TTransport, typename TChip, uint8_t N>
+void vl53lmz<TTransport, TChip, N>::buildConfigure(){
 	_dynCount = 0;
 	const bool r8 = _param.resolution == 64;
 	// set_resolution()
@@ -273,7 +215,7 @@ void vl53l8cx<TTransport, N>::buildConfigure(){
 	dyn(vl53l8cx_k_setb, 0, 0, 0x03, cont ? 0x3 : 0x2);
 	dyn(vl53l8cx_k_dci_wr, vl53l8cx_dci_ranging_mode, 8);
 	dyn(vl53l8cx_k_hook, 0, 0, cont ? vl53l8cx_h_single_zero : vl53l8cx_h_single_one);
-	dyn(vl53l8cx_k_dci_wr, vl53l8cx_dci_single_range, 4);
+	dyn(vl53l8cx_k_dci_wr, TChip::dciSingleRange, 4);
 	// set_integration_time_ms(): autonomous only
 	if(!cont && _param.integration_ms != 0){
 		dyn(vl53l8cx_k_dci_rd, vl53l8cx_dci_int_time, 20);
@@ -290,11 +232,11 @@ void vl53l8cx<TTransport, N>::buildConfigure(){
 	dyn(vl53l8cx_k_dci_rd, vl53l8cx_dci_zone_config, 8);		// get_resolution()
 	dyn(vl53l8cx_k_hook, 0, 0, vl53l8cx_h_resolution);
 	dyn(vl53l8cx_k_hook, 0, 0, vl53l8cx_h_output_list);
-	dyn(vl53l8cx_k_dci_wr, vl53l8cx_dci_output_list, 48);
+	dyn(vl53l8cx_k_dci_wr, TChip::dciOutputList, 48);
 	dyn(vl53l8cx_k_hook, 0, 0, vl53l8cx_h_output_config);
-	dyn(vl53l8cx_k_dci_wr, vl53l8cx_dci_output_config, 8);
+	dyn(vl53l8cx_k_dci_wr, TChip::dciOutputConfig, 8);
 	dyn(vl53l8cx_k_hook, 0, 0, vl53l8cx_h_output_enables);
-	dyn(vl53l8cx_k_dci_wr, vl53l8cx_dci_output_enables, 16);
+	dyn(vl53l8cx_k_dci_wr, TChip::dciOutputEnables, 16);
 	dyn(vl53l8cx_k_w8, 0x7FFF, 0, 0x00);						// interrupt mode (xshut bypass)
 	dyn(vl53l8cx_k_w8, 0x0009, 0, 0x05);
 	dyn(vl53l8cx_k_w8, 0x7FFF, 0, 0x02);
@@ -302,14 +244,16 @@ void vl53l8cx<TTransport, N>::buildConfigure(){
 	dyn(vl53l8cx_k_poll, vl53l8cx_ui_cmd_status, 4, 1, 0xFF, 3);
 	dyn(vl53l8cx_k_dci_rd, vl53l8cx_dci_ui_range, 12);
 	dyn(vl53l8cx_k_hook, 0, 0, vl53l8cx_h_check_size);
-	dyn(vl53l8cx_k_dci_rd, vl53l8cx_dci_laser, 8);
-	dyn(vl53l8cx_k_hook, 0, 0, vl53l8cx_h_check_laser);
+	if(TChip::checkLaser){
+		dyn(vl53l8cx_k_dci_rd, vl53l8cx_dci_laser, 8);
+		dyn(vl53l8cx_k_hook, 0, 0, vl53l8cx_h_check_laser);
+	}
 	dyn(vl53l8cx_k_hook, 0, 0, vl53l8cx_h_ranging);
 }
 
 // stop_ranging()
-template <typename TTransport, uint8_t N>
-void vl53l8cx<TTransport, N>::buildStop(){
+template <typename TTransport, typename TChip, uint8_t N>
+void vl53lmz<TTransport, TChip, N>::buildStop(){
 	_dynCount = 0;
 	_lastError = 0;
 	dyn(vl53l8cx_k_rd, 0x2FFC, 4);								// the auto-stop flag
@@ -332,8 +276,8 @@ void vl53l8cx<TTransport, N>::buildStop(){
 
 // _send_offset_data(): the NVM's offset data, 4x4 averaged from 8x8,
 // shifted by 8 bytes, ST's footer at 0x1E0.
-template <typename TTransport, uint8_t N>
-void vl53l8cx<TTransport, N>::buildOffset(uint8_t resolution){
+template <typename TTransport, typename TChip, uint8_t N>
+void vl53lmz<TTransport, TChip, N>::buildOffset(uint8_t resolution){
 	static const uint8_t dss4x4[8] = {0x0F, 0x04, 0x04, 0x00, 0x08, 0x10, 0x10, 0x07};
 	static const uint8_t footer[8] = {0x00, 0x00, 0x00, 0x0F, 0x03, 0x01, 0x01, 0xE4};
 	uint8_t *t = _buf;
@@ -365,13 +309,13 @@ void vl53l8cx<TTransport, N>::buildOffset(uint8_t resolution){
 }
 
 // _send_xtalk_data(): ST's default crosstalk, 4x4 averaged from 8x8.
-template <typename TTransport, uint8_t N>
-void vl53l8cx<TTransport, N>::buildXtalk(uint8_t resolution){
+template <typename TTransport, typename TChip, uint8_t N>
+void vl53lmz<TTransport, TChip, N>::buildXtalk(uint8_t resolution){
 	static const uint8_t res4x4[8] = {0x0F, 0x04, 0x04, 0x17, 0x08, 0x10, 0x10, 0x07};
 	static const uint8_t dss4x4[8] = {0x00, 0x78, 0x00, 0x08, 0x00, 0x00, 0x00, 0x08};
 	static const uint8_t profile4x4[4] = {0xA0, 0xFC, 0x01, 0x00};
 	uint8_t *t = _buf;
-	memcpy(t, VL53L8CX_DEFAULT_XTALK, vl53l8cx_xtalk_size);
+	memcpy(t, TChip::xtalk(), vl53l8cx_xtalk_size);
 	if(resolution == 16){
 		memcpy(&t[0x8], res4x4, sizeof res4x4);
 		memcpy(&t[0x20], dss4x4, sizeof dss4x4);
@@ -393,35 +337,36 @@ void vl53l8cx<TTransport, N>::buildXtalk(uint8_t resolution){
 
 // ---- running the steps ----
 
-template <typename TTransport, uint8_t N>
-const uint8_t* vl53l8cx<TTransport, N>::source(uint8_t src) const{
+template <typename TTransport, typename TChip, uint8_t N>
+const uint8_t* vl53lmz<TTransport, TChip, N>::source(uint8_t src) const{
 	switch(src){
-	case vl53l8cx_src_fw0: return &VL53L8CX_FIRMWARE[0];
-	case vl53l8cx_src_fw1: return &VL53L8CX_FIRMWARE[0x8000];
-	case vl53l8cx_src_fw2: return &VL53L8CX_FIRMWARE[0x10000];
-	case vl53l8cx_src_nvm_cmd: return VL53L8CX_GET_NVM_CMD;
+	case vl53l8cx_src_fw0: return &TChip::firmware()[0];
+	case vl53l8cx_src_fw1: return &TChip::firmware()[0x8000];
+	case vl53l8cx_src_fw2: return &TChip::firmware()[0x10000];
+	case vl53l8cx_src_nvm_cmd: return TChip::nvmCmd();
 	case vl53l8cx_src_start_cmd: return vl53l8cx_start_cmd;
 	default: return _buf;
 	}
 }
 
-// SPI: the address with bit 15 clear to read, set to write, then the data.
-template <typename TTransport, uint8_t N>
-bool vl53l8cx<TTransport, N>::issueRead(uint16_t addr, uint8_t *dst, uint32_t len){
-	_hdr[0] = (uint8_t)((addr & 0x7FFF) >> 8);
+// SPI: the address with bit 15 clear to read, set to write, then the
+// data. I2C: the index as it is.
+template <typename TTransport, typename TChip, uint8_t N>
+bool vl53lmz<TTransport, TChip, N>::issueRead(uint16_t addr, uint8_t *dst, uint32_t len){
+	_hdr[0] = (uint8_t)((kI2c ? addr : (addr & 0x7FFF)) >> 8);
 	_hdr[1] = (uint8_t)addr;
 	return this->beginRead(_hdr, 2, dst, len);
 }
 
-template <typename TTransport, uint8_t N>
-bool vl53l8cx<TTransport, N>::issueWrite(uint16_t addr, const uint8_t *src, uint32_t len){
-	_hdr[0] = (uint8_t)((addr | 0x8000) >> 8);
+template <typename TTransport, typename TChip, uint8_t N>
+bool vl53lmz<TTransport, TChip, N>::issueWrite(uint16_t addr, const uint8_t *src, uint32_t len){
+	_hdr[0] = (uint8_t)((kI2c ? addr : (addr | 0x8000)) >> 8);
 	_hdr[1] = (uint8_t)addr;
 	return this->beginWrite(_hdr, 2, src, len);
 }
 
-template <typename TTransport, uint8_t N>
-void vl53l8cx<TTransport, N>::run(const Op *script, uint32_t nowMs){
+template <typename TTransport, typename TChip, uint8_t N>
+void vl53lmz<TTransport, TChip, N>::run(const Op *script, uint32_t nowMs){
 	_script = script;
 	_step = 0;
 	_sub = 0;
@@ -430,8 +375,8 @@ void vl53l8cx<TTransport, N>::run(const Op *script, uint32_t nowMs){
 	enter(vl53l8cx_op_state, nowMs);
 }
 
-template <typename TTransport, uint8_t N>
-void vl53l8cx<TTransport, N>::nextStep(uint32_t nowMs){
+template <typename TTransport, typename TChip, uint8_t N>
+void vl53lmz<TTransport, TChip, N>::nextStep(uint32_t nowMs){
 	++_step;
 	_sub = 0;
 	_sent = 0;
@@ -439,8 +384,8 @@ void vl53l8cx<TTransport, N>::nextStep(uint32_t nowMs){
 	enter(vl53l8cx_op_state, nowMs);
 }
 
-template <typename TTransport, uint8_t N>
-void vl53l8cx<TTransport, N>::issueStep(uint32_t nowMs){
+template <typename TTransport, typename TChip, uint8_t N>
+void vl53lmz<TTransport, TChip, N>::issueStep(uint32_t nowMs){
 	const Op &op = _script[_step];
 	switch(op.kind){
 	case vl53l8cx_k_w8:
@@ -518,8 +463,8 @@ void vl53l8cx<TTransport, N>::issueStep(uint32_t nowMs){
 
 // A poll's answer: ST's poll_for_answer() checks the MCU error (byte 2 at
 // 0x7F or more, in a read of 4) before the answer itself.
-template <typename TTransport, uint8_t N>
-void vl53l8cx<TTransport, N>::landStep(uint32_t nowMs){
+template <typename TTransport, typename TChip, uint8_t N>
+void vl53lmz<TTransport, TChip, N>::landStep(uint32_t nowMs){
 	const Op &op = _script[_step];
 	auto pollResult = [&](uint16_t size, uint8_t pos, uint8_t mask, uint8_t expected, uint32_t timeoutMs){
 		if(size >= 4 && _small[2] >= 0x7F){
@@ -554,12 +499,19 @@ void vl53l8cx<TTransport, N>::landStep(uint32_t nowMs){
 		pollResult(op.len, op.a, op.b, op.c, vl53l8cx_stop_timeout_ms);
 		break;
 	case vl53l8cx_k_poll_boot:{
-		// ST's poll_for_mcu_boot(): status 0 bit 7 and status 1 bit 0, or
-		// status 0 bit 0, every 1 ms for 500 ms.
+		// ST's poll_for_mcu_boot(): status 0 bit 7 and then status 1 (L8CX:
+		// bit 0 set; L7CX: 0, anything else is ST's error), or status 0
+		// bit 0, every 1 ms for 500 ms. ST's L7CX gives up quietly after
+		// the 500 ms (no error, init carries on); this fails.
 		const uint8_t s0 = _small[0];
 		if(_sub == 0 && (s0 & 0x80)){
 			_sub = 1;
 			enter(vl53l8cx_op_state, nowMs);
+			break;
+		}
+		if(TChip::bootNeedsStatus1Zero && _sub == 1){
+			if(_small[1] != 0){ _lastError = _small[1]; fail(nowMs); }
+			else nextStep(nowMs);
 			break;
 		}
 		if((_sub == 1 && (_small[1] & 0x01)) || (s0 & 0x01)){
@@ -598,10 +550,14 @@ void vl53l8cx<TTransport, N>::landStep(uint32_t nowMs){
 	}
 }
 
-template <typename TTransport, uint8_t N>
-void vl53l8cx<TTransport, N>::hook(uint8_t which, uint32_t nowMs){
+template <typename TTransport, typename TChip, uint8_t N>
+void vl53lmz<TTransport, TChip, N>::hook(uint8_t which, uint32_t nowMs){
 	const Op &op = _script[_step];
 	switch(which){
+	case vl53l8cx_h_device_id:
+		_deviceId = (uint16_t)((_small[0] << 8) | _small[1]);
+		if(_small[0] != 0xF0 || _small[1] != TChip::revision){ ++_wrongChip; fail(nowMs); return; }
+		break;
 	case vl53l8cx_h_checksum:{
 		const uint32_t sum = ((uint32_t)_small[0] << 24) | ((uint32_t)_small[1] << 16) | ((uint32_t)_small[2] << 8) | _small[3];
 		if(sum != vl53l8cx_checksum){ fail(nowMs); return; }	// ST's VL53L8CX_STATUS_FW_CHECKSUM_FAIL
@@ -621,7 +577,7 @@ void vl53l8cx<TTransport, N>::hook(uint8_t which, uint32_t nowMs){
 		buildXtalk(op.b);
 		break;
 	case vl53l8cx_h_config:
-		memcpy(_buf, VL53L8CX_DEFAULT_CONFIGURATION, vl53l8cx_config_size);
+		memcpy(_buf, TChip::config(), vl53l8cx_config_size);
 		_buf[vl53l8cx_config_nbtar_pos] = N == 1 ? 2 : N;	// ST's VL53L8CX_FW_NBTAR_RANGING
 		break;
 	case vl53l8cx_h_pipe:{
@@ -649,7 +605,7 @@ void vl53l8cx<TTransport, N>::hook(uint8_t which, uint32_t nowMs){
 	case vl53l8cx_h_output_list:{
 		// start_ranging(): each enabled block's size set for the
 		// resolution, and the frame's size added up as ST does.
-		const uint32_t *bh = N == 1 ? vl53l8cx_bh_one : vl53l8cx_bh_multi;
+		const uint32_t *bh = N == 1 ? TChip::bhOne() : vl53lmz_bh_multi;
 		uint32_t out[12];
 		uint32_t size = 0;
 		const uint32_t enables[4] = {vl53l8cx_output_enables0, 0, 0, 0xC0000000u};
@@ -723,8 +679,8 @@ void vl53l8cx<TTransport, N>::hook(uint8_t which, uint32_t nowMs){
 	nextStep(nowMs);
 }
 
-template <typename TTransport, uint8_t N>
-void vl53l8cx<TTransport, N>::main(uint32_t nowMs){
+template <typename TTransport, typename TChip, uint8_t N>
+void vl53lmz<TTransport, TChip, N>::main(uint32_t nowMs){
 	switch(_state){
 	case vl53l8cx_init_state:
 		if(_reconfigure){ _reconfigure = false; applyParam(_next); }
@@ -735,13 +691,13 @@ void vl53l8cx<TTransport, N>::main(uint32_t nowMs){
 			_param.pins->lpn(false);
 			enter(vl53l8cx_lpn_low_state, nowMs);
 		} else {
-			run(vl53l8cx_init_script, nowMs);
+			run(TChip::initScript(), nowMs);
 		}
 		break;
 	case vl53l8cx_lpn_low_state:
 		if(settled(nowMs, vl53l8cx_lpn_low_ms, vl53l8cx_lpn_low_state)){
 			_param.pins->lpn(true);
-			run(vl53l8cx_init_script, nowMs);
+			run(TChip::initScript(), nowMs);
 		}
 		break;
 
@@ -842,8 +798,8 @@ void vl53l8cx<TTransport, N>::main(uint32_t nowMs){
 	}
 }
 
-template <typename TTransport, uint8_t N>
-bool vl53l8cx<TTransport, N>::settled(uint32_t nowMs, uint32_t ms, vl53l8cx_state_t next){
+template <typename TTransport, typename TChip, uint8_t N>
+bool vl53lmz<TTransport, TChip, N>::settled(uint32_t nowMs, uint32_t ms, vl53l8cx_state_t next){
 	if(elapsed(nowMs, ms)){
 		enter(next, nowMs);
 		return true;
@@ -856,8 +812,8 @@ bool vl53l8cx<TTransport, N>::settled(uint32_t nowMs, uint32_t ms, vl53l8cx_stat
 // (type 4 bits, size 12, index 16) and its data, in the firmware's word
 // order; ST swaps the whole frame to host order first, here each byte is
 // read through sw(). Then ST's conversions.
-template <typename TTransport, uint8_t N>
-bool vl53l8cx<TTransport, N>::parseFrame(uint32_t nowMs){
+template <typename TTransport, typename TChip, uint8_t N>
+bool vl53lmz<TTransport, TChip, N>::parseFrame(uint32_t nowMs){
 	const uint8_t *raw = _buf;
 	const uint32_t size = _frameSize;
 	auto sw = [raw](uint32_t p) -> uint8_t { return raw[(p & ~3u) | (3u - (p & 3u))]; };
@@ -869,14 +825,14 @@ bool vl53l8cx<TTransport, N>::parseFrame(uint32_t nowMs){
 	const uint16_t footerId = (uint16_t)((sw(size - 4) << 8) | sw(size - 3));
 	if(headerId != footerId) return false;
 
-	const bool multi = N != 1;
+	const uint32_t *bh = N == 1 ? TChip::bhOne() : vl53lmz_bh_multi;
 	const uint16_t idxAmbient = 0x54D0, idxSpads = 0x55D0, idxMeta = 0x54B4;
-	const uint16_t idxNbTarget = multi ? 0x57D0 : 0xDB84;
-	const uint16_t idxSignal = multi ? 0x5890 : 0xDBC4;
-	const uint16_t idxSigma = multi ? 0x6490 : 0xDEC4;
-	const uint16_t idxDistance = multi ? 0x6690 : 0xDF44;
-	const uint16_t idxReflect = multi ? 0x6A90 : 0xE044;
-	const uint16_t idxStatus = multi ? 0x6B90 : 0xE084;
+	const uint16_t idxNbTarget = (uint16_t)(bh[5] >> 16);
+	const uint16_t idxSignal = (uint16_t)(bh[6] >> 16);
+	const uint16_t idxSigma = (uint16_t)(bh[7] >> 16);
+	const uint16_t idxDistance = (uint16_t)(bh[8] >> 16);
+	const uint16_t idxReflect = (uint16_t)(bh[9] >> 16);
+	const uint16_t idxStatus = (uint16_t)(bh[10] >> 16);
 
 	results_t &r = _results;
 	memset(&r, 0, sizeof r);
@@ -911,10 +867,12 @@ bool vl53l8cx<TTransport, N>::parseFrame(uint32_t nowMs){
 		}
 		i += msize;
 	}
-	// ST's conversions (VL53L8CX_USE_RAW_FORMAT not defined)
+	// ST's conversions (VL53L8CX_USE_RAW_FORMAT not defined); ST's L7CX
+	// also makes a negative distance 0
 	for(uint32_t z = 0; z < zones; z++) r.ambient_per_spad[z] /= 2048u;
 	for(uint32_t k = 0; k < zones * N; k++){
 		r.distance_mm[k] = (int16_t)(r.distance_mm[k] / 4);
+		if(TChip::clampDistance && r.distance_mm[k] < 0) r.distance_mm[k] = 0;
 		r.reflectance[k] = (uint8_t)(r.reflectance[k] / 2);
 		r.range_sigma_mm[k] = (uint16_t)(r.range_sigma_mm[k] / 128);
 		r.signal_per_spad[k] /= 2048u;
@@ -930,18 +888,18 @@ bool vl53l8cx<TTransport, N>::parseFrame(uint32_t nowMs){
 	return true;
 }
 
-template <typename TTransport, uint8_t N>
-bool vl53l8cx<TTransport, N>::newData(){
+template <typename TTransport, typename TChip, uint8_t N>
+bool vl53lmz<TTransport, TChip, N>::newData(){
 	const bool n = _newData;
 	_newData = false;
 	return n;
 }
 
-template <typename TTransport, uint8_t N>
-void vl53l8cx<TTransport, N>::onFail(){
+template <typename TTransport, typename TChip, uint8_t N>
+void vl53lmz<TTransport, TChip, N>::onFail(){
 	memset(&_results, 0, sizeof _results);	// zones 0: no frame
 }
 
 } /* namespace VL53 */
 
-#endif /* VL53L8CX_TPP_ */
+#endif /* VL53LMZ_TPP_ */

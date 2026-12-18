@@ -7,6 +7,41 @@ pull request, newest first.
 
 ## Unreleased
 
+### 2026-12-17
+
+#### Added
+
+- `I2cBlockTransport` (itransport) ([#107](https://github.com/cgriffis46/Claude-iTransport/pull/107)): an `iBlockTransport` over I2C for chips
+  with a 16-bit (or 8-bit) index and auto-increment. A write is one transfer
+  (the index, then the data straight from the caller's buffer); a read is the
+  index, a STOP, then the data, as ST's VL53L7CX datasheet (DS13865 Rev 8,
+  figures 13 and 15) draws it. `Stm32HalI2cBlockTransport` puts it on ST's
+  HAL (`HAL_I2C_Mem_Write_IT`, `Master_Transmit_IT`, `Master_Receive_IT`,
+  finished by the existing `Stm32I2CItCallbacks.cpp`).
+  `i2c_block_transport_test`.
+- `vl53l7cx<TTransport, N>` (isensor/vl53l7cx) ([#107](https://github.com/cgriffis46/Claude-iTransport/pull/107)): ST's VL53L7CX (Adafruit's
+  breakout) on I2C, following ST's ULD "VL53L7CX_1.2.3" (stm32duino's
+  VL53L7CX 1.0.3) step for step; ST's firmware and tables vendored unchanged
+  in `third_party/st`. `xvl53l7cx` for CMSIS-RTOS2. `vl53l7cx_test` on the
+  simulated chip over the real `I2cBlockTransport`; `vl53l7cx_ref_test` and
+  `vl53l7cx_ref4_test` (`-DVL53L7CX_REF_DIR`) run ST's own class on the same
+  simulated chip over its I2C code: 200 random chips and set-ups each, the
+  same registers, writes in the same order, DCI values and data blocks, 600
+  random frames value for value, and again after a stop and reconfigure.
+  Not run on a chip.
+
+#### Changed
+
+- `vl53l8cx` ([#107](https://github.com/cgriffis46/Claude-iTransport/pull/107)) is now `vl53lmz<TTransport, TChip, N>` (`vl53lmz.h`) with the
+  VL53L8CX's traits (`vl53l8cx.h`), the engine `vl53l7cx` shares; the names
+  `vl53l8cx<TTransport, N>` and `xvl53l8cx` stay. It reads the ID first
+  (0xF0 and the chip's revision, as ST's `is_alive()`; another chip fails,
+  `wrongChip()`), then writes page 2 as ST's `is_alive()` does, and runs on
+  I2C too (an `I2cBlockTransport`: the plain index, a 1 s bus timeout).
+  `vl53l8cx_test`, `vl53l8cx_ref_test` and `vl53l8cx_ref4_test` pass
+  unchanged; the ref tests now call ST's `is_alive()` first and also compare
+  every one-byte register write in order.
+
 ### 2026-12-16
 
 #### Changed

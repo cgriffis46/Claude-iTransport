@@ -52,6 +52,8 @@ add_library(vision_core STATIC
     src/MqttBarcodeSink.cpp
     src/PnmImage.cpp
     src/PnmFileCamera.cpp
+    src/ImageScale.cpp
+    src/DecodeBench.cpp
 )
 target_include_directories(vision_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/inc)
 target_compile_features(vision_core PUBLIC cxx_std_14)
@@ -74,6 +76,12 @@ if(NOT ZXING_DIR STREQUAL "")
     target_include_directories(vision_zxing PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/zxing/inc)
     target_compile_options(vision_zxing PRIVATE -Wall -Wextra)
     target_link_libraries(vision_zxing PUBLIC vision_core ZXing::ZXing)
+
+    # The decode bench on the PC: the Coral Dev Board Micro bench's lines,
+    # and a prediction of what a 324 x 324 camera reads.
+    add_executable(decode_bench_host apps/decode_bench/decode_bench_host.cpp)
+    target_compile_options(decode_bench_host PRIVATE -Wall -Wextra)
+    target_link_libraries(decode_bench_host PRIVATE vision_zxing)
 endif()
 
 # --- vision_libcamera ----------------------------------------------------------
@@ -156,6 +164,15 @@ if(SENSOR_FW_BUILD_TESTS)
         target_link_libraries(zxing_decoder_test PRIVATE vision_zxing)
         add_test(NAME zxing_decoder_test COMMAND zxing_decoder_test)
         set_tests_properties(zxing_decoder_test PROPERTIES TIMEOUT 600)
+    endif()
+
+    if(TARGET decode_bench_host)
+        # Fails on a misread or a read out of nothing; missed codes are the
+        # bench's findings, not failures.
+        add_test(NAME decode_bench_host_324
+            COMMAND decode_bench_host --images ${CMAKE_CURRENT_SOURCE_DIR}/test/images --repeats 1)
+        add_test(NAME decode_bench_host_324_fast
+            COMMAND decode_bench_host --images ${CMAKE_CURRENT_SOURCE_DIR}/test/images --repeats 1 --fast)
     endif()
 
     if(TARGET vision_libcamera AND TARGET vision_zxing)

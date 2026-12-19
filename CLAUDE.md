@@ -1416,7 +1416,40 @@ has the messages, the AWS steps and the findings.
   `[A-Za-z0-9:_-]`. Certificates and key from files (a key readable by
   others is warned about). DNS from `--dns` or /etc/resolv.conf. Exit 0
   stopped, 1 failed to start, 2 bad command line.
-- Tests: `vision_core_test` (110; ASan/UBSan, TSan), `zxing_decoder_test`
+- `ImageScale` (`placeScaled()`: exact integer area resampling, centred in a
+  frame) and `DecodeBench` (in vision_core): the images in `test/images`
+  scaled 150..50 % into a square frame, then grey and four LCG noise
+  frames (seeds 1..4). Each case has a line and the totals are printed.
+  `decode_bench_host` is the PC tool (exit 1 on a wrong or false read).
+  `PnmImage::parse()` reads from a buffer; `load()` is stdio, because an
+  ifstream pulled about 130 KB of iostreams into the Coral build. At
+  324x324: 43 cases, 30 read, 8 missed, 0 wrong or false. Codes read at
+  about 2 px a module; below about 1.5 px a read depends on the grid
+  phase (60 % missed where 50 % read). Code128 and Code39 don't fit at
+  100 %.
+- `examples/coralmicro/decode_bench` (the owner's Coral Dev Board Micro,
+  2026-12-19: decode bench first, no network): the bench and then the
+  live camera (Y8 324x324) on the M7, under coralmicro (commit 4eddce7),
+  over the serial console. What ZXing needed there:
+  - `-fexceptions -frtti` (it throws; PDF417 uses dynamic_cast),
+    `NDEBUG`, PIC off;
+  - a force-included `std::once_flag` (the libstdc++ is single-threaded);
+  - its code and constants in OCRAM, and libstdc++'s locales and streams in
+    SDRAM (ITCM is 253 KB; `decode_bench_cm7_ram.ld`);
+  - the FULL `libsupc++.a` by path. nano.specs swaps in libsupc++_nano,
+    whose `__cxa_throw` has no .ARM.exidx, so every throw hits
+    std::terminate.
+
+  `zxing_exception_check.h` throws twice inside ZXing at start-up.
+  `qemu/` runs the same code on QEMU's mps2-an500 (Cortex-M7), and
+  `run_qemu_check.sh` compares it with the PC's: 113 lines agree with xPack
+  GCC 10.3.1-2.3. Neither xPack 9.3.1-1.1's full libsupc++ (the stand-in
+  for Coral's Arm 9-2020-q2, which developer.arm.com serves and was out of
+  reach here) nor its nano one has the unwind tables. GCC 10 doesn't
+  compile Coral's own sources. Whether Arm's own 9-2020-q2 unwinds is
+  unknown. Links with 9.3.1 (222 KB ITCM, 315 KB OCRAM). Not run on the
+  board.
+- Tests: `vision_core_test` (154; ASan/UBSan, TSan), `zxing_decoder_test`
   (96; fixtures from `tools/make_images.py`, python-barcode and segno),
   `libcamera_virtual_test` (19; `LIBCAMERA_VIRTUAL_DATA`, libcamera's
   virtual pipeline handler), `barcode_node_mqtt_test` (30; mosquitto
@@ -1425,7 +1458,8 @@ has the messages, the AWS steps and the findings.
   dma-buf provider: `test/run_libcamera_virtual.sh` runs the libcamera test
   in a mount namespace with an empty media folder and preloads
   `test/udmabuf_shim.c` (a stand-in for /dev/udmabuf: the memfd itself as
-  the buffer). Deliberate break: without `MBEDTLS_HAVE_TIME_DATE` the
+  the buffer). `decode_bench_host_324` and `_fast` (the bench at 324x324; fail on a
+  wrong or false read). Deliberate break: without `MBEDTLS_HAVE_TIME_DATE` the
   expired broker was accepted and the test failed.
 - Decode times on this PC (one core), tryHarder on/off: 640x480 6.5/1.8 ms,
   1456x1088 22/6.4 ms, 1920x1080 29/9 ms. Reads hold from 2 px a bar, blur
@@ -2660,7 +2694,10 @@ cmake -S iVision -B build -DSENSOR_FW_BUILD_TESTS=ON \
       [-DLIBCAMERA_VIRTUAL_DATA=<libcamera>/share/libcamera]        # vision_core_test, zxing_decoder_test, barcode_node_mqtt_test (+ libcamera_virtual_test)
 ```
 
-Last known results: iVision 4 (2026-12-17, new: vision_core_test 110,
+Last known results: iVision 6 (2026-12-19: decode_bench_host_324 and
+_324_fast new, vision_core_test 154; also under ASan/UBSan and for aarch64
+under qemu; the Coral bench's QEMU check agrees on 113 lines with GCC
+10.3.1). Last known results: iVision 4 (2026-12-17, new: vision_core_test 110,
 zxing_decoder_test 96, libcamera_virtual_test 19, barcode_node_mqtt_test 30;
 the MQTT test also with the node under ASan/UBSan and for aarch64 under
 qemu). mosquitto and openssl are needed for the MQTT test.
@@ -3022,6 +3059,9 @@ which records the commit in `SOURCE.txt`; fix bugs here, then sync.
     ZXing-C++ from libcamera's frames, sent as JSON to AWS IoT Core over
     iNetTransport's MQTT and TLS on `linux_rtos`; tested through libcamera's
     virtual camera and a local mosquitto.
+67. iVision's decode bench (`DecodeBench`, `decode_bench_host`) and the
+    Coral Dev Board Micro's build of it: ZXing on the i.MX RT1176's M7 under
+    coralmicro, checked against the PC under QEMU.
 
 ## Open items
 
@@ -3260,6 +3300,10 @@ which records the commit in `SOURCE.txt`; fix bugs here, then sync.
   on a Pi, printed labels, the Global Shutter Camera's exposure control
   and timestamps unknown. No GPIO trigger (stdin only), systemd unit,
   Hailo, or settings from the cloud.
+- The Coral decode bench: not run on the board. Unknown whether Arm GCC
+  9-2020-q2's full libsupc++ unwinds (the app prints `exception checks
+  passed: N of 2`). The camera orientation, exposure and the M7's decode
+  times are unknown.
 - `iTransport/itransport/REMOVED.txt` is left over from the zip import;
   the files it names are already gone.
 

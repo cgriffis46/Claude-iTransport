@@ -195,13 +195,35 @@ are read from files at start; nothing secret is compiled in.
   - Motion blur up to 1.5 bars.
   - Noise up to σ 45, except ITF, which needs σ 10 or less.
 
+## Decode bench (any frame size, and the Coral Dev Board Micro)
+
+`decode_bench_host --images test/images [--frame 324] [--scales 150,100,50]
+[--repeats 5] [--fast]` runs the test images through ZXing on a PC.
+- Each image is scaled (exact area resampling, `ImageScale`) and centred in
+  a square frame.
+- Then a grey frame and four noise frames are decoded.
+- It prints a line for each case and the totals.
+- It exits 1 on a wrong or false read.
+
+The same `DecodeBench` code runs on the Coral Dev Board Micro's Cortex-M7, so
+the lines from the two can be compared. See
+`examples/coralmicro/decode_bench/README.md`: there, the board's 324x324
+camera is checked first, with no network.
+
+At 324x324 on the PC there were 43 cases: 30 read, 8 missed, 0 wrong and 0
+false reads. Each decode took 1.3-1.6 ms.
+- Codes read at about 2 pixels a module.
+- Below about 1.5 pixels a module, a read depends on where the bars fall on
+  the pixel grid.
+
 ## Tests
 
 ```bash
 cmake -S iVision -B build -DSENSOR_FW_BUILD_TESTS=ON -DZXING_DIR=<zxing-cpp> -DMBEDTLS_DIR=<mbedtls> -DLIBCAMERA_VIRTUAL_DATA=<libcamera>/share/libcamera
 ```
 
-- `vision_core_test` (110 checks). Covered: the filter; both modes,
+- `vision_core_test` (154 checks; new: the scaler, the bench, and PNM
+  images parsed from a buffer). Covered: the filter; both modes,
   including 20000 random steps of triggers and frames; the JSON, cut-off
   points, escapes and invalid UTF-8, checked against Python's json; the
   slot's threads; the outbox, with random refusals from another thread;
@@ -239,6 +261,9 @@ cmake -S iVision -B build -DSENSOR_FW_BUILD_TESTS=ON -DZXING_DIR=<zxing-cpp> -DM
 
   It passed with the node built with ASan/UBSan, and with the node built
   for aarch64 and run under qemu.
+- `decode_bench_host_324` and `decode_bench_host_324_fast`: the bench at
+  324x324, with tryHarder on and with the fast settings. They fail on any
+  wrong or false read.
 
 ## Not verified
 
@@ -251,6 +276,7 @@ cmake -S iVision -B build -DSENSOR_FW_BUILD_TESTS=ON -DZXING_DIR=<zxing-cpp> -DM
   and counted.
 - Decode times on a Pi, and reading printed labels (only images drawn by
   the test tool).
+- The Coral decode bench: nothing has run on the board (see its README).
 - The camera-sizing figures and the AWS steps are general knowledge.
 
 ## Next (phase 1 and after)

@@ -1,7 +1,8 @@
 // iVision's core on the PC: BarcodeFilter, BarcodeNode (both modes, with a
 // scripted decoder), BarcodeJson (checked against Python's json module
 // when python3 is there), FrameSlot and MqttBarcodeSink (threads), and the
-// PNM file camera.
+// PNM file camera, and the decode bench's parts (placeScaled, DecodeBench,
+// PnmImage::parse).
 //
 //   g++ -std=c++17 -Wall -Wextra -pthread -IiVision/inc iVision/test/vision_core_test.cpp iVision/src/*.cpp
 #include <atomic>
@@ -17,6 +18,8 @@
 #include "BarcodeFilter.h"
 #include "BarcodeJson.h"
 #include "BarcodeNode.h"
+#include "DecodeBench.h"
+#include "ImageScale.h"
 #include "FrameSlot.h"
 #include "MqttBarcodeSink.h"
 #include "PnmFileCamera.h"
@@ -723,6 +726,270 @@ static void testFiles() {
     check(std::system((std::string("rm -rf ") + d).c_str()) == 0, "temp folder removed");
 }
 
+// --- the decode bench's parts ------------------------------------------------
+static void testScale() {
+    std::printf("placeScaled\n");
+    // A 4x2 source: left half 0, right half 200.
+    const uint8_t px[8] = {0, 0, 200, 200, 0, 0, 200, 200};
+    GrayImage     src;
+    src.data = px;
+    src.width = 4;
+    src.height = 2;
+    src.stride = 4;
+    uint8_t   f[64];
+    Placement w;
+    check(placeScaled(src, 1000, f, 8, 8, 99, &w) && w.x == 2 && w.y == 3 && w.w == 4 && w.h == 2,
+          "100%: centred at (2,3), 4x2");
+    check(f[0] == 99 && f[3 * 8 + 2] == 0 && f[3 * 8 + 5] == 200 && f[4 * 8 + 4] == 200 && f[5 * 8 + 2] == 99,
+          "100%: pixels copied, the rest filled");
+    check(placeScaled(src, 500, f, 8, 8, 99, &w) && w.w == 2 && w.h == 1 && f[3 * 8 + 3] == 0 && f[3 * 8 + 4] == 200,
+          "50%: 2x1, each pixel the mean of a 2x2 block");
+    check(placeScaled(src, 750, f, 8, 8, 99, &w) && w.w == 3 && w.h == 2, "75%: 3x2 (rounded)");
+    // 75% across: source pixel 1 (0) and 2 (200) share the middle output pixel half and half.
+    check(f[w.y * 8 + w.x] == 0 && f[w.y * 8 + w.x + 1] == 100 && f[w.y * 8 + w.x + 2] == 200,
+          "75%: the middle pixel is the area mean (100)");
+    check(placeScaled(src, 2000, f, 8, 8, 99, &w) && w.w == 8 && w.h == 4 && f[2 * 8 + 3] == 0 && f[2 * 8 + 4] == 200,
+          "200%: an exact enlargement");
+    uint8_t keep[64];
+    std::memset(keep, 7, sizeof keep);
+    std::memcpy(f, keep, sizeof f);
+    check(!placeScaled(src, 2500, f, 8, 8, 99, &w) && std::memcmp(f, keep, sizeof f) == 0,
+          "too big: refused, the frame untouched");
+    check(!placeScaled(src, 0, f, 8, 8, 99) && !placeScaled(src, 100, f, 8, 8, 99), "a scale of 0, or to nothing, refused");
+    GrayImage bad;
+    check(!placeScaled(bad, 1000, f, 8, 8, 99), "an empty source refused");
+    // Brightness is kept at any scale (a uniform source stays uniform).
+    std::vector<uint8_t> big(37 * 23, 173);
+    GrayImage            b;
+    b.data = big.data();
+    b.width = 37;
+    b.height = 23;
+    b.stride = 37;
+    std::vector<uint8_t> out(100 * 100);
+    bool flat = true;
+    for (uint32_t pm : {130u, 333u, 777u, 1000u, 1234u, 2600u}) {
+        if (!placeScaled(b, pm, out.data(), 100, 100, 173, &w)) {
+            flat = false;
+            continue;
+        }
+        for (uint8_t v : out) flat = flat && v == 173;
+    }
+    check(flat, "a flat image stays flat at six scales");
+    // A stride wider than the image: only the image's bytes are read.
+    const uint8_t strided[2 * 3] = {50, 50, 255, 50, 50, 255};
+    GrayImage     s2;
+    s2.data = strided;
+    s2.width = 2;
+    s2.height = 2;
+    s2.stride = 3;
+    check(placeScaled(s2, 500, f, 4, 4, 0, &w) && w.w == 1 && f[w.y * 4 + w.x] == 50, "the stride is honoured");
+    check(scaledSize(230, 600) == 138 && scaledSize(5, 500) == 3 && scaledSize(5, 0) == 0, "scaledSize rounds");
+}
+
+static uint64_t g_fakeUs = 0;
+static uint64_t fakeMicros(void*) { return g_fakeUs; }
+
+// A decoder whose every call takes a set time on the fake clock.
+struct TimedDecoder : iBarcodeDecoder {
+    std::vector<BarcodeRead> reads;
+    std::vector<uint32_t>    costUs;   // per call, cycled
+    size_t                   call = 0;
+    size_t                   flakyFrom = SIZE_MAX;   // from this call on, report nothing
+    size_t decode(const GrayImage&, BarcodeRead* out, size_t max) override {
+        g_fakeUs += costUs.empty() ? 1000 : costUs[call % costUs.size()];
+        const bool none = call >= flakyFrom;
+        ++call;
+        if (none) return 0;
+        size_t n = 0;
+        for (const BarcodeRead& r : reads) {
+            if (n == max) break;
+            out[n++] = r;
+        }
+        return n;
+    }
+};
+
+static void testBench() {
+    std::printf("DecodeBench\n");
+    uint8_t   px[16] = {};
+    GrayImage img;
+    img.data = px;
+    img.width = 4;
+    img.height = 4;
+    img.stride = 4;
+    BenchExpect ean;
+    ean.format = BarcodeFormat::EAN13;
+    ean.text = "4006381333931";
+
+    TimedDecoder d;
+    d.reads = {code(BarcodeFormat::EAN13, "4006381333931")};
+    d.costUs = {3000, 1000, 2000, 5000, 4000};
+    DecodeBench b(d, fakeMicros);
+    BenchResult r = b.run(img, ean, 5);
+    check(r.outcome == BenchOutcome::Read && r.reads == 1 && !r.unstable, "the expected code: read");
+    check(r.minUs == 1000 && r.medianUs == 3000 && r.maxUs == 5000, "min, median and max of five runs");
+    check(r.got[0] == '\0', "nothing noted for a good read");
+
+    TimedDecoder other;
+    other.reads = {code(BarcodeFormat::QRCode, "hello"), code(BarcodeFormat::EAN13, "4006381333931")};
+    DecodeBench b2(other, fakeMicros);
+    check(b2.run(img, ean, 1).outcome == BenchOutcome::Read, "found among several reads");
+
+    TimedDecoder wrong;
+    wrong.reads = {code(BarcodeFormat::EAN13, "4006381333930")};
+    DecodeBench b3(wrong, fakeMicros);
+    r = b3.run(img, ean, 3);
+    check(r.outcome == BenchOutcome::Wrong && std::strcmp(r.got, "EAN-13 4006381333930") == 0,
+          "another text: wrong, with what was read");
+    TimedDecoder wrongFmt;
+    wrongFmt.reads = {code(BarcodeFormat::UPCA, "4006381333931")};
+    DecodeBench b4(wrongFmt, fakeMicros);
+    check(b4.run(img, ean, 1).outcome == BenchOutcome::Wrong, "the right text in another format: wrong");
+
+    TimedDecoder nothing;
+    DecodeBench  b5(nothing, fakeMicros);
+    check(b5.run(img, ean, 2).outcome == BenchOutcome::Missed, "nothing read: missed");
+    BenchExpect none;
+    check(b5.run(img, none, 2).outcome == BenchOutcome::NoneOk, "nothing expected, nothing read: none");
+    check(b.run(img, none, 1).outcome == BenchOutcome::FalseRead, "nothing expected, a read: false");
+
+    TimedDecoder flaky;
+    flaky.reads = d.reads;
+    flaky.flakyFrom = 2;
+    DecodeBench b6(flaky, fakeMicros);
+    r = b6.run(img, ean, 4);
+    check(r.unstable && r.outcome == BenchOutcome::Missed, "runs that disagree: unstable (judged on the last)");
+
+    TimedDecoder slow;
+    slow.reads = d.reads;
+    DecodeBench b7(slow, fakeMicros);
+    check(b7.run(img, ean, 0).minUs == 1000 && slow.call == 1, "0 runs counts as 1");
+    slow.call = 0;
+    b7.run(img, ean, 500);
+    check(slow.call == DecodeBench::kMaxRepeats, "runs held to kMaxRepeats");
+
+    const DecodeBench::Totals& t = b.totals();
+    check(t.cases == 2 && t.read == 1 && t.falseReads == 1 && t.medianSumUs == 3000 + 3000 && t.worstUs == 5000,
+          "totals: cases, outcomes, median sum, worst");
+    b.resetTotals();
+    check(b.totals().cases == 0, "totals reset");
+
+    // The report lines.
+    char      line[200];
+    Placement w;
+    w.w = 230;
+    w.h = 80;
+    BenchResult good;
+    good.outcome = BenchOutcome::Read;
+    good.minUs = 1200;
+    good.medianUs = 1234;
+    good.maxUs = 10300;
+    DecodeBench::formatLine(line, sizeof line, "ean13.pgm", 100, w, ean, good);
+    check(std::string(line) ==
+              "ean13.pgm       100% 230x80   read   EAN-13   med 1.234 ms  min 1.200  max 10.300",
+          "a report line");
+    BenchResult bad = good;
+    bad.outcome = BenchOutcome::FalseRead;
+    bad.unstable = true;
+    std::strcpy(bad.got, "QRCode x");
+    DecodeBench::formatLine(line, sizeof line, "noise1", 0, w, none, bad);
+    check(std::strstr(line, "FALSE") && std::strstr(line, "unstable  got: QRCode x") && !std::strstr(line, "230x80"),
+          "a false read's line: no scale, what was read");
+    char tiny[10];
+    check(DecodeBench::formatLine(tiny, sizeof tiny, "ean13.pgm", 100, w, ean, good) == 9 && tiny[9] == '\0',
+          "a line cut to the buffer");
+    DecodeBench::Totals tt;
+    tt.cases = 3;
+    tt.read = 2;
+    tt.missed = 1;
+    tt.medianSumUs = 12345;
+    tt.worstUs = 999;
+    DecodeBench::formatTotals(line, sizeof line, tt);
+    check(std::string(line) ==
+              "cases 3  read 2  missed 1  wrong 0  none 0  false 0  unstable 0  median sum 12.345 ms  worst 0.999 ms",
+          "the totals line");
+
+    // expected.txt lines.
+    char        l1[] = "ean13.pgm|EAN-13|4006381333931\r\n";
+    const char* file = nullptr;
+    BenchExpect e;
+    check(DecodeBench::parseExpectLine(l1, &file, &e) && std::strcmp(file, "ean13.pgm") == 0 &&
+              e.format == BarcodeFormat::EAN13 && std::strcmp(e.text, "4006381333931") == 0,
+          "an expected line, CRLF stripped");
+    char l2[] = "scene_none.jpg|-|-";
+    check(DecodeBench::parseExpectLine(l2, &file, &e) && e.format == BarcodeFormat::None, "no code expected");
+    char l3[] = "x.pgm|Code128|a|b";
+    check(DecodeBench::parseExpectLine(l3, &file, &e) && std::strcmp(e.text, "a|b") == 0, "a '|' in the text kept");
+    char l4[] = "# comment", l5[] = "", l6[] = "x.pgm|EAN-13", l7[] = "x.pgm|Nope|1";
+    check(!DecodeBench::parseExpectLine(l4, &file, &e) && !DecodeBench::parseExpectLine(l5, &file, &e) &&
+              !DecodeBench::parseExpectLine(l6, &file, &e) && !DecodeBench::parseExpectLine(l7, &file, &e),
+          "comments, blanks, short lines and unknown formats refused");
+
+    // Noise: the same bytes every time, spread over 0..255.
+    std::vector<uint8_t> n1(4096), n2(4096);
+    DecodeBench::noiseFrame(n1.data(), n1.size(), 7);
+    DecodeBench::noiseFrame(n2.data(), n2.size(), 7);
+    unsigned lo = 0, hi = 0;
+    for (uint8_t v : n1) {
+        lo += v < 64;
+        hi += v >= 192;
+    }
+    check(n1 == n2 && lo > 900 && lo < 1150 && hi > 900 && hi < 1150, "noise: repeatable and uniform");
+    DecodeBench::noiseFrame(n2.data(), n2.size(), 8);
+    check(n1 != n2, "noise: another seed, another frame");
+    uint8_t first[4];
+    DecodeBench::noiseFrame(first, 4, 1);
+    // 1 * 1664525 + 1013904223 = 1015568748 -> top byte 60.
+    check(first[0] == 60, "noise: the LCG's first value (the board's must match)");
+
+    // The shared loops: one line a scale (or "too big"), then grey and four noise frames.
+    struct Lines {
+        std::vector<std::string> v;
+        static void add(void* ctx, const char* line) { static_cast<Lines*>(ctx)->v.push_back(line); }
+    } lines;
+    TimedDecoder loopDec;
+    loopDec.reads = {code(BarcodeFormat::EAN13, "4006381333931")};
+    DecodeBench          lb(loopDec, fakeMicros);
+    std::vector<uint8_t> big(40 * 10, 200);
+    GrayImage            bsrc;
+    bsrc.data = big.data();
+    bsrc.width = 40;
+    bsrc.height = 10;
+    bsrc.stride = 40;
+    std::vector<uint8_t> fr(64 * 64);
+    lb.runScaled("x.pgm", bsrc, ean, DecodeBench::kDefaultScales, 6, fr.data(), 64, 1, Lines::add, &lines);
+    check(lines.v.size() == 6 && lines.v[0].find("150%") != std::string::npos &&
+              lines.v[0].find("60x15") != std::string::npos && lines.v[5].find("50%") != std::string::npos,
+          "runScaled: a line for each of the six scales");
+    lines.v.clear();
+    const unsigned huge[] = {200, 100};
+    lb.runScaled("x.pgm", bsrc, ean, huge, 2, fr.data(), 64, 1, Lines::add, &lines);
+    check(lines.v.size() == 2 && lines.v[0].find("80x20    too big for the frame") != std::string::npos &&
+              lines.v[1].find("read") != std::string::npos,
+          "runScaled: too big said, the next scale still run");
+    lines.v.clear();
+    lb.resetTotals();
+    lb.runEmpty(fr.data(), 64, 1, Lines::add, &lines);
+    check(lines.v.size() == 5 && lines.v[0].rfind("grey", 0) == 0 && lines.v[4].rfind("noise4", 0) == 0 &&
+              lb.totals().falseReads == 5,
+          "runEmpty: grey and four noise frames, every read false");
+}
+
+
+static void testPnmParse() {
+    std::printf("PnmImage::parse\n");
+    const char     txt[] = "P5\n# c\n3 2\n255\n";
+    std::vector<uint8_t> b(txt, txt + sizeof txt - 1);
+    for (uint8_t v : {1, 2, 3, 4, 5, 6}) b.push_back(v);
+    PnmImage p;
+    check(p.parse(b.data(), b.size(), "mem") && p.width == 3 && p.height == 2 && p.px[5] == 6, "a PGM from memory");
+    std::string err;
+    check(!p.parse(b.data(), b.size() - 1, "mem", &err) && err == "mem: file cut short", "cut short, named");
+    check(!p.parse(nullptr, 0, "mem", &err) && !p.parse(b.data(), 1), "nothing, or one byte, refused");
+    const char hdr[] = "P5 3 2 255";   // no data byte after maxval
+    check(!p.parse(reinterpret_cast<const uint8_t*>(hdr), sizeof hdr - 1), "a header alone refused");
+}
+
 int main() {
     testFilter();
     testContinuous();
@@ -731,6 +998,9 @@ int main() {
     testFrameSlot();
     testSink();
     testFiles();
+    testScale();
+    testBench();
+    testPnmParse();
     std::printf("%d passed, %d failed\n", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;
 }

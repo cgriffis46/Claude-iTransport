@@ -11,7 +11,7 @@ pull request, newest first.
 
 #### Fixed
 
-- ISM43362: `join()` of the network the module is already on (same SSID and
+- ISM43362 ([#109](https://github.com/cgriffis46/Claude-iTransport/pull/109)): `join()` of the network the module is already on (same SSID and
   passphrase, as a station, link up) now sends nothing and reports LinkUp
   again, so `xWifi::join()` returns true at once (`stats().joinsKept`). On
   the board (2026-12-17, image 1216c) a `wifi join` of the joined network
@@ -24,7 +24,9 @@ pull request, newest first.
   joined network, its server untouched; another network by a reset; a
   server listening at the first try after it with
   `SimIsm43362::rejoinStaleSockets`, which CD fails), 2 deliberate breaks
-  caught; iNetTransport 55/55 with ISM43362_REF_DIR. Not run on the board.
+  caught; iNetTransport 55/55 with ISM43362_REF_DIR. On the board (1217a,
+  2026-12-18) `wifi join` of the joined network answered in 0 ms with no
+  reset; another network not tried on the module.
 
 ### 2026-12-16
 

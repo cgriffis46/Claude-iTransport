@@ -3372,9 +3372,10 @@ which records the commit in `SOURCE.txt`; fix bugs here, then sync.
   responder not run on a module. See its section for what's unverified.
 - iMicroPython: not run on a chip or under a real RTOS (only the
   std::thread CMSIS stand-in); the upload tool run only against a pty, not a
-  board's UART; no Feather F405 firmware. STM32_Static_Lib_Src's iDisplay
-  projects need `xShellProg.cpp` at their next sync. No scan cycle,
-  input/output image or per-pass watchdog yet (the owner's: later).
+  board's UART; no Feather F405 firmware. No scan cycle, input/output image
+  or per-pass watchdog yet (the owner's: later). STM32_Static_Lib_Src's
+  iDisplay projects carry `xShellProg.cpp` since its sync of ee8aab6
+  (2026-12-19, compile-checked only).
 - iVision: not run on a Pi, with a real camera (only libcamera's virtual
   pipeline on a PC) or against AWS IoT Core (only mosquitto). Decode times
   on a Pi, printed labels, the Global Shutter Camera's exposure control

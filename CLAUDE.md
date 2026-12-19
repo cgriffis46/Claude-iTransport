@@ -86,6 +86,9 @@ iWeather/                a weather station's own logic: rain/ (the tipping-
 iMicroPython/            MicroPython (v1.24.1's embed port) as the PLC's
                          interpreter: precompiled user programs in an RTOS
                          thread, the tags through the `plc` module
+iVision/                 the vision node (a Raspberry Pi with a camera, later a
+                         Hailo): 1D and QR codes read by ZXing-C++, sent to AWS
+                         IoT Core over MQTT and mutual TLS
 ```
 
 safeTransport (the Safe interface, safety devices and zones, the safety
@@ -1368,6 +1371,106 @@ ATWINC1500. `README.md` is the user's side.
 - Not yet: the Feather F405 firmware; nothing run on a chip or under a real
   RTOS.
 
+### iVision
+The owner's choices (2026-12-17): a Raspberry Pi vision node, barcodes first
+(1D and QR), phase 0; each read uploaded to AWS IoT Core, the PLC takes it
+from there; no Modbus. The Hailo-10H comes later (phase 2: finding codes in
+a wide view). Advisory only: never part of a safety function. `README.md`
+has the messages, the AWS steps and the findings.
+- `vision_core` (C++14, Linux): `FrameSlot` (the camera -> decoder
+  hand-over, one frame deep, newest wins: the owner's depth-one queue),
+  `BarcodeFilter` (continuous mode: a code is new again after `goneMs` out
+  of view; FNV-1a 64 of format and text, 16 slots), `BarcodeNode` (polled:
+  `onFrame()`, `main()`, `trigger()`; continuous, or triggered with a
+  `windowMs` window, frames exposed before the trigger skipped,
+  `codesPerTrigger`, NoRead at the end, an overlapping trigger closes the
+  old window first: one event a trigger), `BarcodeJson` (`v`, `node`,
+  `boot` random each start, `seq`; the receiver drops repeats by node, boot,
+  seq; control characters escaped, invalid UTF-8 as U+FFFD plus `hex`,
+  512 bytes then `truncated`), `MqttBarcodeSink` (an outbox of
+  `outboxEvents`, allocated once: full drops the newest, counted `lost`; an
+  event leaves only once the publisher takes it; status one slot, newest
+  wins, QoS 0), `PnmImage`/`PnmFileCamera` (still images).
+- `vision_zxing`: `ZXingDecoder` on ZXing-C++ v2.3.0 (`ZXING_DIR`, readers
+  only). Text is the HRI form. GS1 DataBar is not in `kLinearFormats`: it
+  read 112-118 codes out of 50 empty frames with tryHarder (1 without); no
+  other format gave a false read. ITF must be `itfLength` (14) digits with
+  a right GS1 check digit: a code turned 15 degrees read as "0001234567".
+- `vision_libcamera`: `LibcameraCamera` (`hw/linux`, C++20: libcamera's
+  headers need it from 0.6), the Y plane of YUV420/NV12 and kin, dmabufs
+  mapped once, `DMA_BUF_IOCTL_SYNC` round each read, `FrameDurationLimits`,
+  fixed exposure and gain (`ExposureTimeMode`/`AnalogueGainMode` from
+  libcamera 0.5, `AeEnable` before). SensorTimestamp's clock differs by
+  pipeline (documented BOOTTIME; the virtual one steady_clock): stamps more
+  than 2 s from CLOCK_MONOTONIC are replaced and counted. Built against
+  Raspberry Pi's fork v0.8.0+rpt20261104 (virtual pipeline only) and
+  Ubuntu's 0.2.0.
+- `apps/barcode_node`: the program. iNetTransport's `xMqttClient`,
+  `MbedTlsClient`, `SocketNetDevice` on itransport's `linux_rtos`, compiled
+  into `vision_net`; `vision_mbedtls_user_config.h` (MBEDTLS_USER_CONFIG_FILE)
+  adds `MBEDTLS_HAVE_TIME_DATE`, so the Pi checks certificate dates (the MCU
+  build can't). Topics `dt/<thing>/barcode` (QoS 1, kept by xMqttClient
+  without waiting) and `dt/<thing>/status`; the will "offline" (QoS 1); on
+  stopping, the outbox drained (10 s at most) and "offline" sent at QoS 1
+  and waited for. The thing name is the client id, 1..64 of
+  `[A-Za-z0-9:_-]`. Certificates and key from files (a key readable by
+  others is warned about). DNS from `--dns` or /etc/resolv.conf. Exit 0
+  stopped, 1 failed to start, 2 bad command line.
+- `ImageScale` (`placeScaled()`: exact integer area resampling, centred in a
+  frame) and `DecodeBench` (in vision_core): the images in `test/images`
+  scaled 150..50 % into a square frame, then grey and four LCG noise
+  frames (seeds 1..4). Each case has a line and the totals are printed.
+  `decode_bench_host` is the PC tool (exit 1 on a wrong or false read).
+  `PnmImage::parse()` reads from a buffer; `load()` is stdio, because an
+  ifstream pulled about 130 KB of iostreams into the Coral build. At
+  324x324: 43 cases, 30 read, 8 missed, 0 wrong or false. Codes read at
+  about 2 px a module; below about 1.5 px a read depends on the grid
+  phase (60 % missed where 50 % read). Code128 and Code39 don't fit at
+  100 %.
+- `examples/coralmicro/decode_bench` (the owner's Coral Dev Board Micro,
+  2026-12-19: decode bench first, no network): the bench and then the
+  live camera (Y8 324x324) on the M7, under coralmicro (commit 4eddce7),
+  over the serial console. What ZXing needed there:
+  - `-fexceptions -frtti` (it throws; PDF417 uses dynamic_cast),
+    `NDEBUG`, PIC off;
+  - a force-included `std::once_flag` (the libstdc++ is single-threaded);
+  - its code and constants in OCRAM, and libstdc++'s locales and streams in
+    SDRAM (ITCM is 253 KB; `decode_bench_cm7_ram.ld`);
+  - the FULL `libsupc++.a` by path. nano.specs swaps in libsupc++_nano,
+    whose `__cxa_throw` has no .ARM.exidx, so every throw hits
+    std::terminate.
+
+  `zxing_exception_check.h` throws twice inside ZXing at start-up.
+  `qemu/` runs the same code on QEMU's mps2-an500 (Cortex-M7), and
+  `run_qemu_check.sh` compares it with the PC's: 113 lines agree with Arm
+  GCC 9-2020-q2 (Coral's; from developer.arm.com, which redirects to
+  armkeil.blob.core.windows.net) and with xPack 10.3.1-2.3. Arm 9's full
+  libsupc++ has the unwind tables; its nano one, and even xPack
+  9.3.1-1.1's full one, don't. GCC 10 doesn't compile Coral's own sources.
+  The full library's verbose terminate handler pulled in the demangler
+  (32 KB) and overflowed ITCM: the app defines
+  `__gnu_cxx::__verbose_terminate_handler` itself. With Arm 9: 223 KB of
+  ITCM, 315 KB of OCRAM, and an unwind index covering `__cxa_throw` and 568
+  ZXing functions in OCRAM. Not run on the board.
+- Tests: `vision_core_test` (154; ASan/UBSan, TSan), `zxing_decoder_test`
+  (96; fixtures from `tools/make_images.py`, python-barcode and segno),
+  `libcamera_virtual_test` (19; `LIBCAMERA_VIRTUAL_DATA`, libcamera's
+  virtual pipeline handler), `barcode_node_mqtt_test` (30; mosquitto
+  requiring client certificates, the will, a late broker, refusals with
+  mbedTLS's certificate flags). A container without media devices or a
+  dma-buf provider: `test/run_libcamera_virtual.sh` runs the libcamera test
+  in a mount namespace with an empty media folder and preloads
+  `test/udmabuf_shim.c` (a stand-in for /dev/udmabuf: the memfd itself as
+  the buffer). `decode_bench_host_324` and `_fast` (the bench at 324x324; fail on a
+  wrong or false read). Deliberate break: without `MBEDTLS_HAVE_TIME_DATE` the
+  expired broker was accepted and the test failed.
+- Decode times on this PC (one core), tryHarder on/off: 640x480 6.5/1.8 ms,
+  1456x1088 22/6.4 ms, 1920x1080 29/9 ms. Reads hold from 2 px a bar, blur
+  to 1.5 bars, noise to sigma 45 (ITF 10); 1D codes fail at 30-45 degrees.
+- Cross-built for aarch64 (Ubuntu's g++-aarch64-linux-gnu 13, without
+  libcamera): vision_core_test, zxing_decoder_test and the MQTT test passed
+  under qemu-aarch64.
+
 ### iAuth
 The owner's choices (2026-12-07): a terminal login with no password in the
 firmware (a new device, or one after a factory reset, asks at the serial
@@ -2589,7 +2692,18 @@ cmake -S iMicroPython -B build -DSENSOR_FW_BUILD_TESTS=ON \
       [-DLITTLEFS_DIR=<littlefs v2.9.3>]                          # upy_test, upy_thread_test (+ upy_lfs_test)
 cmake -S iWeather -B build -DSENSOR_FW_BUILD_TESTS=ON \
       [-DLITTLEFS_DIR=<littlefs v2.9.3>]                          # rain and wind tests (wind uses itransport's headers)
+cmake -S iVision -B build -DSENSOR_FW_BUILD_TESTS=ON \
+      -DZXING_DIR=<zxing-cpp v2.3.0> -DMBEDTLS_DIR=<mbedtls 3.6> \
+      [-DLIBCAMERA_VIRTUAL_DATA=<libcamera>/share/libcamera]        # vision_core_test, zxing_decoder_test, barcode_node_mqtt_test (+ libcamera_virtual_test)
 ```
+
+Last known results: iVision 6 (2026-12-19: decode_bench_host_324 and
+_324_fast new, vision_core_test 154; also under ASan/UBSan and for aarch64
+under qemu; the Coral bench's QEMU check agrees on 113 lines with GCC
+10.3.1). Last known results: iVision 4 (2026-12-17, new: vision_core_test 110,
+zxing_decoder_test 96, libcamera_virtual_test 19, barcode_node_mqtt_test 30;
+the MQTT test also with the node under ASan/UBSan and for aarch64 under
+qemu). mosquitto and openssl are needed for the MQTT test.
 
 Last known results: iTransport 18 and iNetTransport 52 (2026-12-14:
 linux_rtos_test and linux_rtos_tsan_test new, and iNetTransport's four
@@ -2944,6 +3058,13 @@ which records the commit in `SOURCE.txt`; fix bugs here, then sync.
     tool, `xMpThread` (the program's RTOS thread) and `LittleFsProgramStore`.
 65. A Modbus TCP server, reads only (`iNetTransport/modbus`), over the HMI's
     tags, checked with pymodbus over real sockets.
+66. `iVision`: a Raspberry Pi vision node's phase 0. 1D and QR codes read by
+    ZXing-C++ from libcamera's frames, sent as JSON to AWS IoT Core over
+    iNetTransport's MQTT and TLS on `linux_rtos`; tested through libcamera's
+    virtual camera and a local mosquitto.
+67. iVision's decode bench (`DecodeBench`, `decode_bench_host`) and the
+    Coral Dev Board Micro's build of it: ZXing on the i.MX RT1176's M7 under
+    coralmicro, checked against the PC under QEMU.
 
 ## Open items
 
@@ -3177,6 +3298,14 @@ which records the commit in `SOURCE.txt`; fix bugs here, then sync.
   board's UART; no Feather F405 firmware. STM32_Static_Lib_Src's iDisplay
   projects need `xShellProg.cpp` at their next sync. No scan cycle,
   input/output image or per-pass watchdog yet (the owner's: later).
+- iVision: not run on a Pi, with a real camera (only libcamera's virtual
+  pipeline on a PC) or against AWS IoT Core (only mosquitto). Decode times
+  on a Pi, printed labels, the Global Shutter Camera's exposure control
+  and timestamps unknown. No GPIO trigger (stdin only), systemd unit,
+  Hailo, or settings from the cloud.
+- The Coral decode bench: not run on the board. Unwinding across its
+  ITCM/OCRAM split is checked only statically (QEMU's layout is flat). The
+  camera orientation, exposure and the M7's decode times are unknown.
 - `iTransport/itransport/REMOVED.txt` is left over from the zip import;
   the files it names are already gone.
 

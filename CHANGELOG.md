@@ -7,7 +7,61 @@ pull request, newest first.
 
 ## Unreleased
 
+### 2026-12-19
+
+#### Added
+
+- iVision decode bench ([#108](https://github.com/cgriffis46/Claude-iTransport/pull/108)):
+  - `ImageScale` (area resampling into a frame) and `DecodeBench`: the test
+    images at six scales, then grey and noise frames, with a line for each
+    case.
+  - `decode_bench_host`, the PC tool, with the ctests
+    `decode_bench_host_324` and `_fast`.
+  - `PnmImage::parse()`, which reads from a buffer; `load()` now uses
+    stdio.
+  - The same bench and a live camera loop for the Coral Dev Board Micro's
+    Cortex-M7 (`examples/coralmicro/decode_bench`, on coralmicro). ZXing is
+    built there with exceptions, RTTI and the full libsupc++ (newlib-nano's
+    can't unwind), with its code in OCRAM.
+  - A QEMU check (Cortex-M7, `mps2-an500`) that compares the board build's
+    output with the PC's.
+  - Checked:
+    - `vision_core_test` 154, also under ASan/UBSan and for aarch64 under
+      qemu.
+    - At 324x324: 43 cases, 30 read, 8 missed, no wrong or false reads.
+    - With GCC 10.3.1, QEMU and the PC agree on 113 lines; a deliberate
+      break without the full libsupc++ failed.
+    - The Coral app links with Arm's toolchain (223 KB of ITCM).
+  - Built with Arm GCC 9-2020-q2, Coral's own toolchain. Its full
+    libsupc++ has unwind tables, and the QEMU check agrees on 113 lines with
+    it. The app defines its own verbose terminate handler, which keeps the
+    32 KB demangler out of ITCM.
+  - Not run on the board.
+
 ### 2026-12-17
+
+#### Added
+
+- `iVision`, a Raspberry Pi vision node, phase 0: 1D barcodes and QR codes
+  read with ZXing-C++ v2.3.0, each read sent as JSON to AWS IoT Core over
+  MQTT and mutual TLS. The MQTT and TLS code is iNetTransport's, on
+  `linux_rtos`. No Modbus.
+  ([#108](https://github.com/cgriffis46/Claude-iTransport/pull/108))
+  - The core: `FrameSlot` (one frame deep, newest wins), `BarcodeNode`
+    (continuous or triggered with NoReads), `BarcodeFilter`, `BarcodeJson`
+    and `MqttBarcodeSink` (an outbox).
+  - `ZXingDecoder`, with GS1 DataBar left out of "1d" (it read codes out of
+    noise) and a length and check-digit guard on ITF (a partial read was
+    seen).
+  - `LibcameraCamera`.
+  - The `barcode_node` program: certificate dates are checked on the Pi;
+    the will and the last status say "offline".
+  - Checked by `vision_core_test` (110), `zxing_decoder_test` (96),
+    `libcamera_virtual_test` (19, on libcamera's virtual camera, with a
+    stand-in for /dev/udmabuf in containers) and `barcode_node_mqtt_test`
+    (30, against mosquitto requiring client certificates). The MQTT test
+    also passed with ASan/UBSan, and built for aarch64 under qemu.
+  - Not run on a Pi, with a real camera or against AWS.
 
 #### Fixed
 

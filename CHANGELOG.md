@@ -31,6 +31,12 @@ pull request, newest first.
   `Ism43362_test` 800 checks, 3 deliberate breaks caught. Not run on the
   board yet.
 
+#### Removed
+
+- `iNetTransport/tools/__pycache__/web_load.cpython-313.pyc`, a Python bytecode
+  cache committed with `web_load.py` by mistake; `.gitignore` now leaves out
+  `__pycache__/` and `*.pyc`.
+
 ### 2026-12-17
 
 #### Fixed

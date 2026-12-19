@@ -266,9 +266,72 @@ static void testJoin() {
 	{
 		Rig r;
 		check(r.up(), "LinkUp on home");
+		const int resets = r.sim.resets;
 		r.chip->join("cafe", "");
 		check(r.runUntil(5000, [&] { return r.sim.ssidSet() == "cafe" && r.chip->linkUp(); }), "join() another: left, then joined cafe");
-		check(r.host.countDev(DeviceEvent::LinkDown) == 1 && r.host.countDev(DeviceEvent::LinkUp) == 2, "LinkDown, LinkUp");
+		check(r.host.countDev(DeviceEvent::LinkUp) == 2, "LinkUp again");
+		check(r.sim.count("CD") == 0 && r.sim.resets == resets + 1, "left by a module reset, not CD");
+		check(r.chip->stats().joinResets == 1 && r.chip->stats().joinsKept == 0, "joinResets 1");
+		check(r.clean(), "no misuse, no spinning");
+	}
+	// The network already joined (the board, 2026-12-17: `wifi join` of it
+	// went CD and C0, and every server start was then refused "Already
+	// Connected" until the refusal window reset the module): nothing sent,
+	// LinkUp again for the caller, the server untouched.
+	{
+		Rig r;
+		r.sim.rejoinStaleSockets = true;
+		check(r.up(), "LinkUp on home");
+		check(r.chip->listen(0, 80), "listen() 80");
+		check(r.runUntil(1000, [&] { return r.host.has(0, SocketEvent::Listening); }), "80 listening");
+		const size_t from = r.sim.cmds.size();
+		const int resets = r.sim.resets;
+		r.chip->join("home", "correct horse");
+		check(r.host.countDev(DeviceEvent::LinkUp) == 2, "LinkUp again at once");
+		r.run(5000);
+		bool joinCmd = false;
+		for (size_t i = from; i < r.sim.cmds.size(); ++i)
+			if (r.sim.cmds[i][0] == 'C' && r.sim.cmds[i] != "CS" && r.sim.cmds[i] != "CR") joinCmd = true;
+		check(!joinCmd && r.sim.resets == resets, "no C1..C0, CD or reset");
+		check(r.chip->linkUp() && r.sim.listening(0) && !r.host.has(0, SocketEvent::Failed), "still joined, 80 still listening");
+		check(r.chip->stats().joinsKept == 1 && r.chip->stats().joins == 1, "joinsKept 1, one join");
+		check(r.host.countDev(DeviceEvent::LinkDown) == 0 && r.host.countDev(DeviceEvent::JoinFailed) == 0, "no LinkDown, no JoinFailed");
+		// Its passphrase changed: CD and C0 as before (the same network).
+		r.sim.aps[0].pass = "new passphrase";
+		r.chip->join("home", "new passphrase");
+		check(r.runUntil(5000, [&] { return r.host.countDev(DeviceEvent::LinkUp) == 3; }), "a new passphrase: joined again");
+		check(r.sim.count("CD") == 1 && r.chip->stats().joinResets == 0, "by CD, no reset");
+		check(r.clean(), "no misuse, no spinning");
+	}
+	// Another network after servers ran: with the module keeping CD's stale
+	// sockets (SimIsm43362::rejoinStaleSockets, the board's refusals), the
+	// reset leaves none, so the server takes at the first listen.
+	{
+		Rig r;
+		r.sim.rejoinStaleSockets = true;
+		r.sim.aps.push_back({"cafe", "cafe pass 123", true});
+		check(r.up(), "LinkUp on home");
+		check(r.chip->listen(0, 80), "listen() 80");
+		check(r.runUntil(1000, [&] { return r.host.has(0, SocketEvent::Listening); }), "80 listening");
+		r.chip->join("cafe", "cafe pass 123");
+		check(r.runUntil(8000, [&] { return r.sim.ssidSet() == "cafe" && r.chip->linkUp(); }), "joined cafe");
+		check(r.host.has(0, SocketEvent::Failed), "the old server failed by the reset");
+		check(r.chip->listen(0, 80), "listen() 80 again");
+		check(r.runUntil(2000, [&] { return r.host.count(0, SocketEvent::Listening) == 2; }), "listening at the first try");
+		check(r.sim.staleRefusals == 0 && r.chip->stats().alreadyRefused == 0, "nothing refused");
+		check(r.chip->stats().joinResets == 1 && r.chip->stats().staleResets == 0, "one join reset, no stale reset");
+		check(r.clean(), "no misuse, no spinning");
+	}
+	// Not joined yet, nothing run since the reset: join() of another network
+	// is a plain join (no reset).
+	{
+		Rig r;
+		r.sim.aps.push_back({"cafe", "cafe pass 123", true});
+		check(r.start(), "Ready");
+		const int resets = r.sim.resets;
+		r.chip->join("cafe", "cafe pass 123");
+		check(r.runUntil(5000, [&] { return r.chip->linkUp(); }), "joined cafe");
+		check(r.sim.resets == resets && r.chip->stats().joinResets == 0, "no reset");
 	}
 }
 

@@ -1939,6 +1939,13 @@ then a bring-up firmware (written, not run on the board yet: below).
   responder's P5=1 were refused in turn for minutes, starts working between
   them, and the shared in-a-row count never reached 2
   (`SimIsm43362::staleAlternate`; `stats().alreadyRefused`).
+  `join()` (2026-12-17): the network already joined (same SSID and
+  passphrase, a station, link up) sends nothing and reports LinkUp again
+  (`stats().joinsKept`); on the board a `wifi join` of it went CD and C0 and
+  every server start was refused until the refusal window reset the module.
+  Another network on a module that has joined or run sockets leaves by a
+  module reset, as into the access point (`stats().joinResets`); a new
+  passphrase for the same SSID still goes CD and C0.
   Inventek's C6.2.1.11 image decompiled (Ghidra, 2026-12-15; the owner's
   copy, kept outside the repositories): "Already Connected" means the
   selected socket's slot holds a handle; P5=0 and P6=0 free it (P5=0 then

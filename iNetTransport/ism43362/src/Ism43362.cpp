@@ -177,6 +177,8 @@ Stats Ism43362::stats() const {
 	s.cleanups = _stCleanups.load(std::memory_order_relaxed);
 	s.staleResets = _stStaleResets.load(std::memory_order_relaxed);
 	s.alreadyRefused = _stAlreadyRefused.load(std::memory_order_relaxed);
+	s.joinsKept = _stJoinsKept.load(std::memory_order_relaxed);
+	s.joinResets = _stJoinResets.load(std::memory_order_relaxed);
 	s.peerPolls = _stPeerPolls.load(std::memory_order_relaxed);
 	s.peerOnAccept = _stPeerOnAccept.load(std::memory_order_relaxed);
 	s.acceptsInMr = _stAcceptsInMr.load(std::memory_order_relaxed);
@@ -207,6 +209,21 @@ void Ism43362::configure(const NetConfig& cfg) {
 
 void Ism43362::join(const char* ssid, const char* passphrase) {
 	if (ssid == nullptr || ssid[0] == 0) return;   // the module refuses C1 without one (seen on the board)
+	if (passphrase == nullptr) passphrase = "";
+	// The network already joined, as a station: nothing to send. LinkUp again
+	// so a caller waiting on the link (xWifi::join()) has its answer. On the
+	// board (2026-12-17) `wifi join` of the joined network went CD, C0, and
+	// every server start was then refused "Already Connected" until the
+	// module was reset (the refusal window).
+	if (!_apMode && _wantJoin && _linkUp && !_joining && !_leaveReq && !_resetToJoin &&
+	    strncmp(_ssid, ssid, sizeof(_ssid) - 1) == 0 && strlen(ssid) < sizeof(_ssid) &&
+	    strncmp(_pass, passphrase, sizeof(_pass) - 1) == 0 && strlen(passphrase) < sizeof(_pass)) {
+		++_stJoinsKept;
+		_reportJoinFail = false;
+		emitDev(DeviceEvent::LinkUp);
+		return;
+	}
+	const bool another = _apMode || strncmp(_ssid, ssid, sizeof(_ssid) - 1) != 0;
 	strncpy(_ssid, ssid ? ssid : "", sizeof(_ssid) - 1);
 	_ssid[sizeof(_ssid) - 1] = 0;
 	strncpy(_pass, passphrase ? passphrase : "", sizeof(_pass) - 1);
@@ -214,8 +231,14 @@ void Ism43362::join(const char* ssid, const char* passphrase) {
 	_apMode = false;
 	_wantJoin = true;
 	_reportJoinFail = true;
-	if (_linkUp || _joining) {
-		_leaveReq = true;   // leave the network (or the access point) first, then join this one
+	if (another && (_linkUp || _joining || _usedSinceReset)) {
+		// Another network (or out of the access point) on a module that has
+		// joined or run sockets: out of it by a module reset, as into the
+		// access point (CD left servers the module refused to start again).
+		_resetToJoin = true;
+		_leaveReq = true;
+	} else if (_linkUp || _joining) {
+		_leaveReq = true;   // the same network, new passphrase or a join under way: CD, then join
 	} else {
 		_joinNow = true;
 		_joinAsap = true;
@@ -275,6 +298,7 @@ void Ism43362::pageSettings(int k) {
 void Ism43362::leave() {
 	_wantJoin = false;
 	_joinNow = false;
+	_resetToJoin = false;   // leaving: CD as before
 	_leaveReq = true;
 }
 
@@ -496,6 +520,7 @@ void Ism43362::startReset(uint32_t nowMs) {
 	_op = Op::None;
 	_udp = Udp();   // nothing runs on a module just reset
 	_usedSinceReset = false;
+	_resetToJoin = false;   // done: the module is reset
 	memset(_alreadyRefused, 0, sizeof _alreadyRefused);
 	_refusedInWindow = 0;
 }
@@ -1623,7 +1648,9 @@ uint32_t Ism43362::idle(uint32_t nowMs) {
 	if (_leaveReq) {
 		_joining = false;
 		_joinStep = 0;
-		if (_apUp || (_apMode && _wantJoin && _usedSinceReset)) {
+		if (_apUp || _resetToJoin || (_apMode && _wantJoin && _usedSinceReset)) {
+			if (_resetToJoin && !_apUp) ++_stJoinResets;
+			_resetToJoin = false;
 			// Out of the access point: a module reset (the only stop command
 			// known is Zephyr's AE, unseen here). Ready again after it, then
 			// the join wanted, if any. Into the access point from a module

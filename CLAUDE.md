@@ -310,8 +310,8 @@ arduino, linux, rp2040, zephyr and esp32. Sources use flat `#include "Foo.h"`; e
   ports) and moved onto `iTransport` here.
 
 ### isensor drivers
-`aht20 bme280 bme680 bmp280 bmp390 bno085 ds1307 ds3231 DS18B20 HMC6352 hts221 htu21df lps35hw lsm303dlhc mmc56x3
-mpl3115a2 PM25 sht31 si7021 ublox_gps mtk3339 teseo vl53l0x vl53l1x vl53l7cx vl53l8cx xgzp6857d`, plus `nmea` (what the
+`aht20 bme280 bme680 bmp280 bmp390 bno085 ds1307 ds3231 DS18B20 HMC6352 hts221 htu21df iaqcore
+lps35hw lsm303dlhc mmc56x3 mpl3115a2 PM25 sht31 si7021 ublox_gps mtk3339 teseo vl53l0x vl53l1x vl53l7cx vl53l8cx xgzp6857d`, plus `nmea` (what the
 GNSS drivers share), `analog` (probes on an `iAnalogInput`), `SensorBase`/`BMP280Sensor`
 (the older style) and `SensorStateMachine`.
 
@@ -3203,6 +3203,11 @@ which records the commit in `SOURCE.txt`; fix bugs here, then sync.
   against u-blox's own documents. No baud rate change (CFG-PRT /
   CFG-UART1-BAUDRATE), no UBX-NAV-PVT, no other makers' setup commands
   (Quectel).
+- `iaqcore` (ams iAQ-Core C/P): not run against a module. Read only: the
+  datasheet warns that addressing it with the write bit can leave it
+  uncontactable, so the driver never calls `checkDevice()` and an
+  application must not write-probe 0x5A in a bus scan. The BUSY retry
+  count and gap are own choices.
 - `bme680`: not run against a chip; Bosch's datasheet not read (its
   API is the reference). Bosch's BSEC (IAQ) is closed source and not used.
 - `bmp390`: not run against a chip; Bosch's datasheet not read (its API

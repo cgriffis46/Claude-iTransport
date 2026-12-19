@@ -6,7 +6,7 @@
 #   {inc,src,lib}              platform-independent code
 #   hw/<platform>/{inc,src}    freertos, linux
 #   <sensor>/                  aht20/, bme280/, bme680/, bmp280/, DS18B20/, HMC6352/,
-#                              htu21df/, lps35hw/, lsm303dlhc/, mmc56x3/,
+#                              htu21df/, iaqcore/, lps35hw/, lsm303dlhc/, mmc56x3/,
 #                              mpl3115a2/, PM25/, sht31/, si7021/: class
 #                              templates, the class in inc/,
 #                              its member definitions in src/*.tpp, each
@@ -185,7 +185,7 @@ endif()
 
 foreach(sensor_dir
         aht20 bme280 bme680 bmp280 bmp390 bno085 ds1307 ds3231 DS18B20 HMC6352 hts221 htu21df
-        lps35hw lsm303dlhc mmc56x3 mpl3115a2 PM25 sht31 si7021
+        iaqcore lps35hw lsm303dlhc mmc56x3 mpl3115a2 PM25 sht31 si7021
         nmea ublox_gps mtk3339 teseo analog xgzp6857d vl53l0x vl53l1x vl53l8cx vl53l7cx)
     add_subdirectory(${sensor_dir})
 endforeach()

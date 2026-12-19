@@ -110,7 +110,24 @@ arduino, linux, rp2040, zephyr and esp32. Sources use flat `#include "Foo.h"`; e
 - `iTransport` (byte streams, e.g. UART), `iTransportOneWire`,
   `iBlockTransport` (SPI block/DMA, used by the W5500).
 - Bus classes: `BusTransport`, `I2CTransport`, `SPITransport`,
-  `SpiBlockTransport`, `OneWireUartTransport`.
+  `SpiBlockTransport`, `I2cBlockTransport`, `OneWireUartTransport`.
+- `I2cBlockTransport` (2026-12-17, for the VL53L7CX): an `iBlockTransport`
+  over I2C, the header a 1 or 2 byte index sent MSB first. A write is one
+  transfer (`halMemWrite()`: the index, then the caller's buffer, straight
+  from flash); a read is the index (`halMasterTransmit()`), a STOP, then
+  `halMasterReceive()` started from the first's completion
+  (`ContinueTransfer()`), as ST's VL53L7CX datasheet (DS13865 Rev 8, figures
+  13 and 15) draws it, not a repeated start; the bus mutex held across both.
+  Header 0: the data alone; a write without data: the index alone. Longer
+  headers refused. `hw/stm32/Stm32HalI2cBlockTransport`
+  (`FreeRtosTransport<I2cBlockTransport>`, `(hi2c, addr7, mutex)`):
+  `HAL_I2C_Mem_Write_IT` (16 or 8 bit index), `HAL_I2C_Master_Transmit_IT`,
+  `HAL_I2C_Master_Receive_IT`, finished by `Stm32I2CItCallbacks.cpp` (found
+  by handle, so it shares a bus and mutex with `Stm32HalI2CTransport`s).
+  That a Receive_IT may start inside the TX complete callback is general
+  knowledge of ST's HAL. `i2c_block_transport_test`. Compiled (with
+  vl53l7cx) for Cortex-M4F against ST's L4 HAL headers, gnu++14 -Os, no
+  warnings; not run on a chip.
 - `DebugLog.h` / `src/DebugLog.cpp`: the debug log and debug pins for
   testing on hardware (see "Debugging on hardware" below).
 - `iClock` (`inc/iClock.h`): a free running counter (`ticksPerSecond()`,
@@ -294,7 +311,7 @@ arduino, linux, rp2040, zephyr and esp32. Sources use flat `#include "Foo.h"`; e
 
 ### isensor drivers
 `aht20 bme280 bme680 bmp280 bmp390 bno085 ds1307 ds3231 DS18B20 HMC6352 hts221 htu21df lps35hw lsm303dlhc mmc56x3
-mpl3115a2 PM25 sht31 si7021 ublox_gps mtk3339 teseo vl53l0x vl53l1x vl53l8cx xgzp6857d`, plus `nmea` (what the
+mpl3115a2 PM25 sht31 si7021 ublox_gps mtk3339 teseo vl53l0x vl53l1x vl53l7cx vl53l8cx xgzp6857d`, plus `nmea` (what the
 GNSS drivers share), `analog` (probes on an `iAnalogInput`), `SensorBase`/`BMP280Sensor`
 (the older style) and `SensorStateMachine`.
 
@@ -465,7 +482,52 @@ GNSS receivers on a UART (`iTransport`): `nmea/` holds what they share,
   Cortex-M3 (F207) on `Stm32HalSpiBlockTransport` against ST's F2 headers,
   gnu++14 -Os, N = 2: about 8.4 KB code, 5.5 KB RAM. Not run on a chip; ST's
   datasheet not read. No crosstalk calibration, thresholds or motion
-  indicator (ST's plugins), power modes, I2C, address change or sync pin.
+  indicator (ST's plugins), power modes, address change or sync pin.
+  Since 2026-12-17 (the owner's choice: one engine for both chips) the
+  driver is `vl53lmz<TTransport, TChip, N>` (`inc/vl53lmz.h`,
+  `src/vl53lmz.tpp`, `inc/xvl53lmz.h`), the chip's traits (`TChip`) giving
+  what differs: the revision, the init script (is_alive() and init() up to
+  the NVM command), ST's buffers, the one-target block headers, five DCI
+  indices, the laser check, the distance clamp, the boot poll's rule, SPI
+  or not. `inc/vl53l8cx.h` holds `vl53lmz_l8cx` and the aliases
+  `vl53l8cx<T, N>`/`xvl53l8cx<T, N>`; the `vl53l8cx_*` type names stay. It
+  now reads the ID first (0xF0, 0x0C, then page 2, as ST's is_alive();
+  `wrongChip()`, `deviceId()`) and runs on an `I2cBlockTransport` too (the
+  plain index, a 1 s bus timeout). The ref tests call ST's is_alive() first
+  and compare every one-byte register write in order (`regWrites`); the
+  simulator takes a command as the run of writes ending at 0x2FFF (ST's L7CX
+  code sends 32 byte pieces).
+- `vl53l7cx<TTransport, N>` (`isensor/vl53l7cx`, 2026-12-17; ST VL53L7CX, 60
+  x 60 degrees, Adafruit's breakout; I2C only, 0x29, up to 1 MHz, from the
+  owner's copy of the datasheet, DS13865 Rev 8): `vl53lmz` with
+  `vl53lmz_l7cx`, on an `I2cBlockTransport`
+  (`vl53l7cx<Stm32HalI2cBlockTransport, 1> tof(param, &hi2c1, 0x29, mutex)`).
+  Follows ST's ULD "VL53L7CX_1.2.3" (stm32duino's VL53L7CX 1.0.3, BSD-3):
+  revision 0x02 (the VL53L5CX's too, so one is taken for an L7CX); FW access
+  by page 2 0x03 = 0x0D and page 1 0x21 bit 4; the MCU woken with 0x0C = 0
+  and page 1 0x20 = 7, 6; the MCU boot needs GO2 status 1 = 0 (else ST's
+  error, `lastError()`; ST's code carries on silently after 500 ms with
+  neither, this fails); no checksum and no laser flag (ST's L7CX has
+  neither); DCI single range 0xCD5C, output config 0xCD60, enables 0xCD68,
+  list 0xCD78, pipe 0xCF78; one-target blocks at 0xCF7C..0xD47C; negative
+  distances reported as 0 (as ST's L7CX code). The rest is vl53l8cx's.
+  ST's buffers (firmware "MM1.4", 86016 bytes) vendored unchanged in
+  `third_party/st`, compiled once as C (`vl53l7cx_buffers`, 87.8 KB).
+  Start-up sends 86 KB over I2C (about 1 s at 1 MHz). `xvl53l7cx`
+  (CMSIS-RTOS2, flag 0x00100000). `vl53l7cx_test` (46) on
+  vl53l8cx's `SimVl53l8cx` made an L7CX (`asL7()`: the L7CX's ID, FW access,
+  wake, boot and indices, and `i2cWrite()`/`i2cRead()`, indices past 0x7FFF
+  refused), over the real `I2cBlockTransport`; `vl53l7cx_ref_test` and
+  `vl53l7cx_ref4_test` (`-DVL53L7CX_REF_DIR`): ST's own class over its own
+  I2C code (32 byte pieces; vl53l1x's Arduino.h/Wire.h stand-ins) and the
+  driver on the same simulated chip, 200 random chips and set-ups each,
+  every one-byte register write in order, pages 0 and 1, the command area,
+  every DCI value and data block the same, 600 random frames value for
+  value, and again after a stop and reconfigure. 16 deliberate breaks
+  caught (with vl53l8cx's ref test). Cortex-M4F against ST's L4 headers,
+  gnu++14 -Os, N = 1: about 9.5 KB code and 4.1 KB RAM with the transport,
+  plus ST's 88 KB. Not run on a chip. Not done: as vl53l8cx, the I2C_RST
+  pin, the VL53L5CX (the owner's choice: L7CX only for now).
 - `hts221<TTransport>` (ST HTS221 humidity and temperature, I2C 0x5F; the
   B-L475E-IOT01A's, on I2C2): a `Thermometer` and `Hygrometer`. WHO_AM_I 0xBC,
   the 16 calibration bytes 0x30..0x3F, CTRL_REG1 0 then PD|BDU|ODR (1, 7,
@@ -2705,7 +2767,10 @@ zxing_decoder_test 96, libcamera_virtual_test 19, barcode_node_mqtt_test 30;
 the MQTT test also with the node under ASan/UBSan and for aarch64 under
 qemu). mosquitto and openssl are needed for the MQTT test.
 
-Last known results: iTransport 18 and iNetTransport 52 (2026-12-14:
+Last known results: iTransport 19 (2026-12-17: i2c_block_transport_test new)
+and isensor 54 with VL53L8CX_REF_DIR and VL53L7CX_REF_DIR (vl53l7cx_test,
+vl53l7cx_ref_test and vl53l7cx_ref4_test new; no other optional dirs), at
+ITRANSPORT_DEBUG 0 and 3. Last known results: iTransport 18 and iNetTransport 52 (2026-12-14:
 linux_rtos_test and linux_rtos_tsan_test new, and iNetTransport's four
 `*_linux` tests; no optional dirs; the `*_linux` tests and linux_rtos_test
 also for aarch64 under qemu). Last known results: iDisplay 30 (2026-12-13: prog_upload_test new, with
@@ -3065,6 +3130,9 @@ which records the commit in `SOURCE.txt`; fix bugs here, then sync.
 67. iVision's decode bench (`DecodeBench`, `decode_bench_host`) and the
     Coral Dev Board Micro's build of it: ZXing on the i.MX RT1176's M7 under
     coralmicro, checked against the PC under QEMU.
+68. The VL53L7CX (`isensor/vl53l7cx`) on I2C: `I2cBlockTransport`, and
+    vl53l8cx made an engine (`vl53lmz`) both chips share, checked against
+    ST's own L7CX code on the same simulated chip.
 
 ## Open items
 
@@ -3267,7 +3335,7 @@ which records the commit in `SOURCE.txt`; fix bugs here, then sync.
   exist, no helper), and an `x*` thread for master and vane. `reversed` for
   Claude-WX's vane to be checked on the bench. Which board reads the bus
   (the RAK4631 with an RS485 module, or the L432KC) isn't decided here.
-- Time-of-flight: none of `vl53l0x`, `vl53l1x` or `vl53l8cx` has run on a
+- Time-of-flight: none of `vl53l0x`, `vl53l1x`, `vl53l7cx` or `vl53l8cx` has run on a
   chip (the VL53L0X on the bench is first). `vl53l8cx`: the simulator's
   firmware protocol is what ST's ULD expects, not the chip (timing, DCI
   starting values, what the firmware does with a bad command, how a
@@ -3279,7 +3347,11 @@ which records the commit in `SOURCE.txt`; fix bugs here, then sync.
   references don't say); the L0X range status meanings and 8190/8191 for no
   target (general knowledge). Not written: the photoeye application
   (teach-in, thresholds, the web/PLC tags), several sensors on one bus
-  (XSHUT and address change), the VL53L5CX/L7CX/L8 multizone parts.
+  (XSHUT and address change), the VL53L5CX. `vl53l7cx`: the same
+  simulator guesses as vl53l8cx's, plus the I2C framing (one index then data;
+  a read's STOP), what the chip does with an index past 0x7FFF, and the MCU
+  wake through page 1 0x20 (the simulator needs it; ST's code does it);
+  `I2cBlockTransport` hasn't run on a bus.
 - AWS IoT: `MbedTlsClient` and xMqttClient over TLS have run only on the PC
   (OpenSSL and mbedTLS servers); the AWS build has never connected to AWS or
   run on the board. No clock, so no certificate dates checked (an SNTP

@@ -6,6 +6,15 @@
  * addresses. Used by vl53l8cx_test.cpp and vl53l8cx_ref_test.cpp (ST's ULD
  * on the same chip).
  *
+ * asL7() makes it a VL53L7CX (vl53l7cx's tests, ST's ULD 1.2.3), on I2C:
+ * i2cWrite() and i2cRead() (the index, then data, as the datasheet draws
+ * it; a 2-byte write only sets the index). Where the L7CX differs:
+ * revision 0x02; FW access is page 2 0x03 = 0x0D, page 1 0x21 bit 4 set a
+ * ms later; the MCU boots only after page 1 0x20 was written 7 then 6
+ * (made up: ST's code wakes it so); after the MCU reset 0x06 bit 7 and
+ * 0x07 = 0 (anything else ST's error: bootError), no checksum; the DCI
+ * indices ST's vl53l7cx_api.h has (ix()); no laser safety flag.
+ *
  * ST publishes no register map or firmware protocol; this answers as ST's
  * ULD 1.3.0 expects, and makes up what the ULD doesn't pin down (marked
  * "made up"): every boot and command time, the DCI's starting values, the
@@ -21,7 +30,9 @@
  *    was ST's, 0x06 bit 7 and 0x07 bit 0 come up mcuBootMs later and page 2
  *    0x2FFC holds ST's checksum (0x0C0B6C9E); otherwise it doesn't boot.
  *  - Page 2 0x2C00..0x2FFF is the command area: a write whose last byte is
- *    0x2FFF is a command, taken by where it starts (the NVM read, the
+ *    0x2FFF is a command (with the writes just before it that led up to
+ *    it without a gap: ST's L7CX code sends a command in 32 byte I2C
+ *    pieces, each with its own index), taken by where it starts (the NVM read, the
  *    offset, crosstalk and default configuration, a DCI read or write, the
  *    start), answered after cmdMs at 0x2C00 (status: [1] = 3, or [0] = 2
  *    for the NVM) and 0x2C04 (data). Anything else sets byte 2 to 0x7F.
@@ -61,6 +72,23 @@ struct SimVl53l8cx {
 	bool framesStop = false;
 	bool go2Error = false;			// the next frames carry a GO2 error (status 0x80, byte 2 the error)
 	bool corruptNextFrame = false;	// footer ID differs, once
+	uint8_t bootError = 0;			// L7CX: GO2 status 1 after the MCU boot (0 is fine)
+
+	// Which chip (asL7())
+	bool l7 = false;
+	const uint8_t* fwRef = VL53L8CX_FIRMWARE;
+	void asL7(const uint8_t* firmware) { l7 = true; fwRef = firmware; powerOn(); }
+	// An L8CX DCI or block index as this chip has it (ST's vl53l7cx_api.h).
+	uint16_t ix(uint16_t l8) const {
+		if (!l7) return l8;
+		switch (l8) {
+		case 0xD964: return 0xCD5C; case 0xD968: return 0xCD60; case 0xD970: return 0xCD68;
+		case 0xD980: return 0xCD78; case 0xDB80: return 0xCF78;
+		case 0xDB84: return 0xCF7C; case 0xDBC4: return 0xCFBC; case 0xDEC4: return 0xD2BC;
+		case 0xDF44: return 0xD33C; case 0xE044: return 0xD43C; case 0xE084: return 0xD47C;
+		default: return l8;
+		}
+	}
 
 	// Timing (made up)
 	uint32_t bootMs = 2, fwAccessMs = 1, mcuBootMs = 3, cmdMs = 1;
@@ -76,6 +104,8 @@ struct SimVl53l8cx {
 	// What happened
 	int csCount = 0, firmwareBytes = 0, mcuBoots = 0, frames = 0, refused = 0, stops = 0, starts = 0;
 	int commandsWhileRanging = 0, framesWhileStopped = 0;
+	int badIndex = 0;								// I2C indices past 0x7FFF
+	std::vector<uint32_t> regWrites;				// every one-byte write, in order: page << 24 | address << 8 | value
 	std::vector<std::vector<uint8_t>> offsets, xtalks, configs;	// as sent
 	std::map<uint16_t, std::vector<uint8_t>> dci;				// the store, the firmware's byte order
 	std::vector<uint16_t> dciWrites;							// indices, in order
@@ -96,7 +126,8 @@ struct SimVl53l8cx {
 	void powerOn() {
 		memset(page, 0, sizeof page);
 		curPage = 0; lastNow_ = now;
-		page[0][0x00] = 0xF0; page[0][0x01] = 0x0C;
+		page[0][0x00] = 0xF0; page[0][0x01] = l7 ? 0x02 : 0x0C;
+		woke7 = woke6 = false; i2cIndex = 0; runStart = runEnd = 0;
 		booting = false; bootAt = 0; fwAccess = false; fwAccessAt = 0; mcuRunning = false; mcuAt = 0;
 		reset0B = false; ranging = false; mcuStopped = false; cmdPending = false; stream = 0;
 		fwImage.assign(0x15000, 0);
@@ -117,6 +148,7 @@ struct SimVl53l8cx {
 	// ---- SPI ------------------------------------------------------------
 	void select() { tick(); ++csCount; pos = 0; }
 	void deselect() {
+		if (writing && pos == 3) regWrites.push_back((uint32_t)curPage << 24 | (uint32_t)wStart << 8 | lastByte);
 		if (writing && pos > 2) endWrite();
 		writing = false; pos = 0;
 	}
@@ -128,7 +160,7 @@ struct SimVl53l8cx {
 			addr |= mosi; writing = (addr & 0x8000) != 0; addr &= 0x7FFF;
 			if (writing) { wStart = addr; wLen = 0; }
 		} else if (writing) {
-			write(addr, mosi); ++addr; ++wLen;
+			write(addr, mosi); ++addr; ++wLen; lastByte = mosi;
 		} else {
 			miso = read(addr); ++addr;
 		}
@@ -136,18 +168,45 @@ struct SimVl53l8cx {
 		return miso;
 	}
 
+	// ---- I2C (the L7CX) -------------------------------------------------
+	// A write: the index, then data (a 2-byte write only sets the index).
+	// A read: from the index, which moves on. false: no ACK.
+	bool i2cWrite(const uint8_t* b, uint32_t n) {
+		if (!present || lpnLow || n < 2) return false;
+		if (b[0] & 0x80) { ++badIndex; return false; }	// past 0x7FFF: refused (made up; SPI's write bit sent on I2C)
+		i2cIndex = (uint16_t)((b[0] << 8) | b[1]);
+		if (n == 2) { tick(); return true; }
+		select(); xfer((uint8_t)(b[0] | 0x80)); xfer(b[1]);
+		for (uint32_t i = 2; i < n; ++i) xfer(b[i]);
+		deselect();
+		return true;
+	}
+	bool i2cRead(uint8_t* out, uint32_t n) {
+		if (!present || lpnLow) return false;
+		select(); xfer((uint8_t)((i2cIndex >> 8) & 0x7F)); xfer((uint8_t)i2cIndex);
+		for (uint32_t i = 0; i < n; ++i) out[i] = xfer(0x00);
+		deselect();
+		i2cIndex = (uint16_t)(i2cIndex + n);
+		return true;
+	}
+
 	// The test's clock moves the chip on: boots, answers, frames.
 	void tick() {
 		const uint64_t t = nowUs();
 		if (booting && !neverBoots && t >= bootAt) { booting = false; page[0][0x06] = 0x01; }
-		if (fwAccessAt && !noFwAccess && t >= fwAccessAt) { fwAccessAt = 0; page[1][0x21] = 0x04; }
+		if (fwAccessAt && !noFwAccess && t >= fwAccessAt) { fwAccessAt = 0; if (l7) page[1][0x21] |= 0x10; else page[1][0x21] = 0x04; }
 		if (mcuAt && t >= mcuAt) {
 			mcuAt = 0;
-			if (memcmp(fwImage.data(), VL53L8CX_FIRMWARE, 0x15000) == 0) {
+			if (memcmp(fwImage.data(), fwRef, 0x15000) == 0 && (!l7 || woke6)) {
 				mcuRunning = true; ++mcuBoots;
-				page[0][0x06] = 0x81; page[0][0x07] = 0x01;
-				const uint8_t sum[4] = {0x0C, 0x0B, 0x6C, 0x9E};
-				memcpy(&page[2][0x2FFC], sum, 4);
+				if (l7) {
+					page[0][0x06] = 0x81; page[0][0x07] = bootError;
+					if (bootError) mcuRunning = false;
+				} else {
+					page[0][0x06] = 0x81; page[0][0x07] = 0x01;
+					const uint8_t sum[4] = {0x0C, 0x0B, 0x6C, 0x9E};
+					memcpy(&page[2][0x2FFC], sum, 4);
+				}
 			}
 		}
 		if (cmdPending && !commandsHang && t >= cmdAt) {
@@ -163,7 +222,10 @@ struct SimVl53l8cx {
 
 private:
 	bool lpnLow = false, booting = false, fwAccess = false, mcuRunning = false, reset0B = false;
-	bool ranging = false, mcuStopped = false, cmdPending = false, writing = false;
+	bool ranging = false, mcuStopped = false, cmdPending = false, writing = false, woke7 = false, woke6 = false;
+	uint16_t i2cIndex = 0;
+	uint32_t runStart = 0, runEnd = 0;
+	uint8_t lastByte = 0;
 	uint64_t bootAt = 0, fwAccessAt = 0, mcuAt = 0, cmdAt = 0, frameAt = 0;
 	uint16_t addr = 0, wStart = 0; uint32_t wLen = 0; int pos = 0;
 	uint8_t cmdStatus[4] = {0, 0, 0, 0};
@@ -189,7 +251,7 @@ private:
 		setHost(0xAED8, {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 12, 15, 16});		// sharpener: [0x0D]
 		setHost(0xAE64, {2, 0x11, 0x22, 0x33});										// target order
 		setHost(0x5478, {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 1, 14, 15, 16});		// targets: [0x0C]
-		setHost(0xD964, {1, 0, 0, 0});												// single range
+		setHost(ix(0xD964), {1, 0, 0, 0});												// single range
 		setHost(0xE0C4, {0, 0, 0, 0, 0, 0, 0, 0});										// laser: [6]
 	}
 
@@ -215,7 +277,9 @@ private:
 		}
 		page[p][a] = v;
 		if (p == 0 && a == 0x0A && v == 0x01) { booting = true; bootAt = nowUs() + bootMs * 1000u; page[0][0x06] = 0; }
-		if (p == 1 && a == 0x06 && v == 0x01) { fwAccess = true; fwAccessAt = nowUs() + fwAccessMs * 1000u; }
+		if (!l7 && p == 1 && a == 0x06 && v == 0x01) { fwAccess = true; fwAccessAt = nowUs() + fwAccessMs * 1000u; }
+		if (l7 && p == 2 && a == 0x03 && v == 0x0D) { fwAccess = true; fwAccessAt = nowUs() + fwAccessMs * 1000u; }
+		if (l7 && p == 1 && a == 0x20) { if (v == 0x07) woke7 = true; else if (v == 0x06 && woke7) woke6 = true; }
 		if (p == 0 && a == 0x0B) {
 			if (v == 0x00) reset0B = true;
 			else if (v == 0x01 && reset0B) { reset0B = false; mcuRunning = false; page[0][0x06] = 0; page[0][0x07] = 0; mcuAt = nowUs() + mcuBootMs * 1000u; }
@@ -234,11 +298,16 @@ private:
 	void endWrite() {
 		if ((curPage & 15) != 2 || !mcuRunning) return;
 		const uint32_t end = (uint32_t)wStart + wLen;
+		if (wStart != runEnd) runStart = wStart;	// a run of writes, each where the last ended
+		runEnd = end;
 		if (end != 0x3000) return;
+		runEnd = 0;
+		const uint16_t wStart = (uint16_t)runStart;	// the whole command
+		const uint32_t wLen = end - runStart;
 		if (ranging && framesSinceStart > 0) ++commandsWhileRanging;	// ST's start reads two DCI values after the start itself
 		const uint8_t* c = &page[2][wStart];
 		uint8_t st[4] = {0, 3, 0, 0};
-		if (wStart == 0x2FD8 && wLen == 40 && memcmp(c, VL53L8CX_GET_NVM_CMD, 40) == 0) {
+		if (wStart == 0x2FD8 && wLen == 40 && memcmp(c, VL53L8CX_GET_NVM_CMD, 40) == 0	/* ST's L7CX command is the same */) {
 			memcpy(&page[2][0x2C04], nvm, sizeof nvm);
 			st[0] = 2; st[1] = 0;
 		} else if (wStart == 0x2E18 && wLen == 488) {
@@ -286,7 +355,7 @@ private:
 			h[8] = (uint8_t)n; h[9] = (uint8_t)(n >> 8);
 			swap(h.data(), 12); v = h; v.resize(size, 0);
 		}
-		if (idx == 0xE0C4 && laserFault && size > 6) {
+		if (idx == 0xE0C4 && laserFault && !l7 && size > 6) {
 			std::vector<uint8_t> h(dciHost(idx)); h.resize(size, 0); h[6] = 1; swap(h.data(), size); v = h;
 		}
 		uint8_t* out = &page[2][0x2C04];
@@ -299,7 +368,7 @@ private:
 	struct Block { uint32_t header, bytes; };
 	std::vector<Block> blocks() const {
 		std::vector<Block> out;
-		const std::vector<uint8_t> list = dciHost(0xD980), en = dciHost(0xD970);
+		const std::vector<uint8_t> list = dciHost(ix(0xD980)), en = dciHost(ix(0xD970));
 		if (list.size() < 48 || en.size() < 16) return out;
 		const uint32_t enables = list.empty() ? 0 : (uint32_t)(en[0] | (en[1] << 8) | (en[2] << 16) | ((uint32_t)en[3] << 24));
 		for (uint32_t i = 1; i < 12; ++i) {
@@ -350,12 +419,12 @@ private:
 				put32(0x01020304);
 			} else if (idx == 0x54D0) { for (uint32_t k = 0; k < perZone; ++k) put32(rawAmbient[k]); }
 			else if (idx == 0x55D0) { for (uint32_t k = 0; k < perZone; ++k) put32(rawSpads[k]); }
-			else if (idx == 0xDB84 || idx == 0x57D0) { for (uint32_t k = 0; k < perZone; ++k) h.push_back(nbTarget[k]); }
-			else if (idx == 0xDBC4 || idx == 0x5890) { for (uint32_t k = 0; k < perZone; ++k) put32(rawSignal[k]); }
-			else if (idx == 0xDEC4 || idx == 0x6490) { for (uint32_t k = 0; k < perZone; ++k) put16(rawSigma[k]); }
-			else if (idx == 0xDF44 || idx == 0x6690) { for (uint32_t k = 0; k < perZone; ++k) put16((uint16_t)rawDistance[k]); }
-			else if (idx == 0xE044 || idx == 0x6A90) { for (uint32_t k = 0; k < perZone; ++k) h.push_back(rawReflect[k]); }
-			else if (idx == 0xE084 || idx == 0x6B90) { for (uint32_t k = 0; k < perZone; ++k) h.push_back(status[k]); }
+			else if (idx == ix(0xDB84) || idx == 0x57D0) { for (uint32_t k = 0; k < perZone; ++k) h.push_back(nbTarget[k]); }
+			else if (idx == ix(0xDBC4) || idx == 0x5890) { for (uint32_t k = 0; k < perZone; ++k) put32(rawSignal[k]); }
+			else if (idx == ix(0xDEC4) || idx == 0x6490) { for (uint32_t k = 0; k < perZone; ++k) put16(rawSigma[k]); }
+			else if (idx == ix(0xDF44) || idx == 0x6690) { for (uint32_t k = 0; k < perZone; ++k) put16((uint16_t)rawDistance[k]); }
+			else if (idx == ix(0xE044) || idx == 0x6A90) { for (uint32_t k = 0; k < perZone; ++k) h.push_back(rawReflect[k]); }
+			else if (idx == ix(0xE084) || idx == 0x6B90) { for (uint32_t k = 0; k < perZone; ++k) h.push_back(status[k]); }
 			h.resize(b.bytes, 0);
 			data(h);
 		}

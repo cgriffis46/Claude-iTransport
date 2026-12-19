@@ -40,7 +40,7 @@ pull request, newest first.
 
 #### Changed
 
-- CLAUDE.md: the iMicroPython open item no longer says STM32_Static_Lib_Src
+- CLAUDE.md ([#110](https://github.com/cgriffis46/Claude-iTransport/pull/110)): the iMicroPython open item no longer says STM32_Static_Lib_Src
   needs `xShellProg.cpp`; that repository's iDisplay projects carry it since
   their sync of ee8aab6 (cgriffis46/STM32_Static_Lib_Src#19).
 

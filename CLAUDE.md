@@ -1442,13 +1442,16 @@ has the messages, the AWS steps and the findings.
 
   `zxing_exception_check.h` throws twice inside ZXing at start-up.
   `qemu/` runs the same code on QEMU's mps2-an500 (Cortex-M7), and
-  `run_qemu_check.sh` compares it with the PC's: 113 lines agree with xPack
-  GCC 10.3.1-2.3. Neither xPack 9.3.1-1.1's full libsupc++ (the stand-in
-  for Coral's Arm 9-2020-q2, which developer.arm.com serves and was out of
-  reach here) nor its nano one has the unwind tables. GCC 10 doesn't
-  compile Coral's own sources. Whether Arm's own 9-2020-q2 unwinds is
-  unknown. Links with 9.3.1 (222 KB ITCM, 315 KB OCRAM). Not run on the
-  board.
+  `run_qemu_check.sh` compares it with the PC's: 113 lines agree with Arm
+  GCC 9-2020-q2 (Coral's; from developer.arm.com, which redirects to
+  armkeil.blob.core.windows.net) and with xPack 10.3.1-2.3. Arm 9's full
+  libsupc++ has the unwind tables; its nano one, and even xPack
+  9.3.1-1.1's full one, don't. GCC 10 doesn't compile Coral's own sources.
+  The full library's verbose terminate handler pulled in the demangler
+  (32 KB) and overflowed ITCM: the app defines
+  `__gnu_cxx::__verbose_terminate_handler` itself. With Arm 9: 223 KB of
+  ITCM, 315 KB of OCRAM, and an unwind index covering `__cxa_throw` and 568
+  ZXing functions in OCRAM. Not run on the board.
 - Tests: `vision_core_test` (154; ASan/UBSan, TSan), `zxing_decoder_test`
   (96; fixtures from `tools/make_images.py`, python-barcode and segno),
   `libcamera_virtual_test` (19; `LIBCAMERA_VIRTUAL_DATA`, libcamera's
@@ -3300,10 +3303,9 @@ which records the commit in `SOURCE.txt`; fix bugs here, then sync.
   on a Pi, printed labels, the Global Shutter Camera's exposure control
   and timestamps unknown. No GPIO trigger (stdin only), systemd unit,
   Hailo, or settings from the cloud.
-- The Coral decode bench: not run on the board. Unknown whether Arm GCC
-  9-2020-q2's full libsupc++ unwinds (the app prints `exception checks
-  passed: N of 2`). The camera orientation, exposure and the M7's decode
-  times are unknown.
+- The Coral decode bench: not run on the board. Unwinding across its
+  ITCM/OCRAM split is checked only statically (QEMU's layout is flat). The
+  camera orientation, exposure and the M7's decode times are unknown.
 - `iTransport/itransport/REMOVED.txt` is left over from the zip import;
   the files it names are already gone.
 

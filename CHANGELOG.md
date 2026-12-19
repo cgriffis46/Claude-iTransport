@@ -31,9 +31,12 @@ pull request, newest first.
     - At 324x324: 43 cases, 30 read, 8 missed, no wrong or false reads.
     - With GCC 10.3.1, QEMU and the PC agree on 113 lines; a deliberate
       break without the full libsupc++ failed.
-    - The Coral app links with xPack GCC 9.3.1.
-  - Not run on the board. Arm GCC 9-2020-q2 itself (Coral's toolchain) has
-    not been tried: xPack's 9.3.1 can't unwind.
+    - The Coral app links with Arm's toolchain (223 KB of ITCM).
+  - Built with Arm GCC 9-2020-q2, Coral's own toolchain. Its full
+    libsupc++ has unwind tables, and the QEMU check agrees on 113 lines with
+    it. The app defines its own verbose terminate handler, which keeps the
+    32 KB demangler out of ITCM.
+  - Not run on the board.
 
 ### 2026-12-17
 

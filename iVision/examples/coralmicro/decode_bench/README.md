@@ -121,20 +121,29 @@ Notes:
     (`.ARM.exidx`), so the first throw goes straight to `std::terminate`.
   - The CMake file finds the full library by path (`-print-file-name`) and
     links it before the nano one.
+- `decode_bench.cc` defines `__gnu_cxx::__verbose_terminate_handler`.
+  The full library's own handler names the escaped exception's type through
+  the C++ demangler, 32 KB that overflowed ITCM with Arm's toolchain. Defined
+  in the app, neither is linked.
 - The linker script `decode_bench_cm7_ram.ld` is Coral's, with two
   sections added:
   - ZXing's code and constants go to OCRAM, because ITCM is 253 KB.
   - libstdc++'s locale and stream members go to SDRAM.
 
-Sizes built here, with xPack GCC 9.3.1 standing in for Arm's 9-2020-q2:
+Sizes built here with Arm GCC 9-2020-q2, Coral's own toolchain:
 
 | Section | Size | Where |
 | --- | --- | --- |
-| `.text` | 222 KB | ITCM (253 KB) |
+| `.text` | 223 KB | ITCM (253 KB) |
 | `.zxing` | 315 KB | OCRAM |
 | `.cxx_streams` | 111 KB | SDRAM |
 | `.data` | 12 KB | |
 | `.bss` | 100 KB | |
+
+The ELF's unwind index (`__exidx_start`..`__exidx_end`, in ITCM) has
+entries for `__cxa_throw` and for 568 ZXing functions in OCRAM. The
+libstdc++ members in SDRAM have none: newlib-nano's libstdc++ is built
+without exceptions, and nothing throws through them.
 
 The images reach the board through `ivision_bench_images.data`, which lists
 the files for flashtool. flashtool's own filesystem builder, run here with
@@ -162,26 +171,26 @@ sh iVision/examples/coralmicro/decode_bench/qemu/run_qemu_check.sh \
    <build>/decode_bench_host build-qemu/bench_qemu iVision/test/images
 ```
 
-With xPack GCC 10.3.1-2.3 the check prints: `Cortex-M7 (QEMU) and PC agree:
-113 lines`. Both exception checks pass, and no exception escapes ZXing.
+With Arm GCC 9-2020-q2 (and with xPack GCC 10.3.1-2.3) the check prints:
+`Cortex-M7 (QEMU) and PC agree: 113 lines`. Both exception checks pass,
+and no exception escapes ZXing.
 
-As a deliberate break, the same build without the full `libsupc++` failed:
-the first throw ended in `std::terminate`, and the comparison failed.
+As a deliberate break, the same build without the full `libsupc++` failed
+with each of those toolchains: the first throw ended in `std::terminate`,
+and the comparison failed.
+
+QEMU's layout is flat: code from 0, data in RAM. The board's split across
+ITCM, OCRAM and SDRAM is checked only by the unwind index above.
 
 ## Not verified
 
 - **Nothing has run on the board.** That includes the camera, the button,
   the LED and the M7's decode times.
-- **Arm's 9-2020-q2 itself has not been tried.** Its download site
-  (developer.arm.com) was out of reach here.
-  - The stand-in, xPack 9.3.1-1.1, links, but its *full* `libsupc++` has
-    no unwind table for `__cxa_throw` either: under QEMU, its exception
-    check fails.
-  - xPack 10.3.1's full library has the tables and passes, but Coral's own
-    sources don't compile with GCC 10 (`gpio.h` and `led.cc` miss includes).
-  - So it is unknown whether Arm's own 9-2020-q2 can unwind. If it can't,
-    the app will say `exception checks passed: 0 of 2`. Then ZXing needs
-    either a libsupc++ with unwind tables, or Coral's sources patched for a
-    newer GCC.
+- Toolchains: only Arm's 9-2020-q2 works for the board.
+  - xPack GCC 9.3.1-1.1's full `libsupc++` has no unwind table for
+    `__cxa_throw`, so ZXing can't throw with it. Don't use it in place of
+    Arm's.
+  - GCC 10 doesn't compile Coral's own sources (`gpio.h` and `led.cc` miss
+    includes).
 - The camera's orientation (`k270`), exposure, and the frame-grab time.
 - The bench task's 64 KB stack is a guess; the bench prints what it used.

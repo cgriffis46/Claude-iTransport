@@ -17,6 +17,7 @@
 // /dev/ttyACM0 or a COM port). See README.md for building and flashing.
 #include <atomic>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <malloc.h>
 #include <string>
@@ -34,6 +35,19 @@
 #include "libs/camera/camera.h"
 #include "third_party/freertos_kernel/include/FreeRTOS.h"
 #include "third_party/freertos_kernel/include/task.h"
+
+// The full libsupc++ (linked for its unwind tables, see CMakeLists.txt) sets
+// std::terminate's handler to its verbose one, which names the exception's
+// type through the C++ demangler: 32 KB of ITCM that overflowed it with Arm
+// GCC 9-2020-q2. Defined here, the archive's copy and the demangler are never
+// linked. It is only reached when an exception escapes everything, which
+// CatchingDecoder is there to prevent.
+namespace __gnu_cxx {
+void __verbose_terminate_handler() {
+    std::printf("terminate called: an exception escaped\r\n");
+    std::abort();
+}
+}  // namespace __gnu_cxx
 
 namespace {
 

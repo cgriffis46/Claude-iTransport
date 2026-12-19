@@ -6,8 +6,9 @@
 #   cmake --build build && ctest --test-dir build
 #
 # third_party/micropython_embed is generated (tools/gen_embed.sh) from
-# MicroPython with port/mpconfigport.h and modules/plc; its port/*.c are
-# replaced by src/upy_port.c.
+# MicroPython with port/mpconfigport.h, modules/plc and modules/barcode, plus
+# re (extmod/modre.c, lib/re1.5) with our patch; its port/*.c are replaced by
+# src/upy_port.c.
 if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     cmake_minimum_required(VERSION 3.16)
     project(imicropython LANGUAGES C CXX)
@@ -25,16 +26,22 @@ if(NOT TARGET imicropython)
     add_library(imicropython STATIC
         ${UPY_PY_SOURCES}
         ${UPY_EMBED}/shared/runtime/gchelper_generic.c
+        ${UPY_EMBED}/extmod/modre.c
         modules/plc/modplc.c
+        modules/barcode/modbarcode.c
         src/upy_port.c
+        src/upy_re.c
+        src/upy_re_expand.c
         src/MpRunner.cpp
         src/ProgramConsole.cpp)
     target_include_directories(imicropython
         PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/inc ${IDISPLAY_DIR}/hmi/inc ${IDISPLAY_DIR}/terminal/inc
         PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/port ${UPY_EMBED})
     set_source_files_properties(${UPY_PY_SOURCES} ${UPY_EMBED}/shared/runtime/gchelper_generic.c
+        ${UPY_EMBED}/extmod/modre.c
         PROPERTIES COMPILE_OPTIONS "-w")
-    set_source_files_properties(modules/plc/modplc.c src/upy_port.c
+    set_source_files_properties(modules/plc/modplc.c modules/barcode/modbarcode.c src/upy_port.c src/upy_re.c
+        src/upy_re_expand.c
         PROPERTIES COMPILE_OPTIONS "-Wall;-Wextra;-Wno-unused-parameter")
     set_property(TARGET imicropython PROPERTY C_STANDARD 99)
     target_compile_features(imicropython PUBLIC cxx_std_14)
@@ -97,4 +104,15 @@ if(SENSOR_FW_BUILD_TESTS AND NOT TARGET upy_test)
     target_compile_options(upy_test PRIVATE -Wall -Wextra)
     add_test(NAME upy_test COMMAND upy_test)
     set_tests_properties(upy_test PROPERTIES TIMEOUT 60)
+
+    # re as built here against CPython's re: random patterns and subjects.
+    add_executable(re_check_host test/re_check_host.cpp)
+    target_link_libraries(re_check_host PRIVATE imicropython)
+    target_compile_options(re_check_host PRIVATE -Wall -Wextra)
+    find_package(Python3 COMPONENTS Interpreter)
+    if(Python3_FOUND)
+        add_test(NAME re_check COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/test/re_check.py
+                 $<TARGET_FILE:re_check_host>)
+        set_tests_properties(re_check PROPERTIES TIMEOUT 300)
+    endif()
 endif()

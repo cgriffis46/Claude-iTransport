@@ -220,6 +220,10 @@ size_t encodeEventJson(const BarcodeEvent& e, const NodeIdentity& id, char* out,
             o.key("truncated");
             o.raw("true");
         }
+        if (e.label[0] != '\0') {
+            o.key("label");
+            o.str(e.label, std::strlen(e.label));
+        }
     }
     if (e.utcMs != 0) {
         char t[25];
@@ -256,6 +260,11 @@ size_t encodeStatusJson(const NodeStatus& s, const NodeIdentity& id, char* out, 
         o.kv("decode_us_max", s.decodeUsMax);
         o.kv("outbox", s.outbox);
         o.kv("lost", s.lost);
+        if (s.script != nullptr) {
+            o.kvs("script", s.script);
+            o.kv("script_accepted", s.scriptAccepted);
+            o.kv("script_dropped", s.scriptDropped);
+        }
     }
     o.ch('}');
     return o.finish();

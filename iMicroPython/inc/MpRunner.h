@@ -19,6 +19,7 @@
 #include <atomic>
 #include <stddef.h>
 #include <stdint.h>
+#include "iCodeSource.h"
 #include "iTagSource.h"
 
 namespace upy {
@@ -56,6 +57,12 @@ struct Config {
     void (*onWrite)(void* ctx, const char* name, const idisplay::xTagValue& v, bool ok) = nullptr;
     void (*onCycle)(void* ctx) = nullptr;                      // every plc.cycle()
     void (*fatal)(void* ctx, const char* what) = nullptr;      // required; never returns
+    // The `barcode` module's codes (a vision node's ScriptFilter). nullptr:
+    // barcode.next() raises RuntimeError.
+    iCodeSource* codes = nullptr;
+    // The steps one regex match may take (re's matcher; upy_re.h) before it
+    // raises RuntimeError. 0: UPY_RE_DEFAULT_STEPS (100000).
+    uint32_t regexMaxSteps = 0;
     uint32_t cycleBudgetMs = 0;    // 0: passes aren't checked
     uint32_t overrunLogMs = 1000;  // at most one overrun line per this
     uint32_t sliceMs = 20;
@@ -71,6 +78,9 @@ struct Stats {
     uint32_t reads = 0;           // this run
     uint32_t writes = 0;          // this run
     uint32_t writesRefused = 0;   // this run
+    uint32_t codesIn = 0;         // barcode.next() gave a code, this run
+    uint32_t codesAccepted = 0;   // barcode.accept() sent one on, this run
+    uint32_t codesRefused = 0;    // barcode.accept() that the source refused, this run
     uint32_t heapTotal = 0;       // at the end of the run (0 while it runs)
     uint32_t heapUsed = 0;
     uint32_t heapUsedPeak = 0;    // sampled every 32 passes and at the end
@@ -105,6 +115,8 @@ public:
     bool hostWrite(int32_t h, const char* name, const idisplay::xTagValue& v);
     void hostCycle();
     void hostSleep(uint32_t ms);
+    int hostCodeNext(uint32_t timeoutMs, bool forever, Code& out);
+    bool hostCodeAccept(uint32_t token, const char* label);
     void hostPrint(const char* s, size_t len);
     [[noreturn]] void hostFatal(const char* what);
     uint32_t hostNow() { return cfg_.nowMs(cfg_.ctx); }

@@ -1362,7 +1362,8 @@ ATWINC1500. `README.md` is the user's side.
   arrives as a double: floats would round a DINT past 2^24 or a 0.1
   setpoint), 64-bit long ints, `MICROPY_ENABLE_VM_ABORT`, the stack check,
   the emergency exception buffer, normal error messages with line numbers.
-  Built in: array, collections, gc, math, micropython, struct, sys, plc.
+  Built in: array, collections, gc, math, micropython, struct, sys, plc, re,
+  barcode.
 - `modules/plc/modplc.c` (C: MicroPython raises by longjmp, which must never
   cross a C++ frame; the host's calls in `upy_host.h` return status):
   `plc.Tag(name)` (ValueError at once if missing), `get()` (Bool -> bool;
@@ -1432,6 +1433,40 @@ ATWINC1500. `README.md` is the user's side.
   the shell, the tool, the thread, the store and the console, all caught.
 - Not yet: the Feather F405 firmware; nothing run on a chip or under a real
   RTOS.
+- Regular expressions (the owner's, 2026-12-19: a customer's script picks
+  barcodes by pattern; `{m,n}` by our own expander, a step budget patched
+  into re1.5): MicroPython's `re` (re1.5; match, search, sub, split, groups,
+  spans). `tools/gen_embed.sh` copies `extmod/modre.c` and `lib/re1.5`
+  (its `SRC_QSTR` line must come before embed.mk's include) and applies
+  `patches/`: `modre-imicropython.patch` (`re1_5_stack_chk()` also calls
+  `upy_re_step()`, each match starts with `upy_re_begin()`, `compile()` runs
+  `upy_re_prepare()`) and `re1.5-wide-jumps.patch` (16-bit jumps: the 8-bit
+  ones reach 127 bytes, which refused `[0-9A-Za-z]{1,20}`; the REL macro
+  needed its parentheses: found by a C harness, a bad opcode in `|`).
+  `src/upy_re_expand.c` (pure C): `{m}`, `{m,}`, `{m,n}`, `{,n}` and lazy
+  forms spelt out (X{m,n} as X^m then nested `(?:X(?:X)?)?`), each count at
+  most 1000, 1024 characters spelt out, parsed as re1.5 parses (classes,
+  `(?:`); a capturing group takes only `{1}` (CPython keeps the last copy's
+  match, which a spelt-out copy can't), a group left empty drops its
+  quantifier, a `{` not a quantifier stays literal; refusals are
+  `ValueError("error in regex: <why>")`. The budget (`Config::regexMaxSteps`,
+  100000) counts recursions; past it `RuntimeError("regex step budget
+  exceeded")`, catchable. re1.5 has no `\n`/`\t`/`\b` escapes or lookarounds,
+  and a loop whose body can match nothing (`(a*)*`) recurses without end:
+  the budget stops it. `re_check` (`test/re_check.py`, `re_check_host`):
+  20000 random patterns and subjects through the VM against CPython's spans
+  for every group; seeds 1..10: no difference beyond the documented
+  refusals (~12 %) and budget stops (~0.7 %, all empty loops).
+- `modules/barcode/modbarcode.c`: `barcode.next([ms])` (a `Code`: text,
+  format, seq, trigger, t_ms, utc_ms, truncated; None on timeout; no
+  argument waits for ever, a stop still ends it), `barcode.accept(code[,
+  label])` (32 characters, no control characters). The host's side is
+  `upy::iCodeSource` (`inc/iCodeSource.h`, `Config::codes`); without one
+  every call raises RuntimeError. Waiting counts as sleep, not the pass.
+  Stats codesIn/Accepted/Refused. Cortex-M4F -Os, no warnings: modre 3.3 KB,
+  expander 1.6 KB, budget 0.2 KB, barcode 0.7 KB, MpRunner 2.2 KB.
+  `upy_test` now 122. Deliberate breaks: the budget out (tests hung to the
+  timeout), `{m,n}` one copy short (upy_test and re_check failed).
 
 ### iVision
 The owner's choices (2026-12-17): a Raspberry Pi vision node, barcodes first
@@ -1453,6 +1488,22 @@ has the messages, the AWS steps and the findings.
   `outboxEvents`, allocated once: full drops the newest, counted `lost`; an
   event leaves only once the publisher takes it; status one slot, newest
   wins, QoS 0), `PnmImage`/`PnmFileCamera` (still images).
+- `vision_script` (2026-12-19, the owner's: a customer's regular
+  expressions pick the codes; iMicroPython from `IMICROPYTHON_DIR`):
+  `ScriptFilter` between `BarcodeNode` and the sink, an `upy::iCodeSource`.
+  Reads queue for the program (`queueEvents` 16, full drops the newest);
+  `accept()` forwards from a ring of held reads (`heldEvents` 8; older ones
+  refused), with the label, renumbered from 1 (no gaps); NoReads pass by;
+  closed while no program runs: reads dropped and counted, never sent
+  unfiltered (Second Law over convenience: a failed script is loud, not
+  open). `barcode_node --script x.mpy` (`--script-heap` KB, `--regex-steps`,
+  `--script-queue`): the Runner on its own thread, `print()` logged as
+  `script: ...`, the status's `script`, `script_accepted`, `script_dropped`;
+  events carry `"label"`. `kMaxEventJson` 4864, `kMaxStatusJson` 640. In
+  triggered mode a trigger whose reads are all passed over sends nothing.
+  Tests: `vision_script_test` (47; a deliberate break forwarding while closed
+  caught), `barcode_node_script_test` (11), a `--script` run in
+  `barcode_node_mqtt_test` (35).
 - `vision_zxing`: `ZXingDecoder` on ZXing-C++ v2.3.0 (`ZXING_DIR`, readers
   only). Text is the HRI form. GS1 DataBar is not in `kLinearFormats`: it
   read 112-118 codes out of 50 empty frames with tryHarder (1 without); no
@@ -2759,7 +2810,10 @@ cmake -S iVision -B build -DSENSOR_FW_BUILD_TESTS=ON \
       [-DLIBCAMERA_VIRTUAL_DATA=<libcamera>/share/libcamera]        # vision_core_test, zxing_decoder_test, barcode_node_mqtt_test (+ libcamera_virtual_test)
 ```
 
-Last known results: iVision 6 (2026-12-19: decode_bench_host_324 and
+Last known results: iVision 8 and iMicroPython 4 with LITTLEFS_DIR
+(2026-12-19: vision_script_test 47, barcode_node_script_test 11,
+barcode_node_mqtt_test 35, vision_core_test 158; upy_test 122 and re_check
+new; iMicroPython also under ASan/UBSan). Last known results: iVision 6 (2026-12-19: decode_bench_host_324 and
 _324_fast new, vision_core_test 154; also under ASan/UBSan and for aarch64
 under qemu; the Coral bench's QEMU check agrees on 113 lines with GCC
 10.3.1). Last known results: iVision 4 (2026-12-17, new: vision_core_test 110,
@@ -3133,6 +3187,9 @@ which records the commit in `SOURCE.txt`; fix bugs here, then sync.
 68. The VL53L7CX (`isensor/vl53l7cx`) on I2C: `I2cBlockTransport`, and
     vl53l8cx made an engine (`vl53lmz`) both chips share, checked against
     ST's own L7CX code on the same simulated chip.
+69. Barcodes chosen by a customer's MicroPython script: `re` in iMicroPython
+    with `{m,n}` and a step budget, checked against CPython; the `barcode`
+    module; iVision's `ScriptFilter` and `barcode_node --script`.
 
 ## Open items
 
@@ -3376,6 +3433,10 @@ which records the commit in `SOURCE.txt`; fix bugs here, then sync.
   or per-pass watchdog yet (the owner's: later). STM32_Static_Lib_Src's
   iDisplay projects carry `xShellProg.cpp` since its sync of ee8aab6
   (2026-12-19, compile-checked only).
+- Scripts choosing barcodes (iVision `--script`, iMicroPython's `re` and
+  `barcode`): run only on a PC; not on a Pi, the Coral or the L475 (whose
+  firmware doesn't build `re` yet: about 5 KB of flash more). In triggered
+  mode a trigger whose codes the script all passes over sends nothing.
 - iVision: not run on a Pi, with a real camera (only libcamera's virtual
   pipeline on a PC) or against AWS IoT Core (only mosquitto). Decode times
   on a Pi, printed labels, the Global Shutter Camera's exposure control

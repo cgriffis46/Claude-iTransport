@@ -1,0 +1,46 @@
+--- a/extmod/modre.c
++++ b/extmod/modre.c
+@@ -39,10 +39,18 @@
+ 
+ #if MICROPY_PY_RE
+ 
+-#define re1_5_stack_chk() mp_cstack_check()
++// iMicroPython: every recursion of the matcher is a step against the
++// match's budget (upy_re.h), so a pattern that backtracks without end raises
++// RuntimeError instead of holding the program's thread.
++#include "upy_re.h"
++#define re1_5_stack_chk() do { mp_cstack_check(); upy_re_step(); } while (0)
+ 
+ #include "lib/re1.5/re1.5.h"
+ 
++// iMicroPython: each match starts a fresh budget (upy_re_run(), below).
++static int upy_re_run(ByteProg *prog, Subject *input, const char **subp, int nsubp, int is_anchored);
++#define re1_5_recursiveloopprog upy_re_run
++
+ #define FLAG_DEBUG 0x1000
+ 
+ typedef struct _mp_obj_re_t {
+@@ -424,7 +432,8 @@
+ 
+ static mp_obj_t mod_re_compile(size_t n_args, const mp_obj_t *args) {
+     (void)n_args;
+-    const char *re_str = mp_obj_str_get_str(args[0]);
++    // iMicroPython: {m}, {m,} and {m,n} written out in what re1.5 knows.
++    const char *re_str = upy_re_prepare(mp_obj_str_get_str(args[0]));
+     int size = re1_5_sizecode(re_str);
+     if (size == -1) {
+         goto error;
+@@ -480,7 +489,13 @@
+ #define re1_5_fatal(x) assert(!x)
+ 
+ #include "lib/re1.5/compilecode.c"
++#undef re1_5_recursiveloopprog
+ #include "lib/re1.5/recursiveloop.c"
++
++static int upy_re_run(ByteProg *prog, Subject *input, const char **subp, int nsubp, int is_anchored) {
++    upy_re_begin();
++    return re1_5_recursiveloopprog(prog, input, subp, nsubp, is_anchored);
++}
+ #include "lib/re1.5/charclass.c"
+ 
+ #if MICROPY_PY_RE_DEBUG

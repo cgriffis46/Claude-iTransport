@@ -1,6 +1,7 @@
 #include "MpRunner.h"
 #include <string.h>
 #include "upy_host.h"
+#include "upy_re.h"
 #include "upy_vm.h"
 
 namespace upy {
@@ -64,6 +65,10 @@ Result Runner::runWith(const uint8_t* mpy, size_t len, const Source* src, void* 
     stats_.reads = 0;
     stats_.writes = 0;
     stats_.writesRefused = 0;
+    stats_.codesIn = 0;
+    stats_.codesAccepted = 0;
+    stats_.codesRefused = 0;
+    upy_re_set_max_steps(cfg_.regexMaxSteps);
     overrunsUnlogged_ = 0;
     overrunLogged_ = false;
     sleptMs_ = 0;
@@ -206,6 +211,43 @@ void Runner::hostSleep(uint32_t ms) {
     if (stop_) upy_vm_abort();
 }
 
+int Runner::hostCodeNext(uint32_t timeoutMs, bool forever, Code& out) {
+    if (cfg_.codes == nullptr) return -1;
+    uint32_t start = hostNow();
+    int got = 0;
+    // In slices, so a stop is seen; the time waiting isn't the pass's.
+    for (;;) {
+        if (stop_) break;
+        uint32_t elapsed = hostNow() - start;
+        uint32_t wait = cfg_.sliceMs;
+        if (!forever) {
+            if (elapsed >= timeoutMs) {
+                if (cfg_.codes->next(out, 0)) got = 1;   // one last look
+                break;
+            }
+            if (timeoutMs - elapsed < wait) wait = timeoutMs - elapsed;
+        }
+        if (cfg_.codes->next(out, wait)) {
+            got = 1;
+            break;
+        }
+    }
+    sleptMs_ += hostNow() - start;
+    if (stop_) upy_vm_abort();
+    if (got) stats_.codesIn++;
+    return got;
+}
+
+bool Runner::hostCodeAccept(uint32_t token, const char* label) {
+    bool ok = cfg_.codes != nullptr && cfg_.codes->accept(token, label);
+    if (ok) {
+        stats_.codesAccepted++;
+    } else {
+        stats_.codesRefused++;
+    }
+    return ok;
+}
+
 void Runner::hostPrint(const char* s, size_t len) {
     if (cfg_.print != nullptr) cfg_.print(cfg_.ctx, s, len);
 }
@@ -269,4 +311,33 @@ extern "C" void upy_host_fatal(const char* what) {
     if (Runner* r = Runner::active()) r->hostFatal(what);
     for (;;) {
     }
+}
+
+extern "C" int upy_host_code_next(uint32_t timeout_ms, bool forever, upy_code_t* out) {
+    Runner* r = Runner::active();
+    if (r == nullptr) return -1;
+    upy::Code c;
+    int got = r->hostCodeNext(timeout_ms, forever, c);
+    if (got == 1) {
+        out->token = c.token;
+        out->seq = c.seq;
+        out->trigger = c.trigger;
+        out->t_ms = c.tMs;
+        out->utc_ms = c.utcMs;
+        out->format = c.format != nullptr ? c.format : "";
+        out->text = c.text != nullptr ? c.text : "";
+        out->len = c.text != nullptr ? c.len : 0;
+        out->truncated = c.truncated;
+    }
+    return got;
+}
+
+extern "C" bool upy_host_code_accept(uint32_t token, const char* label, size_t label_len) {
+    Runner* r = Runner::active();
+    if (r == nullptr) return false;
+    char buf[UPY_CODE_LABEL_MAX + 1];
+    if (label_len > UPY_CODE_LABEL_MAX) label_len = UPY_CODE_LABEL_MAX;
+    memcpy(buf, label, label_len);
+    buf[label_len] = 0;
+    return r->hostCodeAccept(token, buf);
 }

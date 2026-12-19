@@ -69,7 +69,12 @@ const char* nodeUsage() {
            "  --status-s <s>       a status message every s seconds (60; 0 none)\n"
            "  --outbox <n>         events kept while the broker can't be reached (256)\n"
            "  --no-mqtt            decode only (with --print)\n"
-           "  --print              each event's JSON on stdout too\n";
+           "  --print              each event's JSON on stdout too\n"
+           "a program choosing the reads (MicroPython, iMicroPython's barcode and re modules):\n"
+           "  --script <file.mpy>  compiled with mpy-cross 1.24.1; only the reads it accepts go on\n"
+           "  --script-heap <KB>   its heap (1024)\n"
+           "  --regex-steps <n>    the most steps one regex match may take (100000)\n"
+           "  --script-queue <n>   reads waiting for it; more are dropped (16)\n";
 }
 
 bool parseNodeOptions(int argc, char** argv, NodeOptions& o, std::string& error) {
@@ -181,6 +186,18 @@ bool parseNodeOptions(int argc, char** argv, NodeOptions& o, std::string& error)
         } else if (a == "--outbox") {
             if (!need()) return false;
             if (!toU32(v, 1, 100000, o.outbox)) return bad();
+        } else if (a == "--script") {
+            if (!need()) return false;
+            o.script = v;
+        } else if (a == "--script-heap") {
+            if (!need()) return false;
+            if (!toU32(v, 64, 65536, o.scriptHeapKb)) return bad();
+        } else if (a == "--regex-steps") {
+            if (!need()) return false;
+            if (!toU32(v, 1000, 100000000, o.regexSteps)) return bad();
+        } else if (a == "--script-queue") {
+            if (!need()) return false;
+            if (!toU32(v, 1, 1024, o.scriptQueue)) return bad();
         } else if (a == "--no-mqtt") {
             o.mqtt = false;
         } else if (a == "--print") {

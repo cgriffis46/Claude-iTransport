@@ -81,10 +81,15 @@ How the text is encoded:
 
 A no-read is `"event":"noread"`, without format or text.
 
+A read a script accepted with a label (below) carries `"label":"gtin"`.
+
 `dt/<thing>/status` (QoS 0) is sent every `--status-s` seconds. It carries
 `state` ("online"), uptime, mode, camera ("ok", "stale", "errors" or
 "failed"), frames, frames dropped by the slot, reads, no-reads, triggers,
 overlapping triggers, the longest decode, the outbox, and messages lost.
+With `--script` it also carries `script` ("running", "ended" or "failed"),
+`script_accepted` and `script_dropped` (reads the queue had no room for, or
+that came while no program ran).
 
 "offline" comes in two ways:
 - As the MQTT will (QoS 1), when the node vanishes.
@@ -94,6 +99,48 @@ overlapping triggers, the longest decode, the outbox, and messages lost.
 
 While the broker can't be reached, events wait in the outbox (`--outbox`,
 256). When it is full, the newest event is dropped and counted as `lost`.
+
+## Choosing codes with a script (`--script`)
+
+A customer's MicroPython program decides which reads go on: each read goes
+to it (`barcode.next()`), and only what it accepts (`barcode.accept(code,
+label)`) is sent, numbered again from 1 with no gaps. Regular expressions
+are MicroPython's `re` with `{m,n}` added (iMicroPython's README has what it
+does and doesn't take, and the `barcode` module):
+
+```python
+import barcode, re
+
+gtin = re.compile(r"^\d{12,14}$")            # UPC-A, EAN-13, ITF-14
+lot = re.compile(r"^(?:BOX|PALLET)-\d{1,4}")
+
+while True:
+    code = barcode.next()
+    if gtin.match(code.text):
+        barcode.accept(code, "gtin")
+    elif lot.match(code.text):
+        barcode.accept(code, "lot")
+```
+
+```bash
+pip install mpy-cross==1.24.1.post3
+mpy-cross gtin_lot.py
+./barcode_node ... --script gtin_lot.mpy [--script-heap 1024] [--regex-steps 100000] [--script-queue 16]
+```
+
+- The program runs in its own thread with a 1 MB heap (`--script-heap`, KB)
+  and a step budget a match (`--regex-steps`): a pattern that backtracks
+  without end raises `RuntimeError` in the script instead of hanging it.
+- Reads wait for it in a queue (`--script-queue`, 16). When it's full the
+  newest read is dropped and counted (`script_dropped`).
+- A program that fails or returns is logged with its traceback, and from
+  then on **reads are dropped, never sent unfiltered**, until the node
+  restarts. The status says "failed" or "ended".
+- No-reads (triggered mode) go on as before, without the script. In
+  triggered mode a trigger whose codes the script all passes over sends
+  nothing: no no-read either.
+- `print()` in the program goes to the node's log as `script: ...`.
+- Only `.mpy` files from mpy-cross 1.24.1 are taken.
 
 ## Running it on a Pi
 
@@ -222,8 +269,8 @@ false reads. Each decode took 1.3-1.6 ms.
 cmake -S iVision -B build -DSENSOR_FW_BUILD_TESTS=ON -DZXING_DIR=<zxing-cpp> -DMBEDTLS_DIR=<mbedtls> -DLIBCAMERA_VIRTUAL_DATA=<libcamera>/share/libcamera
 ```
 
-- `vision_core_test` (154 checks; new: the scaler, the bench, and PNM
-  images parsed from a buffer). Covered: the filter; both modes,
+- `vision_core_test` (158 checks; the scaler, the bench, PNM images parsed
+  from a buffer, labels and the script's status fields). Covered: the filter; both modes,
   including 20000 random steps of triggers and frames; the JSON, cut-off
   points, escapes and invalid UTF-8, checked against Python's json; the
   slot's threads; the outbox, with random refusals from another thread;
@@ -245,7 +292,7 @@ cmake -S iVision -B build -DSENSOR_FW_BUILD_TESTS=ON -DZXING_DIR=<zxing-cpp> -DM
     hands libcamera its own memfd.
 
   On a Pi neither is needed: libcamera uses the CMA heap.
-- `barcode_node_mqtt_test` (30). The program runs against a local
+- `barcode_node_mqtt_test` (35). The program runs against a local
   mosquitto that requires client certificates, with certificates made by
   openssl. It checks:
   - every code arrives once, with seq 1..n and one boot;
@@ -261,6 +308,15 @@ cmake -S iVision -B build -DSENSOR_FW_BUILD_TESTS=ON -DZXING_DIR=<zxing-cpp> -DM
 
   It passed with the node built with ASan/UBSan, and with the node built
   for aarch64 and run under qemu.
+- `vision_script_test` (47): `ScriptFilter` with programs from
+  `test/scripts` (built by `build.sh` into `scripts_mpy.h`): the filter
+  with no program, GTIN and lot labels, renumbering, a full queue, a
+  program that fails (nothing sent after it), and a backtracking pattern
+  stopped by the budget.
+- `barcode_node_script_test` (11): the program with `--script` on the test
+  images (only the accepted reads printed, labelled, numbered 1..n; the
+  program's `print()` in the log; a failing program; a `.py` refused).
+  `barcode_node_mqtt_test` sends one `--script` run through mosquitto too.
 - `decode_bench_host_324` and `decode_bench_host_324_fast`: the bench at
   324x324, with tryHarder on and with the fast settings. They fail on any
   wrong or false read.
@@ -278,6 +334,7 @@ cmake -S iVision -B build -DSENSOR_FW_BUILD_TESTS=ON -DZXING_DIR=<zxing-cpp> -DM
   the test tool).
 - The Coral decode bench: nothing has run on the board (see its README).
 - The camera-sizing figures and the AWS steps are general knowledge.
+- Scripts have run only on a PC; their speed on a Pi isn't measured.
 
 ## Next (phase 1 and after)
 

@@ -1,8 +1,12 @@
 #pragma once
+#include <cstddef>
 #include <cstdint>
 #include "VisionTypes.h"
 
 namespace vision {
+
+// The most a label holds (a script's name for what it matched).
+constexpr size_t kMaxLabel = 32;
 
 enum class EventType : uint8_t {
     Read,     // a barcode was read
@@ -23,6 +27,7 @@ struct BarcodeEvent {
     uint32_t  decodeUs = 0;   // how long the decoder took on that frame (Read)
     uint16_t  frames = 0;     // frames decoded since the trigger, this one included (triggered mode)
     BarcodeRead read;         // Read only
+    char      label[kMaxLabel + 1] = {};   // Read: set by a script that accepted it (ScriptFilter); "" none
 };
 
 // Where events go. Called on the node's thread; must not block for long

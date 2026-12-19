@@ -5,6 +5,8 @@
 #   vision_core      the node's logic and plumbing: types, BarcodeFilter,
 #                    BarcodeNode, FrameSlot, BarcodeJson, MqttBarcodeSink,
 #                    PnmImage, PnmFileCamera. Linux (std::thread, POSIX).
+#   vision_script    ScriptFilter: a customer's MicroPython program (iMicroPython)
+#                    choosing which codes go on, usually by a regular expression.
 #   vision_zxing     ZXingDecoder, with ZXING_DIR (ZXing-C++ 2.3 source).
 #   vision_libcamera LibcameraCamera (hw/linux), when pkg-config finds
 #                    libcamera (Raspberry Pi OS: libcamera-dev).
@@ -17,6 +19,7 @@
 #   MBEDTLS_DIR           mbedTLS 3.6 source (TLS to AWS IoT Core)
 #   INET_DIR              iNetTransport (default ../iNetTransport)
 #   ITRANSPORT_DIR        itransport (default ../iTransport/itransport): linux_rtos
+#   IMICROPYTHON_DIR      iMicroPython (default ../iMicroPython)
 #   VISION_LIBCAMERA      ON/OFF/AUTO (default AUTO: if pkg-config finds it)
 #   LIBCAMERA_VIRTUAL_DATA  libcamera's share/libcamera folder, for
 #                         libcamera_virtual_test (a libcamera built with the
@@ -59,6 +62,21 @@ target_include_directories(vision_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/inc)
 target_compile_features(vision_core PUBLIC cxx_std_14)
 target_compile_options(vision_core PRIVATE -Wall -Wextra)
 target_link_libraries(vision_core PUBLIC Threads::Threads)
+
+# --- vision_script: a customer's MicroPython program between the node and the cloud
+# iMicroPython (MicroPython's embed port, re with {m,n}, the barcode module),
+# built without its own tests.
+set(IMICROPYTHON_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../iMicroPython CACHE PATH "iMicroPython")
+if(NOT TARGET imicropython)
+    set(_vision_tests ${SENSOR_FW_BUILD_TESTS})
+    set(SENSOR_FW_BUILD_TESTS OFF)
+    add_subdirectory(${IMICROPYTHON_DIR} imicropython)
+    set(SENSOR_FW_BUILD_TESTS ${_vision_tests})
+endif()
+add_library(vision_script STATIC src/ScriptFilter.cpp)
+target_include_directories(vision_script PUBLIC ${IMICROPYTHON_DIR}/inc)
+target_compile_options(vision_script PRIVATE -Wall -Wextra)
+target_link_libraries(vision_script PUBLIC vision_core imicropython)
 
 # --- vision_zxing --------------------------------------------------------------
 set(ZXING_DIR "" CACHE PATH "ZXing-C++ v2.3.0 source tree")
@@ -140,7 +158,7 @@ if(TARGET vision_zxing AND NOT MBEDTLS_DIR STREQUAL "")
     add_executable(barcode_node apps/barcode_node/main.cpp apps/barcode_node/NodeOptions.cpp)
     target_include_directories(barcode_node PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/apps/barcode_node)
     target_compile_options(barcode_node PRIVATE -Wall -Wextra)
-    target_link_libraries(barcode_node PRIVATE vision_zxing vision_net)
+    target_link_libraries(barcode_node PRIVATE vision_zxing vision_net vision_script)
     if(TARGET vision_libcamera)
         target_link_libraries(barcode_node PRIVATE vision_libcamera)
         target_compile_definitions(barcode_node PRIVATE VISION_HAVE_LIBCAMERA=1)
@@ -154,6 +172,13 @@ if(SENSOR_FW_BUILD_TESTS)
     add_executable(vision_core_test test/vision_core_test.cpp)
     target_link_libraries(vision_core_test PRIVATE vision_core)
     add_test(NAME vision_core_test COMMAND vision_core_test)
+
+    add_executable(vision_script_test test/vision_script_test.cpp)
+    target_include_directories(vision_script_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/test)
+    target_compile_options(vision_script_test PRIVATE -Wall -Wextra)
+    target_link_libraries(vision_script_test PRIVATE vision_script)
+    add_test(NAME vision_script_test COMMAND vision_script_test)
+    set_tests_properties(vision_script_test PROPERTIES TIMEOUT 120)
 
     if(TARGET vision_zxing)
         # Codes drawn by other programs (test/images, see make_images.py)
@@ -203,5 +228,11 @@ if(SENSOR_FW_BUILD_TESTS)
             COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/test/barcode_node_mqtt_test.py
                     $<TARGET_FILE:barcode_node> ${CMAKE_CURRENT_SOURCE_DIR}/test/images)
         set_tests_properties(barcode_node_mqtt_test PROPERTIES TIMEOUT 300 RUN_SERIAL TRUE)
+        # --script: a customer's MicroPython program choosing the reads.
+        add_test(NAME barcode_node_script_test
+            COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/test/barcode_node_script_test.py
+                    $<TARGET_FILE:barcode_node> ${CMAKE_CURRENT_SOURCE_DIR}/test/images
+                    ${CMAKE_CURRENT_SOURCE_DIR}/test/scripts)
+        set_tests_properties(barcode_node_script_test PROPERTIES TIMEOUT 120)
     endif()
 endif()

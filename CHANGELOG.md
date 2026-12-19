@@ -11,6 +11,30 @@ pull request, newest first.
 
 #### Added
 
+- Barcodes chosen by a customer's MicroPython script:
+  - iMicroPython: MicroPython's `re` (re1.5) with `{m}`, `{m,}`, `{m,n}`,
+    `{,n}` spelt out by our own expander (`upy_re_expand.c`: counts up to
+    1000, 1024 characters spelt out; a capturing group takes only `{1}`),
+    a step budget a match (`Config::regexMaxSteps`, 100000; past it a
+    catchable `RuntimeError`), and 16-bit jumps in re1.5 (its 8-bit ones
+    refused `[0-9A-Za-z]{1,20}`). Both re1.5 changes are patches applied by
+    `tools/gen_embed.sh` (`patches/`).
+  - iMicroPython: the `barcode` module (`barcode.next([ms])`,
+    `barcode.accept(code[, label])`) over a host's `upy::iCodeSource`.
+  - iVision: `ScriptFilter` and `barcode_node --script x.mpy`
+    (`--script-heap`, `--regex-steps`, `--script-queue`): only the reads
+    the program accepts are sent, labelled (`"label"`), numbered from 1; a
+    program that fails stops reads, never lets them through unfiltered; the
+    status carries `script`, `script_accepted`, `script_dropped`.
+  - Checked: `re_check` compares 20000 random patterns a run with CPython's
+    `re` (seeds 1..10: no difference beyond the documented refusals and
+    budget stops); `upy_test` 122, `vision_script_test` 47,
+    `barcode_node_script_test` 11, `barcode_node_mqtt_test` 35,
+    `vision_core_test` 158; iMicroPython under ASan/UBSan; 3 deliberate
+    breaks caught. Cortex-M4F -Os: about 5.9 KB of code for `re`, the
+    expander, the budget and `barcode`, no warnings.
+  - Not run on a Pi, the Coral or the L475.
+
 - iVision decode bench ([#108](https://github.com/cgriffis46/Claude-iTransport/pull/108)):
   - `ImageScale` (area resampling into a frame) and `DecodeBench`: the test
     images at six scales, then grey and noise frames, with a line for each

@@ -38,6 +38,12 @@ pull request, newest first.
     32 KB demangler out of ITCM.
   - Not run on the board.
 
+#### Changed
+
+- CLAUDE.md ([#110](https://github.com/cgriffis46/Claude-iTransport/pull/110)): the iMicroPython open item no longer says STM32_Static_Lib_Src
+  needs `xShellProg.cpp`; that repository's iDisplay projects carry it since
+  their sync of ee8aab6 (cgriffis46/STM32_Static_Lib_Src#19).
+
 ### 2026-12-17
 
 #### Added

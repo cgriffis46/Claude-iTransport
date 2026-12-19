@@ -11,7 +11,7 @@ pull request, newest first.
 
 #### Added
 
-- Barcodes chosen by a customer's MicroPython script:
+- Barcodes chosen by a customer's MicroPython script ([#111](https://github.com/cgriffis46/Claude-iTransport/pull/111)):
   - iMicroPython: MicroPython's `re` (re1.5) with `{m}`, `{m,}`, `{m,n}`,
     `{,n}` spelt out by our own expander (`upy_re_expand.c`: counts up to
     1000, 1024 characters spelt out; a capturing group takes only `{1}`),

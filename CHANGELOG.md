@@ -11,6 +11,14 @@ pull request, newest first.
 
 #### Added
 
+- `iNetTransport/tools/modbus_poll.py` (pymodbus 3.x): reads a Modbus TCP
+  server's input registers once a second, reconnects after each failure and
+  prints the client's own port at each connect (to match a board's trace),
+  then a count of good reads, failures and connections. Reads only. Run here
+  against a raw-socket server that answered one request with HTTP (as the
+  board's crossing did): reported, reconnected, read again. Not yet run
+  against the board.
+
 - ISM43362: `Param::doubleClaimMs` (10 s). A `P?` that shows a peer (its
   address and client port) which another socket holds, or let go of within
   that time, resets the module instead of taking the connection a second

@@ -5,7 +5,9 @@
 // may be part of a safety function.
 //
 //   camera thread -> FrameSlot (one frame, newest wins) -> main loop:
-//     BarcodeNode (decoder, de-duplication, triggers) -> MqttBarcodeSink
+//     BarcodeNode (decoder, de-duplication, triggers) -> [ScriptFilter: a
+//     customer's MicroPython program, its own thread, with --script] ->
+//     MqttBarcodeSink
 //     (an outbox) -> pump thread -> xMqttClient (its own thread) ->
 //     MbedTlsClient -> SocketNetDevice (the OS's sockets) -> AWS IoT
 //
@@ -25,6 +27,8 @@
 #include <unistd.h>
 
 #include <atomic>
+#include <chrono>
+#include <condition_variable>
 #include <csignal>
 #include <cstdarg>
 #include <cstdio>
@@ -40,10 +44,12 @@
 #include "BarcodeJson.h"
 #include "BarcodeNode.h"
 #include "FrameSlot.h"
+#include "MpRunner.h"
 #include "MqttBarcodeSink.h"
 #include "NodeOptions.h"
 #include "PnmFileCamera.h"
 #include "PnmImage.h"
+#include "ScriptFilter.h"
 #include "ZXingDecoder.h"
 
 #include "LinuxRtos.h"
@@ -99,6 +105,18 @@ void logf(const char* fmt, ...) {
     std::vfprintf(stderr, fmt, ap);
     va_end(ap);
     std::fputc('\n', stderr);
+}
+
+bool readBytes(const std::string& path, std::string& out, std::string& err) {
+    std::ifstream f(path, std::ios::binary);
+    if (!f) {
+        err = path + ": " + std::strerror(errno);
+        return false;
+    }
+    std::ostringstream ss;
+    ss << f.rdbuf();
+    out = ss.str();
+    return true;
 }
 
 bool readFile(const std::string& path, std::string& out, std::string& err) {
@@ -239,6 +257,93 @@ bool imageSize(const std::string& path, uint16_t& w, uint16_t& h, std::string& e
     return true;
 }
 
+// --script: the program in a thread of its own on iMicroPython's Runner,
+// fed by the ScriptFilter. Its print() goes to the log a line at a time.
+class ScriptHost {
+public:
+    ScriptHost(ScriptFilter& filter, const std::string& mpy, uint32_t heapKb, uint32_t regexSteps)
+        : filter_(filter), mpy_(mpy), heapBytes_(size_t(heapKb) * 1024u),
+          heap_(new uint64_t[heapBytes_ / sizeof(uint64_t)]) {
+        cfg_.ctx = this;
+        cfg_.codes = &filter_;
+        cfg_.regexMaxSteps = regexSteps;
+        cfg_.nowMs = [](void*) -> uint32_t { return monoMs(); };
+        cfg_.sleepMs = [](void* ctx, uint32_t ms) {
+            ScriptHost* h = static_cast<ScriptHost*>(ctx);
+            std::unique_lock<std::mutex> lk(h->m_);
+            h->cv_.wait_for(lk, std::chrono::milliseconds(ms), [h] { return h->woken_; });
+            h->woken_ = false;
+        };
+        cfg_.wake = [](void* ctx) {
+            ScriptHost* h = static_cast<ScriptHost*>(ctx);
+            std::lock_guard<std::mutex> lk(h->m_);
+            h->woken_ = true;
+            h->cv_.notify_all();
+        };
+        cfg_.print = [](void* ctx, const char* s, size_t n) { static_cast<ScriptHost*>(ctx)->print(s, n); };
+        cfg_.fatal = [](void*, const char* what) {
+            logf("script: %s", what);
+            std::abort();
+        };
+        runner_.reset(new upy::Runner(cfg_));
+    }
+
+    ~ScriptHost() { stop(); }
+
+    void start() {
+        filter_.setOpen(true);   // before it runs: nothing read meanwhile is lost
+        state_ = "running";
+        t_ = std::thread([this] {
+            // An 8 MB thread stack (glibc's default); MicroPython may use 1 MB of it.
+            const upy::Result r = runner_->run(reinterpret_cast<const uint8_t*>(mpy_.data()), mpy_.size(),
+                                               heap_.get(), heapBytes_, __builtin_frame_address(0), 1024 * 1024);
+            filter_.setOpen(false);
+            flush();
+            state_ = r == upy::Result::Done || r == upy::Result::Stopped ? "ended" : "failed";
+            if (r != upy::Result::Stopped)
+                logf("script %s: %s; reads are dropped until the node restarts", upy::resultName(r),
+                     r == upy::Result::Done ? "it returned" : runner_->lastError());
+        });
+    }
+
+    void stop() {
+        if (!t_.joinable()) return;
+        runner_->requestStop();
+        filter_.wake();
+        t_.join();
+    }
+
+    const char* state() const { return state_.load(); }
+
+private:
+    void print(const char* s, size_t n) {
+        for (size_t i = 0; i < n; ++i) {
+            if (s[i] == '\n') {
+                flush();
+            } else if (s[i] != '\r' && line_.size() < 1024) {
+                line_ += s[i];
+            }
+        }
+    }
+    void flush() {
+        if (!line_.empty()) logf("script: %s", line_.c_str());
+        line_.clear();
+    }
+
+    ScriptFilter&               filter_;
+    std::string                 mpy_;
+    size_t                      heapBytes_;
+    std::unique_ptr<uint64_t[]> heap_;
+    upy::Config                 cfg_;
+    std::unique_ptr<upy::Runner> runner_;
+    std::thread                 t_;
+    std::atomic<const char*>    state_{"not started"};
+    std::string                 line_;   // the program's thread only
+    std::mutex                  m_;
+    std::condition_variable     cv_;
+    bool                        woken_ = false;
+};
+
 const char* modeName(BarcodeNode::Mode m) { return m == BarcodeNode::Mode::Triggered ? "triggered" : "continuous"; }
 
 }  // namespace
@@ -282,6 +387,21 @@ int main(int argc, char** argv) {
         return 1;
     }
     FrameSlot slot(slotW, slotH);
+
+    // ---- the customer's program, read before anything connects ----
+    std::string scriptMpy;
+    if (!opt.script.empty()) {
+        if (!readBytes(opt.script, scriptMpy, err)) {
+            std::fprintf(stderr, "barcode_node: %s\n", err.c_str());
+            return 1;
+        }
+        // mpy-cross 1.24.1 writes 'M', version 6.
+        if (scriptMpy.size() < 4 || scriptMpy[0] != 'M' || scriptMpy[1] != 6) {
+            std::fprintf(stderr, "barcode_node: %s isn't a .mpy for MicroPython 1.24 (compile it with "
+                                 "mpy-cross 1.24.1)\n", opt.script.c_str());
+            return 1;
+        }
+    }
 
     // ---- MQTT and TLS ----
     std::string caPem, certPem, keyPem;
@@ -393,7 +513,17 @@ int main(int argc, char** argv) {
     sc.outboxEvents = opt.outbox;
     MqttBarcodeSink sink(*pub, sc);
     PrintingSink printer(sink, id);
-    iBarcodeSink& first = opt.print ? static_cast<iBarcodeSink&>(printer) : static_cast<iBarcodeSink&>(sink);
+    iBarcodeSink& out = opt.print ? static_cast<iBarcodeSink&>(printer) : static_cast<iBarcodeSink&>(sink);
+    ScriptFilter::Config fc;
+    fc.queueEvents = opt.scriptQueue;
+    ScriptFilter filter(out, fc);
+    std::unique_ptr<ScriptHost> script;
+    if (!scriptMpy.empty()) {
+        script.reset(new ScriptHost(filter, scriptMpy, opt.scriptHeapKb, opt.regexSteps));
+        script->start();
+        logf("script %s: only the reads it accepts go on", opt.script.c_str());
+    }
+    iBarcodeSink& first = script ? static_cast<iBarcodeSink&>(filter) : out;
 
     BarcodeNode::Config nc;
     nc.mode = opt.mode;
@@ -475,6 +605,12 @@ int main(int argc, char** argv) {
         const MqttBarcodeSink::Stats ss = sink.stats();
         s.outbox = ss.outbox;
         s.lost = ss.lost;
+        if (script) {
+            const ScriptFilter::Stats fs = filter.stats();
+            s.script = script->state();
+            s.scriptAccepted = fs.accepted;
+            s.scriptDropped = fs.dropped + fs.closed;
+        }
         return s;
     };
 
@@ -520,6 +656,12 @@ int main(int argc, char** argv) {
                 continue;
             }
             node.main(monoMs() + opt.goneMs + opt.windowMs);   // close a triggered window
+            // The program gets through what it was given (a few seconds at most).
+            if (script) {
+                const uint32_t until = monoMs() + 5000;
+                while (filter.isOpen() && !filter.idle() && static_cast<int32_t>(monoMs() - until) < 0)
+                    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            }
             break;
         }
     }
@@ -527,6 +669,11 @@ int main(int argc, char** argv) {
     // ---- stopping ----
     if (camera) camera->stop();
     slot.close();
+    if (script) {
+        script->stop();   // before the sink: the program's thread sends to it
+        const ScriptFilter::Stats fs = filter.stats();
+        logf("script: %u reads in, %u accepted, %u dropped", fs.reads, fs.accepted, fs.dropped + fs.closed);
+    }
     if (mqtt) {
         // Everything queued goes out first (a few seconds at most), then the
         // last status at QoS 1, waited for: the broker has the events before it.

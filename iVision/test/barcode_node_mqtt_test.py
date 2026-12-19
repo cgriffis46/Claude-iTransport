@@ -19,7 +19,9 @@ Checks:
   - the node refuses a broker whose certificate isn't from the CA it was
     given, one whose certificate has expired (the Pi's build checks dates),
     and one whose certificate is for another name; nothing is published;
-  - the broker refuses a node whose certificate isn't from its CA.
+  - the broker refuses a node whose certificate isn't from its CA;
+  - with --script (test/scripts/gtin_lot.mpy) only the reads the program
+    accepts reach the broker, labelled, seq without gaps.
 AWS IoT Core itself is not involved: its endpoint, policies and Amazon's
 CA are not tried here.
 """
@@ -237,6 +239,29 @@ def main():
               "the last status comes after the last read")
         check("done: %d reads" % len(expected) in r.stderr and "%d events published, 0 waiting, 0 lost" %
               len(expected) in r.stderr, "its summary: every read published, none waiting or lost")
+
+        print("a script chooses the reads (--script)")
+        scripts = os.path.join(os.path.dirname(os.path.abspath(__file__)), "scripts")
+        before = len(sub.messages())
+        r = subprocess.run(node_cmd(node, images, port, pki, "line1-bc",
+                                    extra=("--image-fps", "5", "--script", os.path.join(scripts, "gtin_lot.mpy"))),
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60, text=True)
+        check(r.returncode == 0, "the node ends by itself (status %d)" % r.returncode)
+        time.sleep(0.5)
+        msgs = sub.messages()[before:]
+        reads = [m for t, m in msgs if t == "dt/line1-bc/barcode"]
+        gtin_lot = sorted((f, t) for f, t in expected
+                          if (t.isdigit() and 12 <= len(t) <= 14) or t.startswith("BOX-"))
+        check(sorted((m.get("format"), m.get("text")) for m in reads) == gtin_lot,
+              "only the reads the script accepted reach the broker (%d)" % len(reads))
+        check(all(m.get("label") in ("gtin", "lot") for m in reads), "with the script's labels")
+        check(sorted(m["seq"] for m in reads) == list(range(1, len(reads) + 1)), "seq 1..n, no gaps")
+        # The offline status is the bare will; the online ones carry the counts
+        # as of when each was made (a second apart), so the last may lag.
+        st = [m for t, m in msgs if t == "dt/line1-bc/status" and m.get("state") != "offline"]
+        check(st and all(m.get("script") in ("running", "ended") for m in st) and
+              0 <= st[-1].get("script_accepted", -1) <= len(reads),
+              "the status carries the script's state and counts")
 
         print("the will: killed without a goodbye")
         before = len(sub.messages())

@@ -408,6 +408,8 @@ static void testJson() {
     longId.boot = 0xFFFFFFFFu;
     tr.seq = tr.trigger = tr.frameSeq = tr.decodeUs = 0xFFFFFFFFu;
     tr.frames = 0xFFFF;
+    std::memset(tr.label, 0x01, kMaxLabel);   // escaped \u0001 each: the longest label
+    tr.label[kMaxLabel] = '\0';
     n = encodeEventJson(tr, longId, out, sizeof out);
     std::printf("  the largest event: %zu bytes of %zu\n", n, kMaxEventJson);
     check(n > 0, "the largest event fits kMaxEventJson");
@@ -421,6 +423,32 @@ static void testJson() {
     check(!isUtf8("\xf4\x90\x80\x80", 4) && !isUtf8("\xf5\x80\x80\x80", 4), "past U+10FFFF refused");
     check(!isUtf8("\xe2\x82", 2) && !isUtf8("\x80", 1), "cut short or a lone continuation refused");
 
+    // A script's label.
+    BarcodeEvent lab;
+    lab.seq = 4;
+    lab.read.format = BarcodeFormat::EAN13;
+    lab.read.setText("4006381333931", 13);
+    std::strcpy(lab.label, "carton \"A\"");
+    n = encodeEventJson(lab, id, out, sizeof out);
+    check(std::strstr(out, "\"label\":\"carton \\\"A\\\"\"") != nullptr, "a label, escaped");
+    g_json.push_back(out);
+    lab.label[0] = '\0';
+    n = encodeEventJson(lab, id, out, sizeof out);
+    check(std::strstr(out, "label") == nullptr, "no label: no field");
+
+    NodeStatus sw;
+    sw.utcMs = 4102444799999ull;
+    sw.uptimeS = sw.frames = sw.dropped = sw.reads = sw.noReads = sw.triggers = sw.overlaps = 0xFFFFFFFFu;
+    sw.decodeUsMax = sw.outbox = sw.lost = sw.scriptAccepted = sw.scriptDropped = 0xFFFFFFFFu;
+    sw.mode = "continuous";
+    sw.camera = "errors";
+    sw.script = "failed";
+    n = encodeStatusJson(sw, longId, out, sizeof out);
+    std::printf("  the largest status: %zu bytes of %zu\n", n, kMaxStatusJson);
+    check(n > 0 && std::strstr(out, "\"script\":\"failed\",\"script_accepted\":4294967295,\"script_dropped\":4294967295"),
+          "the largest status fits, with the script's fields");
+    g_json.push_back(out);
+
     NodeStatus s;
     s.utcMs = 1797508496789ull;
     s.uptimeS = 3600;
@@ -429,6 +457,7 @@ static void testJson() {
     s.reads = 900;
     n = encodeStatusJson(s, id, out, sizeof out);
     check(n > 0 && std::strstr(out, "\"state\":\"online\"") && std::strstr(out, "\"dropped\":12"), "status");
+    check(std::strstr(out, "script") == nullptr, "no script: no script fields");
     g_json.push_back(out);
     NodeStatus off;
     off.state = "offline";
@@ -454,7 +483,10 @@ static void testJson() {
                         "assert d[2][\"text\"]==\"a\\\"b\\\\c\\x01\\x1f\\x7f\\n\\t/Gr\\u00f6\\u00dfe \\u20ac \\U0001f4e6\", repr(d[2][\"text\"])\n"
                         "assert bytes.fromhex(d[3][\"hex\"])==b\"OK\\xff\\xc0\\x80Z\"\n"
                         "assert d[4][\"text\"]==\"\\ufffd\"*512 and len(d[4][\"node\"])==64\n"
-                        "assert d[5][\"uptime_s\"]==3600 and d[6][\"state\"]==\"offline\"\n"
+                        "assert d[4][\"label\"]==\"\\x01\"*32\n"
+                        "assert d[5][\"label\"]==\"carton \\\"A\\\"\"\n"
+                        "assert d[6][\"script\"]==\"failed\" and d[6][\"script_dropped\"]==4294967295\n"
+                        "assert d[7][\"uptime_s\"]==3600 and d[8][\"state\"]==\"offline\"\n"
                         "' ") +
             path;
         check(std::system(cmd.c_str()) == 0, "Python's json reads them all, with the same text");

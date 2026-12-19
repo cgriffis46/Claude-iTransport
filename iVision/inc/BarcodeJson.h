@@ -17,6 +17,8 @@ namespace vision {
 // knows the time. The text is escaped for JSON and checked as UTF-8: bytes
 // that aren't (a binary QR code) become U+FFFD in "text", and the raw bytes
 // also go in "hex". "truncated":true when the code held more than kMaxText.
+// "label" when a script accepted the read with one (ScriptFilter), escaped
+// as the text is.
 // No allocation, no printf.
 
 // Who sends: the node's name (the AWS thing name) and this start's
@@ -42,12 +44,17 @@ struct NodeStatus {
     uint32_t    decodeUsMax = 0;
     uint32_t    outbox = 0;         // messages waiting to be sent
     uint32_t    lost = 0;           // messages thrown away because the outbox was full
+    // With a script (ScriptFilter): "running", "ended", "failed"; nullptr:
+    // no script, and none of these fields is sent.
+    const char* script = nullptr;
+    uint32_t    scriptAccepted = 0; // reads the script sent on
+    uint32_t    scriptDropped = 0;  // reads lost before the script saw them (queue full, no script running)
 };
 
 // Enough for any event: kMaxText bytes escaped (6 each at worst), their
-// hex (2 each) and the other fields.
-constexpr size_t kMaxEventJson = 4608;
-constexpr size_t kMaxStatusJson = 512;
+// hex (2 each), a label escaped and the other fields.
+constexpr size_t kMaxEventJson = 4864;
+constexpr size_t kMaxStatusJson = 640;
 
 // The JSON in out, NUL-ended; returns its length, or 0 if cap is too small.
 size_t encodeEventJson(const BarcodeEvent& e, const NodeIdentity& id, char* out, size_t cap);

@@ -1,5 +1,6 @@
-// upy_test: MicroPython's embed port with our configuration, the plc module
-// and upy::Runner, running programs precompiled by mpy-cross 1.24.1
+// upy_test: MicroPython's embed port with our configuration, the plc and
+// barcode modules, re with our {m,n} rewrite and step budget, and
+// upy::Runner, running programs precompiled by mpy-cross 1.24.1
 // (test/programs/*.py -> test/programs_mpy.h, tools/mpy_to_header.py).
 //
 //   cmake -S iMicroPython -B build -DSENSOR_FW_BUILD_TESTS=ON
@@ -359,6 +360,184 @@ void testMisc() {
     CHECK(runHere(r3, mpy_hello, sizeof mpy_hello) == upy::Result::Done);
 }
 
+// Codes for the barcode module, as a vision node's filter would hand them.
+struct TestCodes : upy::iCodeSource {
+    struct In {
+        std::string format, text;
+        uint32_t seq, trigger, tMs;
+        uint64_t utcMs;
+        bool truncated;
+    };
+    std::vector<In> queue;
+    size_t at = 0;
+    std::vector<std::pair<uint32_t, std::string>> accepted;
+    std::vector<uint32_t> waits;
+    In held;
+    uint32_t nextToken = 100;
+    std::atomic<uint32_t>* clock = nullptr;   // the fake clock, moved by a wait that finds nothing
+
+    bool next(upy::Code& out, uint32_t waitMs) override {
+        waits.push_back(waitMs);
+        if (at >= queue.size()) {
+            if (clock != nullptr) *clock += waitMs;
+            return false;
+        }
+        held = queue[at++];
+        out.token = nextToken++;
+        out.seq = held.seq;
+        out.trigger = held.trigger;
+        out.tMs = held.tMs;
+        out.utcMs = held.utcMs;
+        out.format = held.format.c_str();
+        out.text = held.text.data();
+        out.len = held.text.size();
+        out.truncated = held.truncated;
+        return true;
+    }
+    bool accept(uint32_t token, const char* label) override {
+        for (auto& a : accepted) if (a.first == token) return false;   // once
+        accepted.emplace_back(token, label);
+        return true;
+    }
+};
+
+void testRegex() {
+    World w;
+    upy::Runner r(w.config());
+    CHECK(runHere(r, mpy_regex, sizeof mpy_regex) == upy::Result::Done);
+    const char* expect =
+        "ean True True\n"
+        "groups ('12', 'ABC', '7') (3, 6) 6 7\n"
+        "range [True, True, False, False, False]\n"
+        "open True False\n"
+        "lazy a aaa\n"
+        "inside 123\n"
+        "literal True\n"
+        "search 1234\n"
+        "sub ##7\n"
+        "split ['a', 'b', 'c']\n"
+        "gs1 True\n"
+        "refused {3} error in regex: nothing to repeat\n"
+        "refused a{2}* error in regex: multiple repeat\n"
+        "refused a** error in regex: multiple repeat\n"
+        "refused (a){1,2} error in regex: a capturing group can't take {m,n}: use (?:...)\n"
+        "refused (a){3} error in regex: a capturing group can't take {m,n}: use (?:...)\n"
+        "refused a{3,1} error in regex: min repeat greater than max repeat\n"
+        "refused a{1001} error in regex: repeat count too big\n"
+        "refused (?=a) error in regex: only (?:...) groups are supported\n"
+        "refused (a error in regex: unbalanced parenthesis\n"
+        "refused a) error in regex: unbalanced parenthesis\n"
+        "refused [ab error in regex: unterminated character set\n"
+        "refused a\\ error in regex: trailing backslash\n";
+    CHECK(w.output() == expect);
+    if (w.output() != expect) std::printf("output:\n%s\n", w.output().c_str());
+}
+
+void testRegexBudget() {
+    World w;
+    upy::Config c = w.config();
+    c.regexMaxSteps = 20000;
+    upy::Runner r(c);
+    auto t0 = std::chrono::steady_clock::now();
+    CHECK(runHere(r, mpy_budget, sizeof mpy_budget) == upy::Result::Done);
+    auto took = std::chrono::steady_clock::now() - t0;
+    const char* expect = "budget regex step budget exceeded\nstill True\nempty loop RuntimeError\n";
+    CHECK(w.output() == expect);
+    if (w.output() != expect) std::printf("output:\n%s\n", w.output().c_str());
+    CHECK(took < std::chrono::seconds(2));
+
+    // A bigger budget: the same backtracking runs longer before it stops
+    // (the default, 100000, is used when the config gives 0).
+    World w2;
+    upy::Runner r2(w2.config());
+    CHECK(runHere(r2, mpy_budget, sizeof mpy_budget) == upy::Result::Done);
+    CHECK(has(w2.output(), "budget regex step budget exceeded"));
+}
+
+void testCodes() {
+    World w;
+    TestCodes codes;
+    codes.clock = &w.fakeMs;
+    codes.queue.push_back({"EAN-13", "4006381333931", 1, 0, 2000, 1766000000000ull, false});
+    codes.queue.push_back({"Code128", "LOT-42", 2, 0, 2100, 0, false});
+    codes.queue.push_back({"EAN-13", "4006381333948", 3, 7, 2200, 1766000000200ull, true});
+    upy::Config c = w.config();
+    c.codes = &codes;
+    c.sliceMs = 100;
+    upy::Runner r(c);
+    CHECK(runHere(r, mpy_codes, sizeof mpy_codes) == upy::Result::Done);
+    const char* expect =
+        "code EAN-13 4006381333931 1 0 2000 1766000000000 False\n"
+        "Code(format='EAN-13', text='4006381333931')\n"
+        "accept True\n"
+        "code Code128 LOT-42 2 0 2100 0 False\n"
+        "code EAN-13 4006381333948 3 7 2200 1766000000200 True\n"
+        "accept True\n"
+        "again False\n"
+        "poll None\n"
+        "read only\n"
+        "typeerror accept() takes a Code from barcode.next()\n"
+        "valueerror label longer than 32\n";
+    CHECK(w.output() == expect);
+    if (w.output() != expect) std::printf("output:\n%s\n", w.output().c_str());
+    CHECK(codes.accepted.size() == 2);
+    CHECK(codes.accepted.size() == 2 && codes.accepted[0] == std::make_pair(100u, std::string("ean")));
+    CHECK(codes.accepted.size() == 2 && codes.accepted[1] == std::make_pair(102u, std::string("ean")));
+    CHECK(r.stats().codesIn == 3 && r.stats().codesAccepted == 2 && r.stats().codesRefused == 1);
+    // next(500) with nothing waiting: slices of sliceMs, then one last look;
+    // next(0): only the look. The fake clock moves only in sleepMs, so the
+    // waits here are what the Runner asked for.
+    std::vector<uint32_t> tail;
+    if (codes.waits.size() > 3) tail.assign(codes.waits.begin() + 3, codes.waits.end());
+    if (tail.empty() || tail[0] != 100) for (uint32_t x : codes.waits) std::printf("wait %u\n", x);
+    CHECK(!tail.empty() && tail[0] == 100);
+    CHECK(!tail.empty() && tail.back() == 0);
+
+    World w2;
+    upy::Runner r2(w2.config());
+    CHECK(runHere(r2, mpy_nocodes, sizeof mpy_nocodes) == upy::Result::Done);
+    CHECK(w2.output() == "runtimeerror no barcodes in this program's host\n");
+}
+
+void testCodesTimeout() {
+    World w;
+    TestCodes codes;
+    codes.clock = &w.fakeMs;
+    upy::Config c = w.config();
+    c.codes = &codes;
+    c.sliceMs = 20;
+    upy::Runner r(c);
+    CHECK(runHere(r, mpy_nocodes, sizeof mpy_nocodes) == upy::Result::Done);
+    CHECK(w.output().empty());   // nocodes.py prints only on RuntimeError
+    // next(10): one wait of 10 ms, then the last look.
+    CHECK(codes.waits.size() == 2 && codes.waits[0] == 10 && codes.waits[1] == 0);
+
+    // Waiting for ever ends with a stop, quickly.
+    World w2;
+    w2.realTime = true;
+    struct Slow : upy::iCodeSource {
+        std::atomic<int> calls{0};
+        bool next(upy::Code&, uint32_t waitMs) override {
+            calls++;
+            std::this_thread::sleep_for(std::chrono::milliseconds(waitMs));
+            return false;
+        }
+        bool accept(uint32_t, const char*) override { return false; }
+    } slow;
+    upy::Config c2 = w2.config();
+    c2.codes = &slow;
+    upy::Runner r2(c2);
+    Background bg(r2, mpy_waiter, sizeof mpy_waiter);
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    CHECK(!bg.done && slow.calls > 2);
+    auto t0 = std::chrono::steady_clock::now();
+    r2.requestStop();
+    CHECK(bg.waitDone(2000));
+    CHECK(bg.result == upy::Result::Stopped);
+    CHECK(std::chrono::steady_clock::now() - t0 < std::chrono::milliseconds(300));
+    CHECK(!has(w2.output(), "never"));
+}
+
 } // namespace
 
 int main() {
@@ -368,6 +547,10 @@ int main() {
     testStops();
     testFailures();
     testMisc();
+    testRegex();
+    testRegexBudget();
+    testCodes();
+    testCodesTimeout();
     std::printf("upy_test: %d checks, %d failed\n", g_checks, g_failed);
     return g_failed == 0 ? 0 : 1;
 }

@@ -42,6 +42,12 @@ struct NodeOptions {
     uint32_t    outbox = 256;       // events kept while the broker can't be reached
 
     bool print = false;             // each event's JSON on stdout too
+
+    // A customer's program choosing which reads go on (ScriptFilter).
+    std::string script;             // a .mpy (mpy-cross 1.24.1); "" none: every read goes on
+    uint32_t    scriptHeapKb = 1024;
+    uint32_t    regexSteps = 100000;   // the most one regex match may take
+    uint32_t    scriptQueue = 16;      // reads waiting for the program
 };
 
 // Fills `out` from argv. false: `error` says why (or "help" for --help).

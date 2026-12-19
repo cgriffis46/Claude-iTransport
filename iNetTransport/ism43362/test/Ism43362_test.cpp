@@ -1184,6 +1184,94 @@ static void testCleanupFailsOtherServers() {
 	check(r.clean(), "no misuse, no spinning");
 }
 
+// The board (2026-12-19, servers on 80 and 502): one browser connection shown
+// by P? on both sockets. The second P? to show it resets the module, so the
+// connection isn't served and let go twice (after which the board's module
+// took no connection for minutes).
+static void testDoubleClaim() {
+	std::printf("a peer on two sockets resets the module\n");
+	Param p;
+	p.peerBackstopMs = 500;
+	Rig r(p);
+	check(r.up(), "LinkUp");
+	check(r.chip->listen(0, 80), "listen() 80");
+	check(r.chip->listen(1, 502), "listen() 502");
+	check(r.runUntil(1000, [&] { return r.host.has(0, SocketEvent::Listening) && r.host.has(1, SocketEvent::Listening); }), "both listening");
+	// Without the module's mixing, nothing happens.
+	check(r.sim.remoteConnect(80, IpAddress(192, 168, 1, 216), 59000) == 0 &&
+	      r.runUntil(2000, [&] { return r.host.has(0, SocketEvent::Connected); }), "80 takes a client");
+	r.run(1500);
+	check(!r.host.has(1, SocketEvent::Connected) && r.chip->stats().doubleClaims == 0, "502 sees nothing of it");
+	r.chip->close(0);
+	check(r.runUntil(1000, [&] { return r.host.has(0, SocketEvent::Closed); }), "closed");
+	r.chip->listen(0, 80);
+	check(r.runUntil(1000, [&] { return r.host.count(0, SocketEvent::Listening) == 2; }), "80 listening again");
+	// Another client from the same address, a new port: not the same peer.
+	check(r.sim.remoteConnect(502, IpAddress(192, 168, 1, 216), 59001) == 1 &&
+	      r.runUntil(2000, [&] { return r.host.has(1, SocketEvent::Connected); }), "502 takes a client");
+	check(r.chip->stats().doubleClaims == 0, "a new client port is no double claim");
+	r.chip->close(1);
+	check(r.runUntil(1000, [&] { return r.host.has(1, SocketEvent::Closed); }), "502 closed");
+	r.chip->listen(1, 502);
+	check(r.runUntil(1000, [&] { return r.host.count(1, SocketEvent::Listening) == 2; }), "502 listening again");
+
+	// The module shows 80's new connection on 502's socket too.
+	r.sim.mirrorTo = 1;
+	const uint32_t restarts = r.chip->stats().restarts;
+	check(r.sim.remoteConnect(80, IpAddress(192, 168, 1, 216), 59332) == 0, "a browser connects to 80");
+	check(r.runUntil(3000, [&] { return r.chip->stats().doubleClaims == 1; }), "the second P? to show it: doubleClaims");
+	check(r.chip->stats().restarts == restarts + 1, "the module reset");
+	check(r.host.count(0, SocketEvent::Connected) + r.host.count(1, SocketEvent::Connected) == 3,
+	      "only one socket took it");
+	r.sim.mirrorTo = -1;
+	check(r.runUntil(30000, [&] { return r.host.countDev(DeviceEvent::LinkUp) == 2; }), "LinkUp again");
+
+	// Off: both take it (the old way).
+	Param q = p;
+	q.doubleClaimMs = 0;
+	Rig w(q);
+	check(w.up(), "LinkUp (guard off)");
+	w.chip->listen(0, 80);
+	w.chip->listen(1, 502);
+	check(w.runUntil(1000, [&] { return w.host.has(0, SocketEvent::Listening) && w.host.has(1, SocketEvent::Listening); }), "both listening");
+	w.sim.mirrorTo = 1;
+	check(w.sim.remoteConnect(80, IpAddress(192, 168, 1, 216), 59333) == 0, "a browser connects");
+	check(w.runUntil(3000, [&] { return w.host.has(0, SocketEvent::Connected) && w.host.has(1, SocketEvent::Connected); }),
+	      "guard off: both sockets take it");
+	check(w.chip->stats().doubleClaims == 0, "no double claim counted");
+
+	// Let go a moment ago counts too: 80 serves it and lets go (P5=10), then
+	// 502's P? shows it.
+	Rig x(p);
+	check(x.up(), "LinkUp (let go)");
+	x.chip->listen(0, 80);
+	x.chip->listen(1, 502);
+	check(x.runUntil(1000, [&] { return x.host.has(0, SocketEvent::Listening) && x.host.has(1, SocketEvent::Listening); }), "both listening");
+	check(x.sim.remoteConnect(80, IpAddress(192, 168, 1, 216), 59334) == 0 &&
+	      x.runUntil(2000, [&] { return x.host.has(0, SocketEvent::Connected); }), "80 takes a browser");
+	x.chip->close(0);
+	check(x.runUntil(1000, [&] { return x.host.has(0, SocketEvent::Closed); }), "80 lets it go");
+	const uint32_t xr = x.chip->stats().restarts;
+	check(x.sim.showPeer(1, IpAddress(192, 168, 1, 216), 59334), "502's socket shows it");
+	check(x.runUntil(3000, [&] { return x.chip->stats().doubleClaims == 1; }), "doubleClaims");
+	check(x.chip->stats().restarts == xr + 1 && !x.host.has(1, SocketEvent::Connected), "the module reset, 502 didn't take it");
+	// After doubleClaimMs it is just a client that came back on that port.
+	Rig y(p);
+	check(y.up(), "LinkUp (much later)");
+	y.chip->listen(0, 80);
+	y.chip->listen(1, 502);
+	check(y.runUntil(1000, [&] { return y.host.has(0, SocketEvent::Listening) && y.host.has(1, SocketEvent::Listening); }), "both listening");
+	check(y.sim.remoteConnect(80, IpAddress(192, 168, 1, 216), 59335) == 0 &&
+	      y.runUntil(2000, [&] { return y.host.has(0, SocketEvent::Connected); }), "80 takes a browser");
+	y.chip->close(0);
+	check(y.runUntil(1000, [&] { return y.host.has(0, SocketEvent::Closed); }), "80 lets it go");
+	y.run(p.doubleClaimMs + 500);
+	check(y.sim.showPeer(1, IpAddress(192, 168, 1, 216), 59335) &&
+	      y.runUntil(3000, [&] { return y.host.has(1, SocketEvent::Connected); }), "taken after doubleClaimMs");
+	check(y.chip->stats().doubleClaims == 0, "no double claim");
+	check(r.clean() && x.clean() && y.clean(), "no misuse, no spinning");
+}
+
 static void testBackpressure() {
 	std::printf("receive back-pressure\n");
 	Rig r;
@@ -2257,6 +2345,7 @@ int main() {
 	testStaleServersReset();
 	testReselectOnAlreadyConnected();
 	testCleanupFailsOtherServers();
+	testDoubleClaim();
 	testPeerAfterMessages();
 	testServerGoneUnseen();
 	testMessagesAheadOfLink();

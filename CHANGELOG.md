@@ -7,6 +7,22 @@ pull request, newest first.
 
 ## Unreleased
 
+### 2026-12-19
+
+#### Added
+
+- ISM43362: `Param::doubleClaimMs` (10 s). A `P?` that shows a peer (its
+  address and client port) which another socket holds, or let go of within
+  that time, resets the module instead of taking the connection a second
+  time (`stats().doubleClaims`). On the board (2026-12-19, the L475
+  bring-up with web on 80 and Modbus TCP on 502) one browser connection was
+  shown on both sockets, served and let go by each, and the module then
+  took no connection for minutes. Two TCP servers can't be told apart on
+  that module firmware, so the guard only limits the damage: run one.
+  `SimIsm43362::mirrorTo` and `showPeer()` model it (made up);
+  `Ism43362_test` 800 checks, 3 deliberate breaks caught. Not run on the
+  board yet.
+
 ### 2026-12-17
 
 #### Fixed

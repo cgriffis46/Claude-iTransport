@@ -213,6 +213,18 @@ struct Param {
 	// in-a-row count was likely cleared by the starts that worked. 0: off.
 	uint8_t  staleWindowCount = 6;
 	uint32_t staleWindowMs = 30000;
+	// A P? that shows a peer (address and client port) another socket holds,
+	// or let go of (P5=10, P6=0) less than this long ago, resets the module
+	// (stats().doubleClaims; faultTap step "answer (a peer on two sockets)").
+	// On the board (C3.5.2.7, 2026-12-19, servers on 80 and 502) a browser's
+	// connection was shown by P? on both sockets: the web server answered and
+	// let it go, the Modbus server read the browser's next request from it
+	// and let it go again, and the module took no connection after that until
+	// it came back by itself minutes later. It seems to give a new connection
+	// to whichever server's P? asks first, whatever its port: two TCP servers
+	// can't be told apart on that firmware, and this only limits the damage.
+	// 0: off (the connection is taken by both).
+	uint32_t doubleClaimMs = 10000;
 	// A0's own setup page (Inventek's manual DOC-UM-20035-4.3): once a network
 	// is picked there the module joins it as a station and A0 answers with
 	// its "[JOIN   ]" line (an SSID other than the access point's). The
@@ -249,6 +261,7 @@ struct Stats {
 	uint32_t peerOnAccept;// of them, after an "Accepted" message
 	uint32_t acceptsInMr; // "Accepted" messages read in MR's answers
 	uint32_t acceptsAhead;// "Accepted" messages found ahead of another command's answer
+	uint32_t doubleClaims;// module resets for a peer shown on two sockets (Param::doubleClaimMs)
 };
 
 enum class State : uint8_t {
@@ -314,6 +327,9 @@ private:
 		IpAddress ip;
 		uint16_t  port = 0;
 		uint16_t  localPort = 0;
+		uint16_t  peerPort = 0;          // a server's connection: the client's port, from P?
+		bool      peerHeld = false;      // ip/peerPort are a server's connection, held or let go at peerEnd
+		uint32_t  peerEnd = 0;           // ms: when it was let go (peerHeld and not Established)
 		uint8_t   step = 0;              // in the request's command list
 		uint32_t  nextRx = 0;            // ms: R0 due
 		uint32_t  nextPeer = 0;          // ms: P? due
@@ -341,6 +357,7 @@ private:
 	void finish(Res r, uint32_t nowMs);
 	void cleanedUp(uint8_t s);
 	void clearLeftovers();
+	bool claimedElsewhere(uint8_t s, const IpAddress& ip, uint16_t port, uint32_t nowMs) const;
 	// step: what faultTap reports (nullptr: the command's phase).
 	uint32_t fault(uint32_t nowMs, bool timeout, const char* step = nullptr);
 	// A server start refused: "Already Connected" counted toward a reset
@@ -457,6 +474,7 @@ private:
 	// Sockets.
 	Sock     _s[kSockets];
 	int8_t   _sel = -1;                  // the socket P0 last selected; -1 unknown
+	uint32_t _nowMs = 0;                 // poll()'s nowMs (sockClosed() has none)
 	uint16_t _r1 = 0, _r2 = 0xFFFF, _s2 = 0xFFFF;   // last values sent, whatever the socket
 	uint8_t  _rr = 0;                    // round robin start
 	int8_t   _opSock = -1;               // the socket the command in flight is for
@@ -508,7 +526,7 @@ private:
 		_stJoins{0}, _stLinkLosses{0}, _stRx{0}, _stTx{0}, _stRelistens{0}, _stCleanups{0},
 		_stApAssigned{0}, _stUdpIn{0}, _stUdpOut{0}, _stUdpDropped{0}, _stUdpStarts{0}, _stProvisioned{0},
 		_stStaleResets{0}, _stAlreadyRefused{0}, _stPeerPolls{0}, _stPeerOnAccept{0},
-		_stAcceptsInMr{0}, _stAcceptsAhead{0}, _stJoinsKept{0}, _stJoinResets{0};
+		_stAcceptsInMr{0}, _stAcceptsAhead{0}, _stJoinsKept{0}, _stJoinResets{0}, _stDoubleClaims{0};
 };
 
 } // namespace eswifi

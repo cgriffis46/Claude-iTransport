@@ -1880,6 +1880,20 @@ then a bring-up firmware (written, not run on the board yet: below).
   Another network on a module that has joined or run sockets leaves by a
   module reset, as into the access point (`stats().joinResets`); a new
   passphrase for the same SSID still goes CD and C0.
+  Two TCP servers at once (2026-12-19, the L475 bring-up's web on 80 and
+  Modbus on 502): the module seems to give a new connection to whichever
+  server's P? asks first, whatever its port. Modbus clients were answered
+  with web pages, browsers read by the Modbus server, and once (a trace) one
+  browser connection (its client port 59332) was shown by P? on both
+  sockets, served and let go (P5=10) by each, after which the module took no
+  connection for minutes (ping answered, TCP connects timed out; it came
+  back by itself). The driver can't tell the servers' connections apart
+  ("Accepted" names the client's port, P? the socket's own), so one TCP
+  server at a time on this firmware. `Param::doubleClaimMs` (10 s) limits
+  the damage: a P? showing a peer (address and client port, field 5)
+  another socket holds or let go of within it resets the module
+  (`stats().doubleClaims`, faultTap step "answer (a peer on two sockets)";
+  `SimIsm43362::mirrorTo`, `showPeer()`, made up).
   Inventek's C6.2.1.11 image decompiled (Ghidra, 2026-12-15; the owner's
   copy, kept outside the repositories): "Already Connected" means the
   selected socket's slot holds a handle; P5=0 and P6=0 free it (P5=0 then
@@ -1970,7 +1984,7 @@ then a bring-up firmware (written, not run on the board yet: below).
   instance). `SimIsm43362`: AS/A1/A2/AC/AT/A0 (the AP at 192.168.10.1),
   AE, `apClientJoin()`, UDP servers with datagram queues
   (`udpSend()`/`udpSent`), P? with the peer in field 1 and the module's
-  own address in field 3; `errors` (why each ERROR). `Ism43362_test` 572 (15 for AD/Z6 and the silent A0, 12 for the reset into the AP)
+  own address in field 3; `errors` (why each ERROR). `Ism43362_test` 800 (2026-12-19; 30 for the double claim, 3 breaks caught; 15 for AD/Z6 and the silent A0, 12 for the reset into the AP)
   checks (46 AP, 50 UDP, 3 more in the fault tap), 10 deliberate breaks caught (two only after
   checks were added for them: a hang on A2 seen by the fault tap, and a
   leave/join that restarts the responder); `Ism43362Ref_test` 59: ST's

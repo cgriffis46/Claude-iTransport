@@ -311,10 +311,36 @@ public:
 				std::snprintf(m, sizeof m, "[TCP SVR] Accepted %s:%u", from.format(b),
 				              acceptPeerPort ? static_cast<unsigned>(fromPort) : static_cast<unsigned>(port));
 				if (acceptMessages) _msgs.push_back(m);
+				// The board (C3.5.2.7, 2026-12-19, servers on 80 and 502): P? on
+				// the other server's socket showed the same connection. Modelled
+				// as that socket holding it too (made up: what the module does
+				// inside isn't known).
+				if (mirrorTo >= 0 && mirrorTo < 4 && mirrorTo != i && _s[mirrorTo].st == MSock::Server) {
+					MSock& o = _s[mirrorTo];
+					o.st = MSock::ServerConn;
+					o.peer = from;
+					o.peerPort = fromPort;
+					o.peerClosed = false;
+					o.rx.clear();
+					o.toPeer.clear();
+				}
 				return i;
 			}
 		}
 		return -1;
+	}
+	int mirrorTo = -1;   // a socket whose server also shows each new connection (see remoteConnect)
+	// Socket s's server shows this peer now (as mirrorTo, later).
+	bool showPeer(int s, const IpAddress& from, uint16_t fromPort) {
+		if (s < 0 || s >= 4 || _s[s].st != MSock::Server) return false;
+		MSock& o = _s[s];
+		o.st = MSock::ServerConn;
+		o.peer = from;
+		o.peerPort = fromPort;
+		o.peerClosed = false;
+		o.rx.clear();
+		o.toPeer.clear();
+		return true;
 	}
 	// The peer of the module's socket s sends.
 	void remoteSend(int s, const std::vector<uint8_t>& d) {

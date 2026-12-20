@@ -11,7 +11,7 @@ pull request, newest first.
 
 #### Added
 
-- `iNetTransport/tools/modbus_poll.py` (pymodbus 3.x): reads a Modbus TCP
+- `iNetTransport/tools/modbus_poll.py` ([#112](https://github.com/cgriffis46/Claude-iTransport/pull/112)) (pymodbus 3.x): reads a Modbus TCP
   server's input registers once a second, reconnects after each failure and
   prints the client's own port at each connect (to match a board's trace),
   then a count of good reads, failures and connections. Reads only. Run here
@@ -19,7 +19,7 @@ pull request, newest first.
   board's crossing did): reported, reconnected, read again. Not yet run
   against the board.
 
-- ISM43362: `Param::doubleClaimMs` (10 s). A `P?` that shows a peer (its
+- ISM43362 ([#112](https://github.com/cgriffis46/Claude-iTransport/pull/112)): `Param::doubleClaimMs` (10 s). A `P?` that shows a peer (its
   address and client port) which another socket holds, or let go of within
   that time, resets the module instead of taking the connection a second
   time (`stats().doubleClaims`). On the board (2026-12-19, the L475
@@ -90,7 +90,7 @@ pull request, newest first.
 
 #### Removed
 
-- `iNetTransport/tools/__pycache__/web_load.cpython-313.pyc`, a Python bytecode
+- `iNetTransport/tools/__pycache__/web_load.cpython-313.pyc` ([#112](https://github.com/cgriffis46/Claude-iTransport/pull/112)), a Python bytecode
   cache committed with `web_load.py` by mistake; `.gitignore` now leaves out
   `__pycache__/` and `*.pyc`.
 

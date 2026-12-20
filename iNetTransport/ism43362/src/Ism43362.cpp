@@ -176,6 +176,7 @@ Stats Ism43362::stats() const {
 	s.relistens = _stRelistens.load(std::memory_order_relaxed);
 	s.cleanups = _stCleanups.load(std::memory_order_relaxed);
 	s.staleResets = _stStaleResets.load(std::memory_order_relaxed);
+	s.doubleClaims = _stDoubleClaims.load(std::memory_order_relaxed);
 	s.alreadyRefused = _stAlreadyRefused.load(std::memory_order_relaxed);
 	s.joinsKept = _stJoinsKept.load(std::memory_order_relaxed);
 	s.joinResets = _stJoinResets.load(std::memory_order_relaxed);
@@ -469,6 +470,7 @@ void Ism43362::close(uint8_t s) {
 // --- poll ---------------------------------------------------------------------
 
 uint32_t Ism43362::poll(uint32_t nowMs) {
+	_nowMs = nowMs;
 	if (_restartReq) {
 		_restartReq = false;
 		startReset(nowMs);
@@ -516,6 +518,7 @@ void Ism43362::startReset(uint32_t nowMs) {
 	for (uint8_t i = 0; i < kSockets; ++i) {
 		_s[i].r1 = 0;
 		_s[i].r2 = _s[i].s2 = 0xFFFF;
+		_s[i].peerHeld = false;   // a reset ends every connection
 	}
 	_op = Op::None;
 	_udp = Udp();   // nothing runs on a module just reset
@@ -1101,10 +1104,30 @@ void Ism43362::finish(Res r, uint32_t nowMs) {
 			size_t len = e ? static_cast<size_t>(e - c - 1) : strlen(c + 1);
 			if (len < sizeof(f)) { memcpy(f, c + 1, len); f[len] = 0; }
 		}
+		// The client's port: field 5 ("0,<peer>,<port>,<addr>,<client port>,...",
+		// as the board answers; ST's parsers disagree on what fields 2 and 4
+		// are). 0 if it isn't there.
+		uint16_t peerPort = 0;
+		{
+			const char* p = _body;
+			for (int n = 0; n < 4 && p; ++n) { p = strchr(p, ','); if (p) ++p; }
+			if (p) {
+				uint32_t v = 0;
+				while (*p >= '0' && *p <= '9' && v <= 65535) v = v * 10 + static_cast<uint32_t>(*p++ - '0');
+				if (v <= 65535) peerPort = static_cast<uint16_t>(v);
+			}
+		}
 		if (IpAddress::parse(f, ip) && !ip.isZero()) {
+			if (peerPort != 0 && claimedElsewhere(static_cast<uint8_t>(si), ip, peerPort, nowMs)) {
+				++_stDoubleClaims;
+				fault(nowMs, false, "answer (a peer on two sockets)");
+				return;
+			}
 			k->acceptSeen = false;
 			k->mode = Sock::Established;
 			k->ip = ip;
+			k->peerPort = peerPort;
+			k->peerHeld = peerPort != 0;
 			k->nextRx = nowMs;
 			emitSock(static_cast<uint8_t>(si), SocketEvent::Connected);
 		} else if (k->acceptSeen && k->acceptForPort) {
@@ -1391,8 +1414,22 @@ void Ism43362::sockFail(uint8_t s, uint32_t nowMs) {
 	++k.gen;
 }
 
+// Whether another socket holds this peer as its server's connection, or let
+// it go less than Param::doubleClaimMs ago (see there).
+bool Ism43362::claimedElsewhere(uint8_t s, const IpAddress& ip, uint16_t port, uint32_t nowMs) const {
+	if (_p.doubleClaimMs == 0) return false;
+	for (uint8_t i = 0; i < kSockets; ++i) {
+		if (i == s) continue;
+		const Sock& o = _s[i];
+		if (!o.peerHeld || o.peerPort != port || !(o.ip == ip)) continue;
+		if (o.mode == Sock::Established || nowMs - o.peerEnd < _p.doubleClaimMs) return true;
+	}
+	return false;
+}
+
 void Ism43362::sockClosed(uint8_t s) {
 	Sock& k = _s[s];
+	k.peerEnd = _nowMs;
 	k.req = false;
 	k.mode = Sock::Closed;
 	k.server = false;

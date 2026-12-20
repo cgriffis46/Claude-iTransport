@@ -49,5 +49,14 @@
 // .mpy. Imports from the flash would need MicroPython's file reader.
 #define MICROPY_ENABLE_EXTERNAL_IMPORT          (0)
 
+// re (extmod/modre.c on lib/re1.5), with our patch
+// (patches/modre-imicropython.patch): {m}, {m,}, {m,n} written out before a
+// pattern compiles (src/upy_re_expand.c) and a step budget on each match
+// (src/upy_re.c). groups(), span()/start()/end(), sub() and split() too.
+#define MICROPY_PY_RE                           (1)
+#define MICROPY_PY_RE_MATCH_GROUPS              (1)
+#define MICROPY_PY_RE_MATCH_SPAN_START_END      (1)
+#define MICROPY_PY_RE_SUB                       (1)
+
 // sys.platform
 #define MICROPY_PY_SYS_PLATFORM                 "imicropython"

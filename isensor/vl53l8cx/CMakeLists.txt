@@ -1,8 +1,11 @@
-# vl53l8cx: ST VL53L8CX multizone time-of-flight sensor on SPI, a class
-# template over its transport (an iBlockTransport) and its targets per zone.
-#   inc/vl53l8cx.h          the class, for any transport, run from your own loop
-#   src/vl53l8cx.tpp        its member definitions, included by inc/vl53l8cx.h
-#   inc/xvl53l8cx.h         the same driver in its own CMSIS-RTOS2 thread
+# vl53l8cx: ST VL53L8CX multizone time-of-flight sensor on SPI or I2C, a
+# class template over its transport (an iBlockTransport) and its targets per
+# zone. Also the engine it shares with vl53l7cx (isensor/vl53l7cx):
+#   inc/vl53lmz.h           the engine, vl53lmz<TTransport, TChip, N>
+#   src/vl53lmz.tpp         its member definitions, included by inc/vl53lmz.h
+#   inc/xvl53lmz.h          the engine in its own CMSIS-RTOS2 thread
+#   inc/vl53l8cx.h          the VL53L8CX's traits and init sequence: vl53l8cx<TTransport, N>
+#   inc/xvl53l8cx.h         xvl53l8cx<TTransport, N>
 #   src/vl53l8cx_buffers.c  ST's firmware and tables (third_party/st), compiled
 #                           once as C: vl53l8cx_buffers, about 88 KB of flash
 #
@@ -23,13 +26,13 @@ target_compile_features(vl53l8cx_sensor INTERFACE cxx_std_17)
 
 target_link_libraries(vl53l8cx_sensor INTERFACE sensor_transport sensor_state_machine vl53l8cx_buffers)
 
-# xvl53l8cx.h includes cmsis_os2.h.
+# xvl53lmz.h includes cmsis_os2.h.
 if(NOT CMSIS_RTOS_INCLUDE_DIR STREQUAL "")
     target_include_directories(vl53l8cx_sensor INTERFACE ${CMSIS_RTOS_INCLUDE_DIR})
 endif()
 
 # --- Host test -----------------------------------------------------------
-# test/stub/cmsis_os2.h is a small simulation of the RTOS calls xvl53l8cx.h makes.
+# test/stub/cmsis_os2.h is a small simulation of the RTOS calls xvl53lmz.h makes.
 if(SENSOR_FW_BUILD_TESTS)
     add_executable(vl53l8cx_test test/vl53l8cx_test.cpp)
     target_include_directories(vl53l8cx_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/test/stub ${CMAKE_CURRENT_SOURCE_DIR}/test)

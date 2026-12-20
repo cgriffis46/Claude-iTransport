@@ -31,6 +31,63 @@ pull request, newest first.
   `Ism43362_test` 800 checks, 3 deliberate breaks caught. Not run on the
   board yet.
 
+- Barcodes chosen by a customer's MicroPython script ([#111](https://github.com/cgriffis46/Claude-iTransport/pull/111)):
+  - iMicroPython: MicroPython's `re` (re1.5) with `{m}`, `{m,}`, `{m,n}`,
+    `{,n}` spelt out by our own expander (`upy_re_expand.c`: counts up to
+    1000, 1024 characters spelt out; a capturing group takes only `{1}`),
+    a step budget a match (`Config::regexMaxSteps`, 100000; past it a
+    catchable `RuntimeError`), and 16-bit jumps in re1.5 (its 8-bit ones
+    refused `[0-9A-Za-z]{1,20}`). Both re1.5 changes are patches applied by
+    `tools/gen_embed.sh` (`patches/`).
+  - iMicroPython: the `barcode` module (`barcode.next([ms])`,
+    `barcode.accept(code[, label])`) over a host's `upy::iCodeSource`.
+  - iVision: `ScriptFilter` and `barcode_node --script x.mpy`
+    (`--script-heap`, `--regex-steps`, `--script-queue`): only the reads
+    the program accepts are sent, labelled (`"label"`), numbered from 1; a
+    program that fails stops reads, never lets them through unfiltered; the
+    status carries `script`, `script_accepted`, `script_dropped`.
+  - Checked: `re_check` compares 20000 random patterns a run with CPython's
+    `re` (seeds 1..10: no difference beyond the documented refusals and
+    budget stops); `upy_test` 122, `vision_script_test` 47,
+    `barcode_node_script_test` 11, `barcode_node_mqtt_test` 35,
+    `vision_core_test` 158; iMicroPython under ASan/UBSan; 3 deliberate
+    breaks caught. Cortex-M4F -Os: about 5.9 KB of code for `re`, the
+    expander, the budget and `barcode`, no warnings.
+  - Not run on a Pi, the Coral or the L475.
+
+- iVision decode bench ([#108](https://github.com/cgriffis46/Claude-iTransport/pull/108)):
+  - `ImageScale` (area resampling into a frame) and `DecodeBench`: the test
+    images at six scales, then grey and noise frames, with a line for each
+    case.
+  - `decode_bench_host`, the PC tool, with the ctests
+    `decode_bench_host_324` and `_fast`.
+  - `PnmImage::parse()`, which reads from a buffer; `load()` now uses
+    stdio.
+  - The same bench and a live camera loop for the Coral Dev Board Micro's
+    Cortex-M7 (`examples/coralmicro/decode_bench`, on coralmicro). ZXing is
+    built there with exceptions, RTTI and the full libsupc++ (newlib-nano's
+    can't unwind), with its code in OCRAM.
+  - A QEMU check (Cortex-M7, `mps2-an500`) that compares the board build's
+    output with the PC's.
+  - Checked:
+    - `vision_core_test` 154, also under ASan/UBSan and for aarch64 under
+      qemu.
+    - At 324x324: 43 cases, 30 read, 8 missed, no wrong or false reads.
+    - With GCC 10.3.1, QEMU and the PC agree on 113 lines; a deliberate
+      break without the full libsupc++ failed.
+    - The Coral app links with Arm's toolchain (223 KB of ITCM).
+  - Built with Arm GCC 9-2020-q2, Coral's own toolchain. Its full
+    libsupc++ has unwind tables, and the QEMU check agrees on 113 lines with
+    it. The app defines its own verbose terminate handler, which keeps the
+    32 KB demangler out of ITCM.
+  - Not run on the board.
+
+#### Changed
+
+- CLAUDE.md ([#110](https://github.com/cgriffis46/Claude-iTransport/pull/110)): the iMicroPython open item no longer says STM32_Static_Lib_Src
+  needs `xShellProg.cpp`; that repository's iDisplay projects carry it since
+  their sync of ee8aab6 (cgriffis46/STM32_Static_Lib_Src#19).
+
 #### Removed
 
 - `iNetTransport/tools/__pycache__/web_load.cpython-313.pyc`, a Python bytecode
@@ -38,6 +95,48 @@ pull request, newest first.
   `__pycache__/` and `*.pyc`.
 
 ### 2026-12-17
+
+#### Added
+
+- `iVision`, a Raspberry Pi vision node, phase 0: 1D barcodes and QR codes
+  read with ZXing-C++ v2.3.0, each read sent as JSON to AWS IoT Core over
+  MQTT and mutual TLS. The MQTT and TLS code is iNetTransport's, on
+  `linux_rtos`. No Modbus.
+  ([#108](https://github.com/cgriffis46/Claude-iTransport/pull/108))
+  - The core: `FrameSlot` (one frame deep, newest wins), `BarcodeNode`
+    (continuous or triggered with NoReads), `BarcodeFilter`, `BarcodeJson`
+    and `MqttBarcodeSink` (an outbox).
+  - `ZXingDecoder`, with GS1 DataBar left out of "1d" (it read codes out of
+    noise) and a length and check-digit guard on ITF (a partial read was
+    seen).
+  - `LibcameraCamera`.
+  - The `barcode_node` program: certificate dates are checked on the Pi;
+    the will and the last status say "offline".
+  - Checked by `vision_core_test` (110), `zxing_decoder_test` (96),
+    `libcamera_virtual_test` (19, on libcamera's virtual camera, with a
+    stand-in for /dev/udmabuf in containers) and `barcode_node_mqtt_test`
+    (30, against mosquitto requiring client certificates). The MQTT test
+    also passed with ASan/UBSan, and built for aarch64 under qemu.
+  - Not run on a Pi, with a real camera or against AWS.
+
+- `I2cBlockTransport` (itransport) ([#107](https://github.com/cgriffis46/Claude-iTransport/pull/107)): an `iBlockTransport` over I2C for chips
+  with a 16-bit (or 8-bit) index and auto-increment. A write is one transfer
+  (the index, then the data straight from the caller's buffer); a read is the
+  index, a STOP, then the data, as ST's VL53L7CX datasheet (DS13865 Rev 8,
+  figures 13 and 15) draws it. `Stm32HalI2cBlockTransport` puts it on ST's
+  HAL (`HAL_I2C_Mem_Write_IT`, `Master_Transmit_IT`, `Master_Receive_IT`,
+  finished by the existing `Stm32I2CItCallbacks.cpp`).
+  `i2c_block_transport_test`.
+- `vl53l7cx<TTransport, N>` (isensor/vl53l7cx) ([#107](https://github.com/cgriffis46/Claude-iTransport/pull/107)): ST's VL53L7CX (Adafruit's
+  breakout) on I2C, following ST's ULD "VL53L7CX_1.2.3" (stm32duino's
+  VL53L7CX 1.0.3) step for step; ST's firmware and tables vendored unchanged
+  in `third_party/st`. `xvl53l7cx` for CMSIS-RTOS2. `vl53l7cx_test` on the
+  simulated chip over the real `I2cBlockTransport`; `vl53l7cx_ref_test` and
+  `vl53l7cx_ref4_test` (`-DVL53L7CX_REF_DIR`) run ST's own class on the same
+  simulated chip over its I2C code: 200 random chips and set-ups each, the
+  same registers, writes in the same order, DCI values and data blocks, 600
+  random frames value for value, and again after a stop and reconfigure.
+  Not run on a chip.
 
 #### Fixed
 
@@ -57,6 +156,18 @@ pull request, newest first.
   caught; iNetTransport 55/55 with ISM43362_REF_DIR. On the board (1217a,
   2026-12-18) `wifi join` of the joined network answered in 0 ms with no
   reset; another network not tried on the module.
+
+#### Changed
+
+- `vl53l8cx` ([#107](https://github.com/cgriffis46/Claude-iTransport/pull/107)) is now `vl53lmz<TTransport, TChip, N>` (`vl53lmz.h`) with the
+  VL53L8CX's traits (`vl53l8cx.h`), the engine `vl53l7cx` shares; the names
+  `vl53l8cx<TTransport, N>` and `xvl53l8cx` stay. It reads the ID first
+  (0xF0 and the chip's revision, as ST's `is_alive()`; another chip fails,
+  `wrongChip()`), then writes page 2 as ST's `is_alive()` does, and runs on
+  I2C too (an `I2cBlockTransport`: the plain index, a 1 s bus timeout).
+  `vl53l8cx_test`, `vl53l8cx_ref_test` and `vl53l8cx_ref4_test` pass
+  unchanged; the ref tests now call ST's `is_alive()` first and also compare
+  every one-byte register write in order.
 
 ### 2026-12-16
 
@@ -1194,6 +1305,21 @@ pull request, newest first.
   50.0 F and 30 % (wind right at 10 mph): its readings fall as ours rise.
   Not yet explained. `-DISS_SWEEP=ON` steps through 30/50/70/90 F, 20/40/60/80
   % RH and 5/10/15/20 mph, 5 minutes each, to map it. ([#77](https://github.com/cgriffis46/Claude-iTransport/pull/77))
+
+### 2026-11-14
+
+#### Added
+- `iaqcore<TTransport>` (`isensor/iaqcore`): the ams iAQ-Core indoor air
+  quality module (iAQ-Core C continuous, 1 s; iAQ-Core P pulsed, 11 s), from
+  its datasheet (v1-00, 2015-Apr-30). Reads the module's 9 bytes each period:
+  CO2 equivalent (ppm), TVOC equivalent (ppb), sensor resistance (Ohm) and
+  the status byte (OK a reading; RUNIN warming up; BUSY read again, 5 times
+  10 ms apart; ERROR counted by `errorStreak()`). Read only: the datasheet
+  says addressing the module with the write bit can leave it uncontactable,
+  so the driver's one bus call is `readBytes()` and it never calls
+  `checkDevice()`. `xiaqcore` (CMSIS-RTOS2). `iaqcore_test` (60 checks) on a
+  simulated module that counts every write-bit address (none); 12 deliberate
+  breaks caught. Not run against a module. ([#76](https://github.com/cgriffis46/Claude-iTransport/pull/76))
 
 ### 2026-11-07
 

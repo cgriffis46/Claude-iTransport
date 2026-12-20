@@ -86,6 +86,9 @@ iWeather/                a weather station's own logic: rain/ (the tipping-
 iMicroPython/            MicroPython (v1.24.1's embed port) as the PLC's
                          interpreter: precompiled user programs in an RTOS
                          thread, the tags through the `plc` module
+iVision/                 the vision node (a Raspberry Pi with a camera, later a
+                         Hailo): 1D and QR codes read by ZXing-C++, sent to AWS
+                         IoT Core over MQTT and mutual TLS
 ```
 
 safeTransport (the Safe interface, safety devices and zones, the safety
@@ -107,7 +110,24 @@ arduino, linux, rp2040, zephyr and esp32. Sources use flat `#include "Foo.h"`; e
 - `iTransport` (byte streams, e.g. UART), `iTransportOneWire`,
   `iBlockTransport` (SPI block/DMA, used by the W5500).
 - Bus classes: `BusTransport`, `I2CTransport`, `SPITransport`,
-  `SpiBlockTransport`, `OneWireUartTransport`.
+  `SpiBlockTransport`, `I2cBlockTransport`, `OneWireUartTransport`.
+- `I2cBlockTransport` (2026-12-17, for the VL53L7CX): an `iBlockTransport`
+  over I2C, the header a 1 or 2 byte index sent MSB first. A write is one
+  transfer (`halMemWrite()`: the index, then the caller's buffer, straight
+  from flash); a read is the index (`halMasterTransmit()`), a STOP, then
+  `halMasterReceive()` started from the first's completion
+  (`ContinueTransfer()`), as ST's VL53L7CX datasheet (DS13865 Rev 8, figures
+  13 and 15) draws it, not a repeated start; the bus mutex held across both.
+  Header 0: the data alone; a write without data: the index alone. Longer
+  headers refused. `hw/stm32/Stm32HalI2cBlockTransport`
+  (`FreeRtosTransport<I2cBlockTransport>`, `(hi2c, addr7, mutex)`):
+  `HAL_I2C_Mem_Write_IT` (16 or 8 bit index), `HAL_I2C_Master_Transmit_IT`,
+  `HAL_I2C_Master_Receive_IT`, finished by `Stm32I2CItCallbacks.cpp` (found
+  by handle, so it shares a bus and mutex with `Stm32HalI2CTransport`s).
+  That a Receive_IT may start inside the TX complete callback is general
+  knowledge of ST's HAL. `i2c_block_transport_test`. Compiled (with
+  vl53l7cx) for Cortex-M4F against ST's L4 HAL headers, gnu++14 -Os, no
+  warnings; not run on a chip.
 - `DebugLog.h` / `src/DebugLog.cpp`: the debug log and debug pins for
   testing on hardware (see "Debugging on hardware" below).
 - `iClock` (`inc/iClock.h`): a free running counter (`ticksPerSecond()`,
@@ -290,8 +310,8 @@ arduino, linux, rp2040, zephyr and esp32. Sources use flat `#include "Foo.h"`; e
   ports) and moved onto `iTransport` here.
 
 ### isensor drivers
-`aht20 bme280 bme680 bmp280 bmp390 bno085 ds1307 ds3231 DS18B20 HMC6352 hts221 htu21df lps35hw lsm303dlhc mmc56x3
-mpl3115a2 PM25 sht31 si7021 ublox_gps mtk3339 teseo vl53l0x vl53l1x vl53l8cx xgzp6857d`, plus `nmea` (what the
+`aht20 bme280 bme680 bmp280 bmp390 bno085 ds1307 ds3231 DS18B20 HMC6352 hts221 htu21df iaqcore
+lps35hw lsm303dlhc mmc56x3 mpl3115a2 PM25 sht31 si7021 ublox_gps mtk3339 teseo vl53l0x vl53l1x vl53l7cx vl53l8cx xgzp6857d`, plus `nmea` (what the
 GNSS drivers share), `analog` (probes on an `iAnalogInput`), `SensorBase`/`BMP280Sensor`
 (the older style) and `SensorStateMachine`.
 
@@ -462,7 +482,52 @@ GNSS receivers on a UART (`iTransport`): `nmea/` holds what they share,
   Cortex-M3 (F207) on `Stm32HalSpiBlockTransport` against ST's F2 headers,
   gnu++14 -Os, N = 2: about 8.4 KB code, 5.5 KB RAM. Not run on a chip; ST's
   datasheet not read. No crosstalk calibration, thresholds or motion
-  indicator (ST's plugins), power modes, I2C, address change or sync pin.
+  indicator (ST's plugins), power modes, address change or sync pin.
+  Since 2026-12-17 (the owner's choice: one engine for both chips) the
+  driver is `vl53lmz<TTransport, TChip, N>` (`inc/vl53lmz.h`,
+  `src/vl53lmz.tpp`, `inc/xvl53lmz.h`), the chip's traits (`TChip`) giving
+  what differs: the revision, the init script (is_alive() and init() up to
+  the NVM command), ST's buffers, the one-target block headers, five DCI
+  indices, the laser check, the distance clamp, the boot poll's rule, SPI
+  or not. `inc/vl53l8cx.h` holds `vl53lmz_l8cx` and the aliases
+  `vl53l8cx<T, N>`/`xvl53l8cx<T, N>`; the `vl53l8cx_*` type names stay. It
+  now reads the ID first (0xF0, 0x0C, then page 2, as ST's is_alive();
+  `wrongChip()`, `deviceId()`) and runs on an `I2cBlockTransport` too (the
+  plain index, a 1 s bus timeout). The ref tests call ST's is_alive() first
+  and compare every one-byte register write in order (`regWrites`); the
+  simulator takes a command as the run of writes ending at 0x2FFF (ST's L7CX
+  code sends 32 byte pieces).
+- `vl53l7cx<TTransport, N>` (`isensor/vl53l7cx`, 2026-12-17; ST VL53L7CX, 60
+  x 60 degrees, Adafruit's breakout; I2C only, 0x29, up to 1 MHz, from the
+  owner's copy of the datasheet, DS13865 Rev 8): `vl53lmz` with
+  `vl53lmz_l7cx`, on an `I2cBlockTransport`
+  (`vl53l7cx<Stm32HalI2cBlockTransport, 1> tof(param, &hi2c1, 0x29, mutex)`).
+  Follows ST's ULD "VL53L7CX_1.2.3" (stm32duino's VL53L7CX 1.0.3, BSD-3):
+  revision 0x02 (the VL53L5CX's too, so one is taken for an L7CX); FW access
+  by page 2 0x03 = 0x0D and page 1 0x21 bit 4; the MCU woken with 0x0C = 0
+  and page 1 0x20 = 7, 6; the MCU boot needs GO2 status 1 = 0 (else ST's
+  error, `lastError()`; ST's code carries on silently after 500 ms with
+  neither, this fails); no checksum and no laser flag (ST's L7CX has
+  neither); DCI single range 0xCD5C, output config 0xCD60, enables 0xCD68,
+  list 0xCD78, pipe 0xCF78; one-target blocks at 0xCF7C..0xD47C; negative
+  distances reported as 0 (as ST's L7CX code). The rest is vl53l8cx's.
+  ST's buffers (firmware "MM1.4", 86016 bytes) vendored unchanged in
+  `third_party/st`, compiled once as C (`vl53l7cx_buffers`, 87.8 KB).
+  Start-up sends 86 KB over I2C (about 1 s at 1 MHz). `xvl53l7cx`
+  (CMSIS-RTOS2, flag 0x00100000). `vl53l7cx_test` (46) on
+  vl53l8cx's `SimVl53l8cx` made an L7CX (`asL7()`: the L7CX's ID, FW access,
+  wake, boot and indices, and `i2cWrite()`/`i2cRead()`, indices past 0x7FFF
+  refused), over the real `I2cBlockTransport`; `vl53l7cx_ref_test` and
+  `vl53l7cx_ref4_test` (`-DVL53L7CX_REF_DIR`): ST's own class over its own
+  I2C code (32 byte pieces; vl53l1x's Arduino.h/Wire.h stand-ins) and the
+  driver on the same simulated chip, 200 random chips and set-ups each,
+  every one-byte register write in order, pages 0 and 1, the command area,
+  every DCI value and data block the same, 600 random frames value for
+  value, and again after a stop and reconfigure. 16 deliberate breaks
+  caught (with vl53l8cx's ref test). Cortex-M4F against ST's L4 headers,
+  gnu++14 -Os, N = 1: about 9.5 KB code and 4.1 KB RAM with the transport,
+  plus ST's 88 KB. Not run on a chip. Not done: as vl53l8cx, the I2C_RST
+  pin, the VL53L5CX (the owner's choice: L7CX only for now).
 - `hts221<TTransport>` (ST HTS221 humidity and temperature, I2C 0x5F; the
   B-L475E-IOT01A's, on I2C2): a `Thermometer` and `Hygrometer`. WHO_AM_I 0xBC,
   the 16 calibration bytes 0x30..0x3F, CTRL_REG1 0 then PD|BDU|ODR (1, 7,
@@ -1297,7 +1362,8 @@ ATWINC1500. `README.md` is the user's side.
   arrives as a double: floats would round a DINT past 2^24 or a 0.1
   setpoint), 64-bit long ints, `MICROPY_ENABLE_VM_ABORT`, the stack check,
   the emergency exception buffer, normal error messages with line numbers.
-  Built in: array, collections, gc, math, micropython, struct, sys, plc.
+  Built in: array, collections, gc, math, micropython, struct, sys, plc, re,
+  barcode.
 - `modules/plc/modplc.c` (C: MicroPython raises by longjmp, which must never
   cross a C++ frame; the host's calls in `upy_host.h` return status):
   `plc.Tag(name)` (ValueError at once if missing), `get()` (Bool -> bool;
@@ -1367,6 +1433,156 @@ ATWINC1500. `README.md` is the user's side.
   the shell, the tool, the thread, the store and the console, all caught.
 - Not yet: the Feather F405 firmware; nothing run on a chip or under a real
   RTOS.
+- Regular expressions (the owner's, 2026-12-19: a customer's script picks
+  barcodes by pattern; `{m,n}` by our own expander, a step budget patched
+  into re1.5): MicroPython's `re` (re1.5; match, search, sub, split, groups,
+  spans). `tools/gen_embed.sh` copies `extmod/modre.c` and `lib/re1.5`
+  (its `SRC_QSTR` line must come before embed.mk's include) and applies
+  `patches/`: `modre-imicropython.patch` (`re1_5_stack_chk()` also calls
+  `upy_re_step()`, each match starts with `upy_re_begin()`, `compile()` runs
+  `upy_re_prepare()`) and `re1.5-wide-jumps.patch` (16-bit jumps: the 8-bit
+  ones reach 127 bytes, which refused `[0-9A-Za-z]{1,20}`; the REL macro
+  needed its parentheses: found by a C harness, a bad opcode in `|`).
+  `src/upy_re_expand.c` (pure C): `{m}`, `{m,}`, `{m,n}`, `{,n}` and lazy
+  forms spelt out (X{m,n} as X^m then nested `(?:X(?:X)?)?`), each count at
+  most 1000, 1024 characters spelt out, parsed as re1.5 parses (classes,
+  `(?:`); a capturing group takes only `{1}` (CPython keeps the last copy's
+  match, which a spelt-out copy can't), a group left empty drops its
+  quantifier, a `{` not a quantifier stays literal; refusals are
+  `ValueError("error in regex: <why>")`. The budget (`Config::regexMaxSteps`,
+  100000) counts recursions; past it `RuntimeError("regex step budget
+  exceeded")`, catchable. re1.5 has no `\n`/`\t`/`\b` escapes or lookarounds,
+  and a loop whose body can match nothing (`(a*)*`) recurses without end:
+  the budget stops it. `re_check` (`test/re_check.py`, `re_check_host`):
+  20000 random patterns and subjects through the VM against CPython's spans
+  for every group; seeds 1..10: no difference beyond the documented
+  refusals (~12 %) and budget stops (~0.7 %, all empty loops).
+- `modules/barcode/modbarcode.c`: `barcode.next([ms])` (a `Code`: text,
+  format, seq, trigger, t_ms, utc_ms, truncated; None on timeout; no
+  argument waits for ever, a stop still ends it), `barcode.accept(code[,
+  label])` (32 characters, no control characters). The host's side is
+  `upy::iCodeSource` (`inc/iCodeSource.h`, `Config::codes`); without one
+  every call raises RuntimeError. Waiting counts as sleep, not the pass.
+  Stats codesIn/Accepted/Refused. Cortex-M4F -Os, no warnings: modre 3.3 KB,
+  expander 1.6 KB, budget 0.2 KB, barcode 0.7 KB, MpRunner 2.2 KB.
+  `upy_test` now 122. Deliberate breaks: the budget out (tests hung to the
+  timeout), `{m,n}` one copy short (upy_test and re_check failed).
+
+### iVision
+The owner's choices (2026-12-17): a Raspberry Pi vision node, barcodes first
+(1D and QR), phase 0; each read uploaded to AWS IoT Core, the PLC takes it
+from there; no Modbus. The Hailo-10H comes later (phase 2: finding codes in
+a wide view). Advisory only: never part of a safety function. `README.md`
+has the messages, the AWS steps and the findings.
+- `vision_core` (C++14, Linux): `FrameSlot` (the camera -> decoder
+  hand-over, one frame deep, newest wins: the owner's depth-one queue),
+  `BarcodeFilter` (continuous mode: a code is new again after `goneMs` out
+  of view; FNV-1a 64 of format and text, 16 slots), `BarcodeNode` (polled:
+  `onFrame()`, `main()`, `trigger()`; continuous, or triggered with a
+  `windowMs` window, frames exposed before the trigger skipped,
+  `codesPerTrigger`, NoRead at the end, an overlapping trigger closes the
+  old window first: one event a trigger), `BarcodeJson` (`v`, `node`,
+  `boot` random each start, `seq`; the receiver drops repeats by node, boot,
+  seq; control characters escaped, invalid UTF-8 as U+FFFD plus `hex`,
+  512 bytes then `truncated`), `MqttBarcodeSink` (an outbox of
+  `outboxEvents`, allocated once: full drops the newest, counted `lost`; an
+  event leaves only once the publisher takes it; status one slot, newest
+  wins, QoS 0), `PnmImage`/`PnmFileCamera` (still images).
+- `vision_script` (2026-12-19, the owner's: a customer's regular
+  expressions pick the codes; iMicroPython from `IMICROPYTHON_DIR`):
+  `ScriptFilter` between `BarcodeNode` and the sink, an `upy::iCodeSource`.
+  Reads queue for the program (`queueEvents` 16, full drops the newest);
+  `accept()` forwards from a ring of held reads (`heldEvents` 8; older ones
+  refused), with the label, renumbered from 1 (no gaps); NoReads pass by;
+  closed while no program runs: reads dropped and counted, never sent
+  unfiltered (Second Law over convenience: a failed script is loud, not
+  open). `barcode_node --script x.mpy` (`--script-heap` KB, `--regex-steps`,
+  `--script-queue`): the Runner on its own thread, `print()` logged as
+  `script: ...`, the status's `script`, `script_accepted`, `script_dropped`;
+  events carry `"label"`. `kMaxEventJson` 4864, `kMaxStatusJson` 640. In
+  triggered mode a trigger whose reads are all passed over sends nothing.
+  Tests: `vision_script_test` (47; a deliberate break forwarding while closed
+  caught), `barcode_node_script_test` (11), a `--script` run in
+  `barcode_node_mqtt_test` (35).
+- `vision_zxing`: `ZXingDecoder` on ZXing-C++ v2.3.0 (`ZXING_DIR`, readers
+  only). Text is the HRI form. GS1 DataBar is not in `kLinearFormats`: it
+  read 112-118 codes out of 50 empty frames with tryHarder (1 without); no
+  other format gave a false read. ITF must be `itfLength` (14) digits with
+  a right GS1 check digit: a code turned 15 degrees read as "0001234567".
+- `vision_libcamera`: `LibcameraCamera` (`hw/linux`, C++20: libcamera's
+  headers need it from 0.6), the Y plane of YUV420/NV12 and kin, dmabufs
+  mapped once, `DMA_BUF_IOCTL_SYNC` round each read, `FrameDurationLimits`,
+  fixed exposure and gain (`ExposureTimeMode`/`AnalogueGainMode` from
+  libcamera 0.5, `AeEnable` before). SensorTimestamp's clock differs by
+  pipeline (documented BOOTTIME; the virtual one steady_clock): stamps more
+  than 2 s from CLOCK_MONOTONIC are replaced and counted. Built against
+  Raspberry Pi's fork v0.8.0+rpt20261104 (virtual pipeline only) and
+  Ubuntu's 0.2.0.
+- `apps/barcode_node`: the program. iNetTransport's `xMqttClient`,
+  `MbedTlsClient`, `SocketNetDevice` on itransport's `linux_rtos`, compiled
+  into `vision_net`; `vision_mbedtls_user_config.h` (MBEDTLS_USER_CONFIG_FILE)
+  adds `MBEDTLS_HAVE_TIME_DATE`, so the Pi checks certificate dates (the MCU
+  build can't). Topics `dt/<thing>/barcode` (QoS 1, kept by xMqttClient
+  without waiting) and `dt/<thing>/status`; the will "offline" (QoS 1); on
+  stopping, the outbox drained (10 s at most) and "offline" sent at QoS 1
+  and waited for. The thing name is the client id, 1..64 of
+  `[A-Za-z0-9:_-]`. Certificates and key from files (a key readable by
+  others is warned about). DNS from `--dns` or /etc/resolv.conf. Exit 0
+  stopped, 1 failed to start, 2 bad command line.
+- `ImageScale` (`placeScaled()`: exact integer area resampling, centred in a
+  frame) and `DecodeBench` (in vision_core): the images in `test/images`
+  scaled 150..50 % into a square frame, then grey and four LCG noise
+  frames (seeds 1..4). Each case has a line and the totals are printed.
+  `decode_bench_host` is the PC tool (exit 1 on a wrong or false read).
+  `PnmImage::parse()` reads from a buffer; `load()` is stdio, because an
+  ifstream pulled about 130 KB of iostreams into the Coral build. At
+  324x324: 43 cases, 30 read, 8 missed, 0 wrong or false. Codes read at
+  about 2 px a module; below about 1.5 px a read depends on the grid
+  phase (60 % missed where 50 % read). Code128 and Code39 don't fit at
+  100 %.
+- `examples/coralmicro/decode_bench` (the owner's Coral Dev Board Micro,
+  2026-12-19: decode bench first, no network): the bench and then the
+  live camera (Y8 324x324) on the M7, under coralmicro (commit 4eddce7),
+  over the serial console. What ZXing needed there:
+  - `-fexceptions -frtti` (it throws; PDF417 uses dynamic_cast),
+    `NDEBUG`, PIC off;
+  - a force-included `std::once_flag` (the libstdc++ is single-threaded);
+  - its code and constants in OCRAM, and libstdc++'s locales and streams in
+    SDRAM (ITCM is 253 KB; `decode_bench_cm7_ram.ld`);
+  - the FULL `libsupc++.a` by path. nano.specs swaps in libsupc++_nano,
+    whose `__cxa_throw` has no .ARM.exidx, so every throw hits
+    std::terminate.
+
+  `zxing_exception_check.h` throws twice inside ZXing at start-up.
+  `qemu/` runs the same code on QEMU's mps2-an500 (Cortex-M7), and
+  `run_qemu_check.sh` compares it with the PC's: 113 lines agree with Arm
+  GCC 9-2020-q2 (Coral's; from developer.arm.com, which redirects to
+  armkeil.blob.core.windows.net) and with xPack 10.3.1-2.3. Arm 9's full
+  libsupc++ has the unwind tables; its nano one, and even xPack
+  9.3.1-1.1's full one, don't. GCC 10 doesn't compile Coral's own sources.
+  The full library's verbose terminate handler pulled in the demangler
+  (32 KB) and overflowed ITCM: the app defines
+  `__gnu_cxx::__verbose_terminate_handler` itself. With Arm 9: 223 KB of
+  ITCM, 315 KB of OCRAM, and an unwind index covering `__cxa_throw` and 568
+  ZXing functions in OCRAM. Not run on the board.
+- Tests: `vision_core_test` (154; ASan/UBSan, TSan), `zxing_decoder_test`
+  (96; fixtures from `tools/make_images.py`, python-barcode and segno),
+  `libcamera_virtual_test` (19; `LIBCAMERA_VIRTUAL_DATA`, libcamera's
+  virtual pipeline handler), `barcode_node_mqtt_test` (30; mosquitto
+  requiring client certificates, the will, a late broker, refusals with
+  mbedTLS's certificate flags). A container without media devices or a
+  dma-buf provider: `test/run_libcamera_virtual.sh` runs the libcamera test
+  in a mount namespace with an empty media folder and preloads
+  `test/udmabuf_shim.c` (a stand-in for /dev/udmabuf: the memfd itself as
+  the buffer). `decode_bench_host_324` and `_fast` (the bench at 324x324; fail on a
+  wrong or false read). Deliberate break: without `MBEDTLS_HAVE_TIME_DATE` the
+  expired broker was accepted and the test failed.
+- Decode times on this PC (one core), tryHarder on/off: 640x480 6.5/1.8 ms,
+  1456x1088 22/6.4 ms, 1920x1080 29/9 ms. Reads hold from 2 px a bar, blur
+  to 1.5 bars, noise to sigma 45 (ITF 10); 1D codes fail at 30-45 degrees.
+- Cross-built for aarch64 (Ubuntu's g++-aarch64-linux-gnu 13, without
+  libcamera): vision_core_test, zxing_decoder_test and the MQTT test passed
+  under qemu-aarch64.
 
 ### iAuth
 The owner's choices (2026-12-07): a terminal login with no password in the
@@ -2603,9 +2819,26 @@ cmake -S iMicroPython -B build -DSENSOR_FW_BUILD_TESTS=ON \
       [-DLITTLEFS_DIR=<littlefs v2.9.3>]                          # upy_test, upy_thread_test (+ upy_lfs_test)
 cmake -S iWeather -B build -DSENSOR_FW_BUILD_TESTS=ON \
       [-DLITTLEFS_DIR=<littlefs v2.9.3>]                          # rain and wind tests (wind uses itransport's headers)
+cmake -S iVision -B build -DSENSOR_FW_BUILD_TESTS=ON \
+      -DZXING_DIR=<zxing-cpp v2.3.0> -DMBEDTLS_DIR=<mbedtls 3.6> \
+      [-DLIBCAMERA_VIRTUAL_DATA=<libcamera>/share/libcamera]        # vision_core_test, zxing_decoder_test, barcode_node_mqtt_test (+ libcamera_virtual_test)
 ```
 
-Last known results: iTransport 18 and iNetTransport 52 (2026-12-14:
+Last known results: iVision 8 and iMicroPython 4 with LITTLEFS_DIR
+(2026-12-19: vision_script_test 47, barcode_node_script_test 11,
+barcode_node_mqtt_test 35, vision_core_test 158; upy_test 122 and re_check
+new; iMicroPython also under ASan/UBSan). Last known results: iVision 6 (2026-12-19: decode_bench_host_324 and
+_324_fast new, vision_core_test 154; also under ASan/UBSan and for aarch64
+under qemu; the Coral bench's QEMU check agrees on 113 lines with GCC
+10.3.1). Last known results: iVision 4 (2026-12-17, new: vision_core_test 110,
+zxing_decoder_test 96, libcamera_virtual_test 19, barcode_node_mqtt_test 30;
+the MQTT test also with the node under ASan/UBSan and for aarch64 under
+qemu). mosquitto and openssl are needed for the MQTT test.
+
+Last known results: iTransport 19 (2026-12-17: i2c_block_transport_test new)
+and isensor 54 with VL53L8CX_REF_DIR and VL53L7CX_REF_DIR (vl53l7cx_test,
+vl53l7cx_ref_test and vl53l7cx_ref4_test new; no other optional dirs), at
+ITRANSPORT_DEBUG 0 and 3. Last known results: iTransport 18 and iNetTransport 52 (2026-12-14:
 linux_rtos_test and linux_rtos_tsan_test new, and iNetTransport's four
 `*_linux` tests; no optional dirs; the `*_linux` tests and linux_rtos_test
 also for aarch64 under qemu). Last known results: iDisplay 30 (2026-12-13: prog_upload_test new, with
@@ -2958,6 +3191,19 @@ which records the commit in `SOURCE.txt`; fix bugs here, then sync.
     tool, `xMpThread` (the program's RTOS thread) and `LittleFsProgramStore`.
 65. A Modbus TCP server, reads only (`iNetTransport/modbus`), over the HMI's
     tags, checked with pymodbus over real sockets.
+66. `iVision`: a Raspberry Pi vision node's phase 0. 1D and QR codes read by
+    ZXing-C++ from libcamera's frames, sent as JSON to AWS IoT Core over
+    iNetTransport's MQTT and TLS on `linux_rtos`; tested through libcamera's
+    virtual camera and a local mosquitto.
+67. iVision's decode bench (`DecodeBench`, `decode_bench_host`) and the
+    Coral Dev Board Micro's build of it: ZXing on the i.MX RT1176's M7 under
+    coralmicro, checked against the PC under QEMU.
+68. The VL53L7CX (`isensor/vl53l7cx`) on I2C: `I2cBlockTransport`, and
+    vl53l8cx made an engine (`vl53lmz`) both chips share, checked against
+    ST's own L7CX code on the same simulated chip.
+69. Barcodes chosen by a customer's MicroPython script: `re` in iMicroPython
+    with `{m,n}` and a step budget, checked against CPython; the `barcode`
+    module; iVision's `ScriptFilter` and `barcode_node --script`.
 
 ## Open items
 
@@ -3028,6 +3274,11 @@ which records the commit in `SOURCE.txt`; fix bugs here, then sync.
   against u-blox's own documents. No baud rate change (CFG-PRT /
   CFG-UART1-BAUDRATE), no UBX-NAV-PVT, no other makers' setup commands
   (Quectel).
+- `iaqcore` (ams iAQ-Core C/P): not run against a module. Read only: the
+  datasheet warns that addressing it with the write bit can leave it
+  uncontactable, so the driver never calls `checkDevice()` and an
+  application must not write-probe 0x5A in a bus scan. The BUSY retry
+  count and gap are own choices.
 - `bme680`: not run against a chip; Bosch's datasheet not read (its
   API is the reference). Bosch's BSEC (IAQ) is closed source and not used.
 - `bmp390`: not run against a chip; Bosch's datasheet not read (its API
@@ -3160,7 +3411,7 @@ which records the commit in `SOURCE.txt`; fix bugs here, then sync.
   exist, no helper), and an `x*` thread for master and vane. `reversed` for
   Claude-WX's vane to be checked on the bench. Which board reads the bus
   (the RAK4631 with an RS485 module, or the L432KC) isn't decided here.
-- Time-of-flight: none of `vl53l0x`, `vl53l1x` or `vl53l8cx` has run on a
+- Time-of-flight: none of `vl53l0x`, `vl53l1x`, `vl53l7cx` or `vl53l8cx` has run on a
   chip (the VL53L0X on the bench is first). `vl53l8cx`: the simulator's
   firmware protocol is what ST's ULD expects, not the chip (timing, DCI
   starting values, what the firmware does with a bad command, how a
@@ -3172,7 +3423,11 @@ which records the commit in `SOURCE.txt`; fix bugs here, then sync.
   references don't say); the L0X range status meanings and 8190/8191 for no
   target (general knowledge). Not written: the photoeye application
   (teach-in, thresholds, the web/PLC tags), several sensors on one bus
-  (XSHUT and address change), the VL53L5CX/L7CX/L8 multizone parts.
+  (XSHUT and address change), the VL53L5CX. `vl53l7cx`: the same
+  simulator guesses as vl53l8cx's, plus the I2C framing (one index then data;
+  a read's STOP), what the chip does with an index past 0x7FFF, and the MCU
+  wake through page 1 0x20 (the simulator needs it; ST's code does it);
+  `I2cBlockTransport` hasn't run on a bus.
 - AWS IoT: `MbedTlsClient` and xMqttClient over TLS have run only on the PC
   (OpenSSL and mbedTLS servers); the AWS build has never connected to AWS or
   run on the board. No clock, so no certificate dates checked (an SNTP
@@ -3188,9 +3443,22 @@ which records the commit in `SOURCE.txt`; fix bugs here, then sync.
   responder not run on a module. See its section for what's unverified.
 - iMicroPython: not run on a chip or under a real RTOS (only the
   std::thread CMSIS stand-in); the upload tool run only against a pty, not a
-  board's UART; no Feather F405 firmware. STM32_Static_Lib_Src's iDisplay
-  projects need `xShellProg.cpp` at their next sync. No scan cycle,
-  input/output image or per-pass watchdog yet (the owner's: later).
+  board's UART; no Feather F405 firmware. No scan cycle, input/output image
+  or per-pass watchdog yet (the owner's: later). STM32_Static_Lib_Src's
+  iDisplay projects carry `xShellProg.cpp` since its sync of ee8aab6
+  (2026-12-19, compile-checked only).
+- Scripts choosing barcodes (iVision `--script`, iMicroPython's `re` and
+  `barcode`): run only on a PC; not on a Pi, the Coral or the L475 (whose
+  firmware doesn't build `re` yet: about 5 KB of flash more). In triggered
+  mode a trigger whose codes the script all passes over sends nothing.
+- iVision: not run on a Pi, with a real camera (only libcamera's virtual
+  pipeline on a PC) or against AWS IoT Core (only mosquitto). Decode times
+  on a Pi, printed labels, the Global Shutter Camera's exposure control
+  and timestamps unknown. No GPIO trigger (stdin only), systemd unit,
+  Hailo, or settings from the cloud.
+- The Coral decode bench: not run on the board. Unwinding across its
+  ITCM/OCRAM split is checked only statically (QEMU's layout is flat). The
+  camera orientation, exposure and the M7's decode times are unknown.
 - `iTransport/itransport/REMOVED.txt` is left over from the zip import;
   the files it names are already gone.
 
